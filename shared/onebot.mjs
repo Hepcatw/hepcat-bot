@@ -1,0 +1,214 @@
+export async function callOneBotApi(conn, action, params = {}, timeoutMs = 8000) {
+  const baseUrl = String(conn?.httpUrl || "http://127.0.0.1:3000").replace(/\/+$/, "");
+  const cleanAction = String(action || "").replace(/^\/+/, "");
+  const headers = {
+    "Content-Type": "application/json",
+  };
+  if (conn?.httpToken) {
+    headers.Authorization = `Bearer ${conn.httpToken}`;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${baseUrl}/${cleanAction}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(params),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`OneBot HTTP ${res.status} ${res.statusText}`);
+    }
+    const data = await res.json();
+    if (data && data.status === "failed") {
+      throw new Error(data.wording || data.message || `OneBot action ${cleanAction} failed (retcode=${data.retcode})`);
+    }
+    return data?.data ?? data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function getLoginInfo(conn) {
+  return callOneBotApi(conn, "get_login_info", {});
+}
+
+export async function getMsg(conn, messageId) {
+  const numId = Number(messageId);
+  return callOneBotApi(conn, "get_msg", { message_id: Number.isFinite(numId) ? numId : String(messageId || "") });
+}
+
+export async function sendPrivateMsg(conn, userId, messageSegments) {
+  return callOneBotApi(conn, "send_private_msg", {
+    user_id: Number(userId) || String(userId),
+    message: messageSegments,
+  });
+}
+
+export async function sendGroupMsg(conn, groupId, messageSegments) {
+  return callOneBotApi(conn, "send_group_msg", {
+    group_id: Number(groupId) || String(groupId),
+    message: messageSegments,
+  });
+}
+
+export async function sendPoke(conn, { userId, groupId }) {
+  const params = { user_id: Number(userId) || String(userId) };
+  if (groupId) params.group_id = Number(groupId) || String(groupId);
+  return callOneBotApi(conn, "send_poke", params);
+}
+
+export async function setGroupBan(conn, { groupId, userId, durationSec = 600 }) {
+  return callOneBotApi(conn, "set_group_ban", {
+    group_id: Number(groupId) || String(groupId),
+    user_id: Number(userId) || String(userId),
+    duration: Math.max(0, Number(durationSec) || 0),
+  });
+}
+
+export async function setGroupCard(conn, { groupId, userId, card = "" }) {
+  return callOneBotApi(conn, "set_group_card", {
+    group_id: Number(groupId) || String(groupId),
+    user_id: Number(userId) || String(userId),
+    card: String(card || ""),
+  });
+}
+
+export async function setGroupSpecialTitle(conn, { groupId, userId, title = "" }) {
+  return callOneBotApi(conn, "set_group_special_title", {
+    group_id: Number(groupId) || String(groupId),
+    user_id: Number(userId) || String(userId),
+    special_title: String(title || ""),
+  });
+}
+
+export async function setGroupKick(conn, { groupId, userId, rejectAddRequest = false }) {
+  return callOneBotApi(conn, "set_group_kick", {
+    group_id: Number(groupId) || String(groupId),
+    user_id: Number(userId) || String(userId),
+    reject_add_request: Boolean(rejectAddRequest),
+  });
+}
+
+export function buildMessageSegments({ text, replyToMessageId, atUserId }) {
+  const segments = [];
+  if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== "") {
+    segments.push({ type: "reply", data: { id: String(replyToMessageId).trim() } });
+  }
+  if (atUserId !== undefined && atUserId !== null && String(atUserId).trim() !== "") {
+    segments.push({ type: "at", data: { qq: String(atUserId).trim() } });
+    segments.push({ type: "text", data: { text: " " } });
+  }
+  segments.push({ type: "text", data: { text: String(text || "") } });
+  return segments;
+}
+
+export function buildImageSegment(fileOrUrl) {
+  return [{ type: "image", data: { file: String(fileOrUrl || "") } }];
+}
+
+export function buildRecordSegment(fileOrUri) {
+  return [{ type: "record", data: { file: String(fileOrUri || "") } }];
+}
+
+export function extractStickersFromEvent(evt) {
+  const out = [];
+  const segs = Array.isArray(evt?.message) ? evt.message : [];
+  for (const seg of segs) {
+    if (!seg || typeof seg !== "object") continue;
+    if (seg.type === "image" && (seg.data?.sub_type === 1 || seg.data?.subType === 1 || seg.data?.emoji_id)) {
+      const url = seg.data?.url || seg.data?.file;
+      if (url && /^https?:\/\//i.test(String(url))) {
+        out.push({ url: String(url), note: String(seg.data?.summary || "") });
+      }
+    } else if (seg.type === "mface") {
+      const url = seg.data?.url;
+      if (url && /^https?:\/\//i.test(String(url))) {
+        out.push({ url: String(url), note: String(seg.data?.summary || "") });
+      }
+    }
+  }
+  return out;
+}
+
+export function extractEventTextAndMentions(evt, selfId) {
+  const rawSegments = Array.isArray(evt?.message) ? evt.message : null;
+  let text = "";
+  let mentionedSelf = false;
+  let replyToId = null;
+
+  if (rawSegments) {
+    const parts = [];
+    for (const seg of rawSegments) {
+      if (!seg || typeof seg !== "object") continue;
+      if (seg.type === "text") {
+        parts.push(String(seg.data?.text || ""));
+      } else if (seg.type === "at") {
+        const qq = String(seg.data?.qq || "");
+        if (selfId && qq === String(selfId)) {
+          mentionedSelf = true;
+          parts.push(`@${qq}`);
+        } else if (qq === "all") {
+          parts.push("@全体成员");
+        } else {
+          parts.push(`@${qq}`);
+        }
+      } else if (seg.type === "reply") {
+        replyToId = seg.data?.id ? String(seg.data.id) : null;
+      } else if (seg.type === "image") {
+        const sum = String(seg.data?.summary || "").trim();
+        const isGeneric = !sum || /^\[?(?:图片|动画表情|表情|商城表情)\]?$/.test(sum);
+        parts.push(!isGeneric ? `[图片:${sum}]` : "[图片]");
+      } else if (seg.type === "face") {
+        parts.push("[表情]");
+      } else if (seg.type === "mface") {
+        const sum = String(seg.data?.summary || "").trim();
+        const isGeneric = !sum || /^\[?(?:图片|动画表情|表情|商城表情)\]?$/.test(sum);
+        parts.push(!isGeneric ? `[商城表情:${sum}]` : "[商城表情]");
+      } else if (seg.type === "record") {
+        parts.push("[语音]");
+      } else if (seg.type === "forward") {
+        parts.push("[合并转发]");
+      } else {
+        parts.push(`[${seg.type}]`);
+      }
+    }
+    text = parts.join("").trim();
+  } else {
+    text = String(evt?.raw_message || "").trim();
+    if (selfId && text.includes(`[CQ:at,qq=${selfId}]`)) {
+      mentionedSelf = true;
+    }
+    text = text.replace(/\[CQ:[^\]]+\]/g, (m) => {
+      if (m.startsWith("[CQ:at,qq=")) {
+        const q = m.slice(10, -1).split(",")[0];
+        return `@${q}`;
+      }
+      if (m.startsWith("[CQ:image")) return "[图片]";
+      if (m.startsWith("[CQ:face")) return "[表情]";
+      return "";
+    }).trim();
+  }
+
+  const images = [];
+  if (rawSegments) {
+    for (const seg of rawSegments) {
+      if (!seg || typeof seg !== "object") continue;
+      if (seg.type === "image" || seg.type === "mface") {
+        const d = seg.data && typeof seg.data === "object" ? seg.data : {};
+        const url = String(d.url || "").trim();
+        const file = String(d.file || "").trim();
+        const summary = String(d.summary || "").trim();
+        const isSticker = seg.type === "mface" || d.sub_type === 1 || d.subType === 1 || Boolean(d.emoji_id);
+        const hasUsefulSummary = Boolean(summary) && !/^\[?(?:图片|动画表情|表情|商城表情)\]?$/.test(summary);
+        // Skip downloading ordinary stickers that already carry a descriptive summary (saves a full 2-turn vision roundtrip)
+        if (isSticker && hasUsefulSummary) continue;
+        if (url || file) {
+          images.push({ url, file, summary });
+        }
+      }
+    }
+  }
+
+  return { text, mentionedSelf, replyToId, images };
+}

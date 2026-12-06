@@ -1,0 +1,34 @@
+{
+  "mcpServers": {
+    "hepcat": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/mcp/server.mjs"
+      ],
+      "tools": {
+        "qq_send_message": { "eager": false },
+        "qq_memory_search": { "eager": false },
+        "qq_memory_save": { "eager": true },
+        "qq_open_panel": { "eager": false },
+        "qq_get_status": { "eager": false },
+        "qq_memory_supersede": { "eager": false },
+        "qq_memory_promote": { "eager": false },
+        "qq_memory_no_memory": { "eager": false },
+        "qq_profile_get": { "eager": false },
+        "qq_profile_save": { "eager": false },
+        "qq_sticker_list": { "eager": false },
+        "qq_sticker_send": { "eager": false },
+        "qq_poke": { "eager": false },
+        "qq_group_admin": { "eager": false },
+        "qq_chat_history": { "eager": false },
+        "qq_config_update": { "eager": false },
+        "qq_persona_list": { "eager": false },
+        "qq_persona_save": { "eager": false },
+        "qq_snowluma_status": { "eager": false },
+        "qq_snowluma_autoconfig": { "eager": false },
+        "qq_snowluma_start": { "eager": false },
+        "qq_snowluma_stop": { "eager": false }
+      }
+    }
+  }
+}

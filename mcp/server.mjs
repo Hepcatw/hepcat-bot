@@ -1,0 +1,829 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+import { fileURLToPath } from "node:url";
+import { loadConfig, resolveModelId, saveConfig, resolveOneBotConnection } from "../shared/config.mjs";
+import { syncCatWorkspace } from "../shared/workspace.mjs";
+import {
+  FACT_TIERS,
+  getRecentChatLog,
+  getUserProfile,
+  listAllMemories,
+  listChatSessions,
+  listNoMemoryUsers,
+  listUserProfiles,
+  promoteMemoryTier,
+  saveMemory,
+  saveUserProfile,
+  searchMemories,
+  listMemories,
+  setNoMemoryUser,
+  supersedeMemory,
+} from "../shared/memory.mjs";
+import {
+  buildImageSegment,
+  buildMessageSegments,
+  callOneBotApi,
+  getLoginInfo,
+  sendGroupMsg,
+  sendPoke,
+  sendPrivateMsg,
+  setGroupBan,
+  setGroupCard,
+  setGroupKick,
+  setGroupSpecialTitle,
+} from "../shared/onebot.mjs";
+import { getPersona, listPersonas, saveUserPersona } from "../shared/personas.mjs";
+import { autoConfigureSnowLuma, inspectSnowLuma, startSnowLuma, stopSnowLuma } from "../shared/snowluma.mjs";
+import { hasExactStickerCodeword, listStickers, pickStickerByTag } from "../shared/stickers.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const APP_DIR = path.resolve(__dirname, "..", "app");
+const APP_URI = "ui://hepcat-bot/panel.html";
+const APP_MIME = "text/html;profile=mcp-app";
+
+const SERVER_INFO = {
+  name: "hepcat-bot_hepcat",
+  version: "1.0.0",
+};
+
+const APP_PANE_META = {
+  ui: { resourceUri: APP_URI },
+  "com.google.antigravity/ui": {
+    entrypoints: [
+      { type: "global", title: "Hepcat Bot" },
+      { type: "aux_pane", title: "Hepcat Bot" },
+    ],
+  },
+};
+
+const APP_CALLABLE_META = {
+  ui: { visibility: ["model", "app"] },
+};
+
+const TOOLS = [
+  {
+    name: "qq_open_panel",
+    title: "Hepcat Bot",
+    description: "Open the interactive Hepcat Bot control panel (status, personas, memory, stickers, SnowLuma auto-config).",
+    inputSchema: { type: "object", properties: {} },
+    _meta: APP_PANE_META,
+  },
+  {
+    name: "qq_get_status",
+    description: "Check Hepcat Bot configuration, active persona, SnowLuma status, and active chat sessions.",
+    inputSchema: { type: "object", properties: {} },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_send_message",
+    description: "Send a QQ message (private or group) through SnowLuma OneBot v11. Supports '|||' splitting and :表情名: / <sticker:tag>.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        targetType: { type: "string", enum: ["private", "group"] },
+        targetId: { type: "string" },
+        text: { type: "string" },
+        replyToMessageId: { type: "string" },
+        atUserId: { type: "string" },
+      },
+      required: ["targetType", "targetId", "text"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_persona_list",
+    description: "List all available QQ Bot persona cards (built-in and user custom) and show the active persona.",
+    inputSchema: { type: "object", properties: {} },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_persona_save",
+    description: "Create or update a user persona card (.md) and optionally set it as the active persona.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        name: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        body: { type: "string" },
+        activate: { type: "boolean" },
+      },
+      required: ["id", "body"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_snowluma_status",
+    description: "Inspect SnowLuma installation, WebUI status, onebot*.json configs, and OneBot login info.",
+    inputSchema: { type: "object", properties: {} },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_snowluma_autoconfig",
+    description: "Safely auto-configure SnowLuma onebot.json (or onebot_<qq>.json) with backup.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        botQQ: { type: "string" },
+        httpPort: { type: "integer" },
+        wsPort: { type: "integer" },
+      },
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_snowluma_start",
+    description: "Start SnowLuma detached in background (requires existing consent.json).",
+    inputSchema: { type: "object", properties: {} },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_snowluma_stop",
+    description: "Stop the running SnowLuma process.",
+    inputSchema: { type: "object", properties: {} },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_group_list",
+    description: "List joined QQ groups from OneBot (get_group_list) along with current groupWhitelist.",
+    inputSchema: { type: "object", properties: {} },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_save",
+    description: "Save a durable fact or preference to the QQ Bot SQLite FTS5 memory store.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scope: { type: "string" },
+        subject: { type: "string" },
+        content: { type: "string" },
+        importance: { type: "integer", description: "1 (trivial) to 5 (critical), default 3." },
+      },
+      required: ["scope", "content"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_search",
+    description: "Search QQ Bot SQLite FTS5 memories within allowed scopes (forgetting-curve & importance weighted).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        allowedScopes: { type: "array", items: { type: "string" } },
+        limit: { type: "integer" },
+      },
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_list",
+    description: "List QQ Bot memories directly (newest first) with optional scope filter and pagination.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scope: { type: "string", description: "Optional scope filter, e.g. global, group:123, private:456" },
+        limit: { type: "integer", description: "Max items to return (default 30, max 100)" },
+        offset: { type: "integer", description: "Pagination offset (default 0)" },
+        includeObsolete: { type: "boolean" },
+        excludeDiary: { type: "boolean" },
+      },
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_supersede",
+    description: "Mark an outdated memory ID as obsolete (soft-delete, preserves history).",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "integer" } },
+      required: ["id"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_promote",
+    description: "Change a memory's retention tier (0=永久, 3=重要90天, 2=一般30天, 5=小事15天, 1=琐碎7天, 4=短暂1天).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "integer" },
+        tier: { type: "integer" },
+      },
+      required: ["id"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_no_memory",
+    description: "Toggle 'do not remember' privacy flag for a QQ user.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        userId: { type: "string" },
+        enabled: { type: "boolean" },
+      },
+      required: ["userId", "enabled"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_profile_get",
+    description: "Get a user's mini-dossier profile (nickname, impression, relationship).",
+    inputSchema: {
+      type: "object",
+      properties: { userId: { type: "string" } },
+      required: ["userId"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_profile_save",
+    description: "Create or update a user's mini-dossier profile (impression, relationship).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        userId: { type: "string" },
+        nickname: { type: "string" },
+        impression: { type: "string" },
+        relationship: { type: "string" },
+      },
+      required: ["userId"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_sticker_list",
+    description: "List collected stickers, optionally filtered by tag or note.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        limit: { type: "integer" },
+      },
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_sticker_send",
+    description: "Send a sticker by tag or explicit URL to a QQ private/group chat.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        targetType: { type: "string", enum: ["private", "group"] },
+        targetId: { type: "string" },
+        tag: { type: "string" },
+        url: { type: "string" },
+      },
+      required: ["targetType", "targetId"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_poke",
+    description: "Send a QQ poke (戳一戳) to a user in private or group chat.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        userId: { type: "string" },
+        groupId: { type: "string" },
+      },
+      required: ["userId"],
+    },
+  },
+  {
+    name: "qq_group_admin",
+    description: "Execute a group admin action (ban, card, title, kick). Requires groupAdminEnabled=true and owner-authorized turn.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["ban", "card", "title", "kick"] },
+        groupId: { type: "string" },
+        userId: { type: "string" },
+        durationSec: { type: "integer" },
+        value: { type: "string" },
+        isOwnerTurn: { type: "boolean" },
+      },
+      required: ["action", "groupId", "userId"],
+    },
+  },
+  {
+    name: "qq_chat_history",
+    description: "Read recent local QQ chat log messages for a chatKey ('group:<id>' or 'private:<id>').",
+    inputSchema: {
+      type: "object",
+      properties: {
+        chatKey: { type: "string" },
+        limit: { type: "integer" },
+      },
+      required: ["chatKey"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_config_update",
+    description: "Update QQ Bot runtime settings (paused, dryRun, ownerQQ, botName, activePersona, splitReplies, allowedGroups, stickers, proactive, groupAdminEnabled, etc.).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        paused: { type: "boolean" },
+        dryRun: { type: "boolean" },
+        ownerQQ: { type: "string" },
+        botName: { type: "string" },
+        modelFamily: { type: "string" },
+        thinkingLevel: { type: "string", enum: ["low", "medium", "high", "xhigh"] },
+        activePersona: { type: "string" },
+        splitReplies: { type: "boolean" },
+        allowedGroups: { type: "array", items: { type: "string" } },
+        allowAllGroups: { type: "boolean" },
+        allowPrivateNonOwner: { type: "boolean" },
+        requireMentionInGroup: { type: "boolean" },
+        groupDebounceMs: { type: "integer" },
+        groupAdminEnabled: { type: "boolean" },
+        stickerSendProbability: { type: "integer", description: "0-100 probability percentage for sending stickers." },
+        proactiveEnabled: { type: "boolean" },
+        proactiveIntervalMin: { type: "integer" },
+        proactiveQuietStart: { type: "integer" },
+        proactiveQuietEnd: { type: "integer" },
+      },
+    },
+    _meta: APP_CALLABLE_META,
+  },
+];
+
+function buildSelfContainedPanelHtml() {
+  const htmlPath = path.join(APP_DIR, "panel.html");
+  const sdkPath = path.join(APP_DIR, "ext-apps.mjs");
+  let html = fs.readFileSync(htmlPath, "utf8");
+  let sdk = fs.readFileSync(sdkPath, "utf8");
+
+  sdk = sdk.replace(/\/\/# sourceMappingURL=.*$/m, "").trim();
+  const exportMatch = sdk.match(/export\s*\{([\s\S]*?)\};?\s*$/);
+  if (!exportMatch) {
+    throw new Error("Could not locate export block in ext-apps.mjs");
+  }
+  const mappings = exportMatch[1]
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => {
+      const m = part.match(/^(\S+)\s+as\s+(\S+)$/);
+      return m ? `${m[2]}: ${m[1]}` : `${part}: ${part}`;
+    });
+  const body = sdk.slice(0, exportMatch.index);
+  const inlineSdk = `const __extApps = (() => {\n${body}\nreturn { ${mappings.join(", ")} };\n})();\nconst { App, applyDocumentTheme, applyHostStyleVariables } = __extApps;`;
+  const safeInlineSdk = inlineSdk.replace(/<\/script/gi, "<\\/script");
+
+  const importPattern = /import\s*\{[\s\S]*?\}\s*from\s*['"]ext-apps-inline['"];?/;
+  if (!importPattern.test(html)) {
+    throw new Error("Could not locate ext-apps-inline import in panel.html");
+  }
+  html = html.replace(importPattern, () => safeInlineSdk);
+  return html;
+}
+
+function checkTargetAllowed(cfg, targetType, targetId) {
+  if (targetType === "group") {
+    if (!cfg.allowAllGroups && !cfg.allowedGroups.includes(targetId)) {
+      return { ok: false, reason: `Group ${targetId} is not in allowedGroups.` };
+    }
+    return { ok: true };
+  }
+  if (targetType === "private") {
+    const isOwner = Boolean(cfg.ownerQQ && targetId === cfg.ownerQQ);
+    if (!isOwner && !cfg.allowPrivateNonOwner) {
+      return { ok: false, reason: `Private target ${targetId} is blocked (not ownerQQ and allowPrivateNonOwner=false).` };
+    }
+    return { ok: true };
+  }
+  throw new Error(`Invalid targetType: ${targetType}`);
+}
+
+async function sendSegmentsToTarget(conn, targetType, targetId, segments) {
+  return targetType === "group"
+    ? sendGroupMsg(conn, targetId, segments)
+    : sendPrivateMsg(conn, targetId, segments);
+}
+
+async function collectStatusSnapshot() {
+  const cfg = loadConfig();
+  const conn = resolveOneBotConnection(cfg);
+  let login = null;
+  let onebotError = null;
+  try {
+    login = await getLoginInfo(conn);
+  } catch (err) {
+    onebotError = err?.message || String(err);
+  }
+  const snowluma = await inspectSnowLuma(cfg);
+  if (!login && snowluma?.login) {
+    login = snowluma.login;
+  }
+  const personas = listPersonas();
+  const active = getPersona(cfg.activePersona || "default");
+
+  return {
+    ok: true,
+    onebotConnected: Boolean(login),
+    login,
+    onebotError,
+    httpUrl: conn.httpUrl,
+    wsUrl: conn.wsUrl,
+    snowluma,
+    personas,
+    activePersona: active?.id || "default",
+    config: {
+      paused: Boolean(cfg.paused),
+      dryRun: Boolean(cfg.dryRun),
+      botQQ: cfg.botQQ || "",
+      ownerQQ: cfg.ownerQQ,
+      botName: cfg.botName,
+      modelFamily: cfg.modelFamily || "gemini-4-hydrogen",
+      thinkingLevel: cfg.thinkingLevel || "low",
+      resolvedModelId: resolveModelId(cfg),
+      activePersona: active?.id || "default",
+      splitReplies: cfg.splitReplies !== false,
+      allowedGroups: cfg.allowedGroups,
+      allowAllGroups: cfg.allowAllGroups,
+      allowPrivateNonOwner: cfg.allowPrivateNonOwner,
+      requireMentionInGroup: cfg.requireMentionInGroup,
+      groupChimeInProbability: Number.isFinite(Number(cfg.groupChimeInProbability)) ? Math.max(0, Math.min(100, Number(cfg.groupChimeInProbability))) : 0,
+      groupDebounceMs: cfg.groupDebounceMs,
+      groupAdminEnabled: Boolean(cfg.groupAdminEnabled),
+      stickerSendProbability: Number.isFinite(Number(cfg.stickerSendProbability)) ? Math.max(0, Math.min(100, Number(cfg.stickerSendProbability))) : 25,
+      proactiveEnabled: Boolean(cfg.proactiveEnabled),
+      proactiveIntervalMin: Number(cfg.proactiveIntervalMin) || 60,
+      proactiveQuietStart: Number(cfg.proactiveQuietStart ?? 23),
+      proactiveQuietEnd: Number(cfg.proactiveQuietEnd ?? 8),
+    },
+    sessions: listChatSessions().slice(0, 20),
+    stickersCount: listStickers("", 100).length,
+    profiles: listUserProfiles(50),
+    memories: listAllMemories(200),
+    noMemoryUsers: listNoMemoryUsers(),
+    factTiers: FACT_TIERS,
+  };
+}
+
+async function handleToolCall(name, args = {}) {
+  if (name === "qq_open_panel" || name === "qq_get_status") {
+    return await collectStatusSnapshot();
+  }
+
+  if (name === "qq_persona_list") {
+    const cfg = loadConfig();
+    return { ok: true, activePersona: cfg.activePersona || "default", personas: listPersonas() };
+  }
+
+  if (name === "qq_persona_save") {
+    const saved = saveUserPersona({ id: args.id, name: args.name, tags: args.tags, body: args.body });
+    if (args.activate) {
+      saveConfig({ ...loadConfig(), activePersona: saved.id });
+    }
+    try { syncCatWorkspace(); } catch {}
+    return { ok: true, persona: saved, activated: Boolean(args.activate) };
+  }
+
+  if (name === "qq_snowluma_status") {
+    return await inspectSnowLuma(loadConfig());
+  }
+
+  if (name === "qq_snowluma_autoconfig") {
+    const cfg = loadConfig();
+    const res = autoConfigureSnowLuma(cfg, { botQQ: args.botQQ, httpPort: args.httpPort, wsPort: args.wsPort });
+    return { ...res, snowluma: await inspectSnowLuma(cfg) };
+  }
+
+  if (name === "qq_snowluma_start") {
+    return await startSnowLuma(loadConfig());
+  }
+
+  if (name === "qq_snowluma_stop") {
+    return await stopSnowLuma(loadConfig());
+  }
+
+  if (name === "qq_group_list") {
+    const cfg = loadConfig();
+    const conn = resolveOneBotConnection(cfg);
+    try {
+      const res = await callOneBotApi(conn, "get_group_list", {}, 8000);
+      const groups = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+      return {
+        ok: true,
+        groups: groups.map((g) => ({
+          group_id: String(g.group_id || ""),
+          group_name: String(g.group_name || ""),
+          member_count: Number(g.member_count || 0),
+          max_member_count: Number(g.max_member_count || 0),
+        })),
+        groupWhitelist: Array.isArray(cfg.allowedGroups) ? cfg.allowedGroups.map(String) : [],
+        allowedGroups: Array.isArray(cfg.allowedGroups) ? cfg.allowedGroups.map(String) : [],
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: String(err?.message || err),
+        groups: [],
+        groupWhitelist: Array.isArray(cfg.allowedGroups) ? cfg.allowedGroups.map(String) : [],
+        allowedGroups: Array.isArray(cfg.allowedGroups) ? cfg.allowedGroups.map(String) : [],
+      };
+    }
+  }
+
+  if (name === "qq_profile_get") {
+    return { ok: true, profile: getUserProfile(args.userId) };
+  }
+
+  if (name === "qq_profile_save") {
+    return { ok: true, profile: saveUserProfile(args) };
+  }
+
+  if (name === "qq_memory_save") {
+    return { ok: true, memory: saveMemory(args) };
+  }
+
+  if (name === "qq_memory_search") {
+    const rows = searchMemories({
+      query: args.query || "",
+      allowedScopes: args.allowedScopes || ["global"],
+      limit: args.limit || 10,
+    });
+    return { ok: true, count: rows.length, memories: rows };
+  }
+
+  if (name === "qq_memory_list") {
+    const { total, memories } = listMemories({
+      scope: args.scope || "",
+      limit: args.limit || 30,
+      offset: args.offset || 0,
+      includeObsolete: Boolean(args.includeObsolete),
+      excludeDiary: Boolean(args.excludeDiary),
+    });
+    return { ok: true, total, count: memories.length, memories };
+  }
+
+  if (name === "qq_memory_supersede") {
+    return supersedeMemory(args.id);
+  }
+
+  if (name === "qq_memory_promote") {
+    return { ok: true, memory: promoteMemoryTier(args.id, args.tier ?? 0) };
+  }
+
+  if (name === "qq_memory_no_memory") {
+    return setNoMemoryUser(args.userId, Boolean(args.enabled));
+  }
+
+  if (name === "qq_sticker_list") {
+    const list = listStickers(args.query || "", args.limit || 30);
+    return { ok: true, count: list.length, stickers: list };
+  }
+
+  if (name === "qq_sticker_send") {
+    const cfg = loadConfig();
+    const targetType = String(args.targetType || "").trim();
+    const targetId = String(args.targetId || "").trim();
+    const gate = checkTargetAllowed(cfg, targetType, targetId);
+    if (!gate.ok) return { ok: false, blocked: true, reason: gate.reason };
+
+    let url = String(args.url || "").trim();
+    if (!url && args.tag) {
+      const picked = pickStickerByTag(args.tag);
+      if (picked) url = picked.url;
+    }
+    if (!url) return { ok: false, error: "No matching sticker found" };
+    const segs = buildImageSegment(url);
+    if (cfg.dryRun) return { ok: true, dryRun: true, wouldSend: { targetType, targetId, segments: segs } };
+    const res = await sendSegmentsToTarget(resolveOneBotConnection(cfg), targetType, targetId, segs);
+    return { ok: true, dryRun: false, result: res };
+  }
+
+  if (name === "qq_poke") {
+    const cfg = loadConfig();
+    if (cfg.dryRun) return { ok: true, dryRun: true, wouldPoke: args };
+    const res = await sendPoke(resolveOneBotConnection(cfg), { userId: args.userId, groupId: args.groupId });
+    return { ok: true, result: res };
+  }
+
+  if (name === "qq_group_admin") {
+    const cfg = loadConfig();
+    if (!cfg.groupAdminEnabled) {
+      return { ok: false, blocked: true, reason: "groupAdminEnabled is false in bot config." };
+    }
+    if (!args.isOwnerTurn) {
+      return { ok: false, blocked: true, reason: "Group admin actions require an owner-authorized turn (isOwnerTurn=true)." };
+    }
+    if (cfg.dryRun) return { ok: true, dryRun: true, wouldExecute: args };
+    const conn = resolveOneBotConnection(cfg);
+    const { action, groupId, userId, durationSec, value } = args;
+    if (action === "ban") return { ok: true, result: await setGroupBan(conn, { groupId, userId, durationSec }) };
+    if (action === "card") return { ok: true, result: await setGroupCard(conn, { groupId, userId, card: value }) };
+    if (action === "title") return { ok: true, result: await setGroupSpecialTitle(conn, { groupId, userId, title: value }) };
+    if (action === "kick") return { ok: true, result: await setGroupKick(conn, { groupId, userId }) };
+    throw new Error(`Unknown group admin action: ${action}`);
+  }
+
+  if (name === "qq_chat_history") {
+    const rows = getRecentChatLog(args.chatKey, args.limit || 20);
+    return { ok: true, count: rows.length, messages: rows };
+  }
+
+  if (name === "qq_send_message") {
+    const targetType = String(args.targetType || "").trim();
+    const targetId = String(args.targetId || "").trim();
+    const rawText = String(args.text || "").trim();
+    if (!targetId) throw new Error("targetId is required");
+    if (!rawText) throw new Error("text is required");
+    if (rawText === "NO_REPLY") {
+      return { ok: false, blocked: true, reason: "NO_REPLY marker is blocked from outbound QQ messages." };
+    }
+
+    const cfg = loadConfig();
+    const gate = checkTargetAllowed(cfg, targetType, targetId);
+    if (!gate.ok) return { ok: false, blocked: true, reason: gate.reason };
+
+    const parts = cfg.splitReplies !== false
+      ? rawText.split("|||").map((p) => p.trim()).filter((p) => p && p !== "NO_REPLY")
+      : [rawText];
+
+    if (parts.length === 0) return { ok: false, blocked: true, reason: "Empty message after filtering." };
+
+    const conn = resolveOneBotConnection(cfg);
+    const actions = [];
+    for (let i = 0; i < parts.length; i++) {
+      let part = parts[i];
+      const stickerTags = [...part.matchAll(/<sticker:([^>]+)>/g)].map((m) => m[1].trim());
+      part = part.replace(/<sticker:[^>]+>/g, "").trim();
+
+      // Support agy-meme :暗号: syntax (only when it matches a known sticker codeword)
+      part = part.replace(/:([^\s:：]{1,16}):/g, (full, code) => {
+        if (hasExactStickerCodeword(code)) {
+          stickerTags.push(code);
+          return "";
+        }
+        return full;
+      }).trim();
+
+      part = part.replace(/<\/?voice>/g, "").trim();
+
+      if (part) {
+        actions.push({
+          kind: "text",
+          segments: buildMessageSegments({
+            text: part,
+            replyToMessageId: i === 0 ? args.replyToMessageId : undefined,
+            atUserId: i === 0 && targetType === "group" ? args.atUserId : undefined,
+          }),
+        });
+      }
+      const stickerProb = Number.isFinite(Number(cfg.stickerSendProbability))
+        ? Math.max(0, Math.min(100, Number(cfg.stickerSendProbability)))
+        : 25;
+      for (const tag of stickerTags) {
+        if (Math.random() * 100 >= stickerProb) continue;
+        const picked = pickStickerByTag(tag);
+        if (picked) actions.push({ kind: "sticker", url: picked.url, segments: buildImageSegment(picked.url) });
+      }
+    }
+
+    if (cfg.dryRun) {
+      return { ok: true, dryRun: true, wouldSend: { targetType, targetId, actions } };
+    }
+
+    const results = [];
+    for (let i = 0; i < actions.length; i++) {
+      if (i > 0) await new Promise((r) => setTimeout(r, 420));
+      const act = actions[i];
+      results.push(await sendSegmentsToTarget(conn, targetType, targetId, act.segments));
+    }
+    return { ok: true, dryRun: false, targetType, targetId, sentCount: results.length, results };
+  }
+
+  if (name === "qq_config_update") {
+    const current = loadConfig();
+    const patch = {};
+    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled"]) {
+      if (typeof args[k] === "boolean") patch[k] = args[k];
+    }
+    for (const k of ["botQQ", "ownerQQ", "botName", "modelFamily", "thinkingLevel", "activePersona"]) {
+      if (typeof args[k] === "string") patch[k] = args[k].trim();
+    }
+    if (Array.isArray(args.allowedGroups)) {
+      patch.allowedGroups = args.allowedGroups.map((g) => String(g).trim()).filter(Boolean);
+    } else if (Array.isArray(args.groupWhitelist)) {
+      patch.allowedGroups = args.groupWhitelist.map((g) => String(g).trim()).filter(Boolean);
+    }
+    if (Number.isInteger(args.groupDebounceMs) && args.groupDebounceMs >= 500 && args.groupDebounceMs <= 30000) {
+      patch.groupDebounceMs = args.groupDebounceMs;
+    }
+    if (Number.isFinite(Number(args.groupChimeInProbability))) {
+      patch.groupChimeInProbability = Math.max(0, Math.min(100, Math.round(Number(args.groupChimeInProbability))));
+    }
+    if (Number.isFinite(Number(args.stickerSendProbability))) {
+      patch.stickerSendProbability = Math.max(0, Math.min(100, Math.round(Number(args.stickerSendProbability))));
+    }
+    if (Number.isInteger(args.proactiveIntervalMin) && args.proactiveIntervalMin >= 10 && args.proactiveIntervalMin <= 1440) {
+      patch.proactiveIntervalMin = args.proactiveIntervalMin;
+    }
+    if (Number.isInteger(args.proactiveQuietStart) && args.proactiveQuietStart >= 0 && args.proactiveQuietStart <= 23) {
+      patch.proactiveQuietStart = args.proactiveQuietStart;
+    }
+    if (Number.isInteger(args.proactiveQuietEnd) && args.proactiveQuietEnd >= 0 && args.proactiveQuietEnd <= 23) {
+      patch.proactiveQuietEnd = args.proactiveQuietEnd;
+    }
+    const updated = saveConfig({ ...current, ...patch });
+    if (patch.activePersona) {
+      try { syncCatWorkspace(); } catch {}
+    }
+    return { ok: true, config: updated };
+  }
+
+  throw new Error(`Unknown tool: ${name}`);
+}
+
+function sendResponse(id, result) {
+  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
+}
+
+function sendError(id, code, message) {
+  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } })}\n`);
+}
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", async (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let req;
+  try {
+    req = JSON.parse(trimmed);
+  } catch {
+    return;
+  }
+
+  const { id, method, params } = req;
+  if (method === "notifications/initialized" || id === undefined) {
+    return;
+  }
+
+  try {
+    if (method === "initialize") {
+      sendResponse(id, {
+        protocolVersion: params?.protocolVersion || "2024-11-05",
+        capabilities: { tools: {}, resources: {} },
+        serverInfo: SERVER_INFO,
+      });
+    } else if (method === "ping") {
+      sendResponse(id, {});
+    } else if (method === "tools/list") {
+      sendResponse(id, { tools: TOOLS });
+    } else if (method === "resources/list") {
+      sendResponse(id, {
+        resources: [
+          {
+            uri: APP_URI,
+            name: "Hepcat Bot Control Panel",
+            mimeType: APP_MIME,
+            _meta: { ui: { prefersBorder: false } },
+          },
+        ],
+      });
+    } else if (method === "resources/read") {
+      const uri = params?.uri;
+      if (uri !== APP_URI) {
+        sendError(id, -32002, `Resource not found: ${uri}`);
+        return;
+      }
+      const html = buildSelfContainedPanelHtml();
+      sendResponse(id, {
+        contents: [
+          {
+            uri: APP_URI,
+            mimeType: APP_MIME,
+            text: html,
+            _meta: { ui: { prefersBorder: false } },
+          },
+        ],
+      });
+    } else if (method === "tools/call") {
+      const out = await handleToolCall(params?.name, params?.arguments || {});
+      sendResponse(id, {
+        content: [{ type: "text", text: JSON.stringify(out, null, 2) }],
+        structuredContent: out,
+      });
+    } else {
+      sendError(id, -32601, `Method not found: ${method}`);
+    }
+  } catch (err) {
+    if (method === "tools/call") {
+      sendResponse(id, {
+        isError: true,
+        content: [{ type: "text", text: err?.message || String(err) }],
+      });
+    } else {
+      sendError(id, -32603, err?.message || String(err));
+    }
+  }
+});

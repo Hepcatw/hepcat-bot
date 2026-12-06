@@ -1,0 +1,12 @@
+{
+  "name": "hepcat-bot",
+  "displayName": "Hepcat Bot",
+  "version": "1.0.0",
+  "description": "A lightweight, open-source Antigravity QQ Bot plugin powered by OneBot v11 / SnowLuma — featuring an interactive control panel, persona hot-reload, 200+ semantic stickers, SQLite FTS5 long-term memory, and PreToolUse safety guardrails.",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "Check Hepcat Bot connection status and active persona",
+    "Configure allowed groups, sticker probability, or persona hot-reload",
+    "Search or save long-term memories and user profiles"
+  ]
+}

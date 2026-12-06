@@ -1,0 +1,283 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+export const DEFAULT_CONFIG = {
+  paused: false,
+  dryRun: true,
+  ownerQQ: "",
+  botQQ: "",
+  botName: "Hepcat",
+  modelFamily: "gemini-4-hydrogen",
+  thinkingLevel: "low",
+  activePersona: "default",
+  splitReplies: true,
+  allowedGroups: [],
+  allowAllGroups: false,
+  allowPrivateNonOwner: false,
+  groupDebounceMs: 3000,
+  requireMentionInGroup: true,
+  groupChimeInProbability: 0,
+  groupAdminEnabled: false,
+  stickerSendProbability: 25,
+  proactiveEnabled: false,
+  proactiveIntervalMin: 60,
+  proactiveQuietStart: 23,
+  proactiveQuietEnd: 8,
+  snowlumaConfigDir: "",
+  onebotHttpUrl: "",
+  onebotHttpToken: "",
+  onebotWsUrl: "",
+  onebotWsToken: "",
+};
+
+export function getDataDir() {
+  const fromEnv = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR?.trim();
+  if (fromEnv) {
+    fs.mkdirSync(fromEnv, { recursive: true });
+    return fromEnv;
+  }
+  const fallback = path.join(
+    os.homedir(),
+    ".gemini",
+    "antigravity",
+    "sidecar_data",
+    "hepcat-bot",
+    "gateway",
+    "data",
+  );
+  fs.mkdirSync(fallback, { recursive: true });
+  return fallback;
+}
+
+export const ACCOUNT_SCOPED_KEYS = [
+  "allowedGroups",
+  "allowAllGroups",
+  "allowPrivateNonOwner",
+  "requireMentionInGroup",
+  "groupChimeInProbability",
+  "groupAdminEnabled",
+  "groupDebounceMs",
+];
+
+function pickAccountScoped(obj = {}) {
+  const out = {};
+  for (const k of ACCOUNT_SCOPED_KEYS) {
+    if (k === "allowedGroups") {
+      out[k] = Array.isArray(obj?.[k]) ? obj[k].map((g) => String(g).trim()).filter(Boolean) : [];
+    } else if (obj && Object.prototype.hasOwnProperty.call(obj, k)) {
+      out[k] = obj[k];
+    } else {
+      out[k] = DEFAULT_CONFIG[k];
+    }
+  }
+  return out;
+}
+
+export function getAccountDataDir(cfg = loadConfig()) {
+  const base = getDataDir();
+  const qq = String(cfg?.botQQ || "").trim();
+  if (qq && /^\d{5,15}$/.test(qq)) {
+    const dir = path.join(base, "accounts", qq);
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+  return base;
+}
+
+export function getConfigPath() {
+  return path.join(getDataDir(), "bot-config.json");
+}
+
+function readRawConfigFile() {
+  const cfgPath = getConfigPath();
+  if (!fs.existsSync(cfgPath)) return null;
+  try {
+    const raw = fs.readFileSync(cfgPath, "utf8").trim();
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function loadConfig() {
+  let parsed = readRawConfigFile();
+  if (parsed === null) {
+    saveConfig(DEFAULT_CONFIG);
+    parsed = {};
+  }
+  const activeQQ = String(parsed?.botQQ || "").trim();
+  const accounts = parsed?.accounts && typeof parsed.accounts === "object" ? parsed.accounts : {};
+  let accountOverlay = {};
+  if (activeQQ && /^\d{5,15}$/.test(activeQQ)) {
+    if (accounts[activeQQ] && typeof accounts[activeQQ] === "object") {
+      accountOverlay = pickAccountScoped(accounts[activeQQ]);
+    } else if (Object.keys(accounts).length > 0) {
+      // Brand new account while other accounts already exist -> start clean
+      accountOverlay = pickAccountScoped(DEFAULT_CONFIG);
+    }
+  }
+  const merged = {
+    ...DEFAULT_CONFIG,
+    ...parsed,
+    ...accountOverlay,
+  };
+  merged.allowedGroups = Array.isArray(merged.allowedGroups)
+    ? merged.allowedGroups.map((g) => String(g).trim()).filter(Boolean)
+    : [];
+  return merged;
+}
+
+export function saveConfig(nextCfg) {
+  const cfgPath = getConfigPath();
+  fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+  const prevRaw = readRawConfigFile() || {};
+  const prevQQ = String(prevRaw?.botQQ || "").trim();
+  const nextQQ = String(nextCfg?.botQQ ?? prevQQ).trim();
+  const accounts = {
+    ...(prevRaw?.accounts && typeof prevRaw.accounts === "object" ? prevRaw.accounts : {}),
+    ...(nextCfg?.accounts && typeof nextCfg.accounts === "object" ? nextCfg.accounts : {}),
+  };
+
+  let effectiveNext = { ...DEFAULT_CONFIG, ...nextCfg, botQQ: nextQQ };
+
+  if (nextQQ && /^\d{5,15}$/.test(nextQQ)) {
+    if (prevQQ && prevQQ !== nextQQ && /^\d{5,15}$/.test(prevQQ) && !accounts[prevQQ]) {
+      // Preserve previous account's scoped settings before switching away
+      accounts[prevQQ] = pickAccountScoped(prevRaw);
+    }
+    if (prevQQ !== nextQQ) {
+      // Switching to another account: restore its saved scoped settings or clean defaults
+      const targetProfile = accounts[nextQQ] && typeof accounts[nextQQ] === "object"
+        ? pickAccountScoped(accounts[nextQQ])
+        : pickAccountScoped(DEFAULT_CONFIG);
+      accounts[nextQQ] = targetProfile;
+      effectiveNext = { ...effectiveNext, ...targetProfile, botQQ: nextQQ };
+    } else {
+      // Same account: update this account's scoped settings
+      accounts[nextQQ] = pickAccountScoped(effectiveNext);
+    }
+  }
+
+  const merged = {
+    ...effectiveNext,
+    accounts,
+    allowedGroups: Array.isArray(effectiveNext.allowedGroups)
+      ? effectiveNext.allowedGroups.map((g) => String(g).trim()).filter(Boolean)
+      : [],
+  };
+  const tmpPath = `${cfgPath}.tmp.${process.pid}`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
+  fs.renameSync(tmpPath, cfgPath);
+  return merged;
+}
+
+export const MODEL_PLACEHOLDER_MAP = {
+  "gemini-4-hydrogen": {
+    low: "gemini-4-hydrogen-low",
+    medium: "gemini-4-hydrogen-medium",
+    high: "gemini-4-hydrogen-high",
+    xhigh: "gemini-4-hydrogen-xhigh",
+  },
+  "gemini-4-carbon": {
+    low: "gemini-4-carbon-low",
+    medium: "gemini-4-carbon-medium",
+    high: "gemini-4-carbon-high",
+    xhigh: "gemini-4-carbon-high",
+  },
+  "gemini-4-neon": {
+    low: "gemini-4-neon-low",
+    medium: "gemini-4-neon-medium",
+    high: "gemini-4-neon-high",
+    xhigh: "gemini-4-neon-xhigh",
+  },
+  "claude-sonnet-5.5": {
+    low: "claude-sonnet-5-5-low",
+    medium: "claude-sonnet-5-5-medium",
+    high: "claude-sonnet-5-5-high",
+    xhigh: "claude-sonnet-5-5-high",
+  },
+  "claude-opus-5.5": {
+    low: "claude-opus-5-5-low",
+    medium: "claude-opus-5-5-medium",
+    high: "claude-opus-5-5-high",
+    xhigh: "claude-opus-5-5-high",
+  },
+};
+
+export function resolveModelId(cfg = loadConfig()) {
+  const family = String(cfg.modelFamily || "gemini-4-hydrogen").trim().toLowerCase();
+  const level = String(cfg.thinkingLevel || "low").trim().toLowerCase();
+  const table = MODEL_PLACEHOLDER_MAP[family];
+  if (table) {
+    return table[level] || table.low || "gemini-4-hydrogen-low";
+  }
+  return "gemini-4-hydrogen-low";
+}
+
+function normalizeWsPath(p) {
+  if (!p || p === "/") return "";
+  return p.startsWith("/") ? p : `/${p}`;
+}
+
+export function resolveOneBotConnection(cfg = loadConfig()) {
+  let httpUrl = (cfg.onebotHttpUrl || "").trim().replace(/\/+$/, "");
+  let httpToken = (cfg.onebotHttpToken || "").trim();
+  let wsUrl = (cfg.onebotWsUrl || "").trim();
+  let wsToken = (cfg.onebotWsToken || "").trim();
+
+  if ((!httpUrl || !wsUrl) && cfg.snowlumaConfigDir) {
+    const candidateFiles = [];
+    const botQQ = String(cfg.botQQ || "").trim();
+    if (botQQ && /^\d{5,15}$/.test(botQQ)) {
+      candidateFiles.push(path.join(cfg.snowlumaConfigDir, `onebot_${botQQ}.json`));
+    }
+    try {
+      if (fs.existsSync(cfg.snowlumaConfigDir)) {
+        for (const ent of fs.readdirSync(cfg.snowlumaConfigDir, { withFileTypes: true })) {
+          if (ent.isFile() && /^onebot_\d+\.json$/.test(ent.name)) {
+            candidateFiles.push(path.join(cfg.snowlumaConfigDir, ent.name));
+          }
+        }
+      }
+    } catch {}
+    candidateFiles.push(path.join(cfg.snowlumaConfigDir, "onebot.json"));
+
+    for (const onebotJsonPath of candidateFiles) {
+      try {
+        if (!fs.existsSync(onebotJsonPath)) continue;
+        const sl = JSON.parse(fs.readFileSync(onebotJsonPath, "utf8"));
+        const httpSrv = sl?.networks?.httpServers?.[0];
+        if (!httpUrl && httpSrv?.port) {
+          const host = httpSrv.host || "127.0.0.1";
+          const basePath = normalizeWsPath(httpSrv.path);
+          httpUrl = `http://${host}:${httpSrv.port}${basePath}`;
+          if (!httpToken && httpSrv.accessToken) {
+            httpToken = String(httpSrv.accessToken);
+          }
+        }
+        const wsSrv = sl?.networks?.wsServers?.[0];
+        if (!wsUrl && wsSrv?.port) {
+          const host = wsSrv.host || "127.0.0.1";
+          const basePath = normalizeWsPath(wsSrv.path);
+          wsUrl = `ws://${host}:${wsSrv.port}${basePath}`;
+          if (!wsToken && wsSrv.accessToken) {
+            wsToken = String(wsSrv.accessToken);
+          }
+        }
+        if (httpUrl && wsUrl) break;
+      } catch {
+        // Try next candidate
+      }
+    }
+  }
+
+  return {
+    httpUrl: httpUrl || "http://127.0.0.1:3000",
+    httpToken,
+    wsUrl: wsUrl || "ws://127.0.0.1:3001",
+    wsToken,
+  };
+}

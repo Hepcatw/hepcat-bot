@@ -1,0 +1,1819 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Hepcat Bot · 控制台</title>
+  <style>
+    :root {
+      --bg: var(--color-background-primary, #0c0d16);
+      --panel: var(--color-background-secondary, #131524);
+      --panel-2: rgba(255, 255, 255, 0.03);
+      --panel-3: rgba(139, 92, 246, 0.07);
+      --text: var(--color-text-primary, #eef0fb);
+      --muted: var(--color-text-secondary, #9aa0bd);
+      --border: var(--color-border-primary, rgba(165, 180, 252, 0.14));
+      --border-hi: rgba(167, 139, 250, 0.42);
+      --accent: #8b5cf6;
+      --accent-2: #ec4899;
+      --gold: #f5b942;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --err: #fb7185;
+      --radius: 14px;
+      --radius-sm: 10px;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; height: auto; overflow-x: hidden; overflow-y: auto; background: var(--bg); color: var(--text); font-family: var(--font); font-size: 13px; line-height: 1.5; }
+    body {
+      padding: 18px 14px 28px 14px;
+      background-image:
+        radial-gradient(600px 240px at 8% -10%, rgba(139, 92, 246, 0.14), transparent 70%),
+        radial-gradient(480px 220px at 92% -8%, rgba(236, 72, 153, 0.10), transparent 70%);
+    }
+    .input, select.input {
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 12px;
+      outline: none;
+    }
+    .input:focus, select.input:focus { border-color: var(--border-hi); }
+    select.input option { background: #131524; color: #eef0fb; }
+    .app { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+    .shell { display: grid; grid-template-columns: 204px minmax(0, 1fr); gap: 14px; align-items: start; }
+    .sidebar {
+      position: sticky; top: 14px;
+      background: rgba(19, 21, 36, 0.85);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 10px;
+      display: flex; flex-direction: column; gap: 12px;
+      backdrop-filter: blur(12px);
+    }
+    .nav-group { display: flex; flex-direction: column; gap: 3px; }
+    .nav-label {
+      font-size: 11px; font-weight: 600; letter-spacing: 0.04em;
+      color: var(--muted); padding: 2px 10px 4px; opacity: 0.78;
+    }
+    .sidebar .tab {
+      width: 100%; text-align: left; background: transparent; border: 1px solid transparent;
+      color: var(--muted); padding: 8px 10px; border-radius: 9px; font-size: 12.5px;
+      cursor: pointer; transition: all 0.16s ease; display: flex; align-items: center; gap: 8px;
+    }
+    .sidebar .tab:hover { color: var(--text); background: rgba(255, 255, 255, 0.04); }
+    .sidebar .tab.active {
+      color: #fff;
+      background: linear-gradient(135deg, rgba(139, 92, 246, 0.28), rgba(236, 72, 153, 0.18));
+      border-color: rgba(167, 139, 250, 0.45);
+      box-shadow: 0 4px 14px rgba(139, 92, 246, 0.18);
+    }
+    .main-pane { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+    .sidebar .tab .ico { width: 16px; text-align: center; opacity: 0.85; flex-shrink: 0; }
+    .page-head {
+      padding: 4px 4px 2px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+    .page-crumb { font-size: 11px; color: var(--muted); letter-spacing: 0.03em; }
+    .page-title {
+      margin: 2px 0 2px; font-size: 19px; font-weight: 800;
+      background: linear-gradient(90deg, #f5f3ff, #c4b5fd 55%, #f9a8d4);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .page-desc { font-size: 12px; color: var(--muted); }
+    .card { transition: border-color 0.18s ease, box-shadow 0.18s ease; }
+    .card:hover { border-color: rgba(167, 139, 250, 0.28); box-shadow: 0 6px 22px rgba(0, 0, 0, 0.22); }
+    .switch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+    .switch-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 10px 12px; border-radius: 10px;
+      background: rgba(255, 255, 255, 0.025); border: 1px solid var(--border);
+      transition: border-color 0.16s ease, background 0.16s ease;
+    }
+    .switch-item:hover { border-color: var(--border-hi); background: rgba(139, 92, 246, 0.05); }
+    .switch-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .switch-title { font-size: 13px; font-weight: 600; color: var(--text); }
+    .switch-sub { font-size: 11px; color: var(--muted); }
+    .toggle { position: relative; display: inline-block; width: 42px; height: 24px; flex-shrink: 0; cursor: pointer; }
+    .toggle input { opacity: 0; width: 0; height: 0; position: absolute; }
+    .toggle-track {
+      position: absolute; inset: 0; border-radius: 999px;
+      background: rgba(148, 163, 184, 0.25); border: 1px solid rgba(148, 163, 184, 0.35);
+      transition: all 0.2s ease;
+    }
+    .toggle-track::after {
+      content: ""; position: absolute; left: 3px; top: 2px; width: 18px; height: 18px;
+      border-radius: 50%; background: #e2e8f0; box-shadow: 0 2px 6px rgba(0,0,0,0.35);
+      transition: transform 0.2s ease, background 0.2s ease;
+    }
+    .toggle input:checked + .toggle-track {
+      background: linear-gradient(135deg, #8b5cf6, #ec4899);
+      border-color: rgba(196, 181, 253, 0.6);
+    }
+    .toggle input:checked + .toggle-track::after { transform: translateX(17px); background: #fff; }
+    .toggle.ok input:checked + .toggle-track {
+      background: linear-gradient(135deg, #10b981, #34d399);
+      border-color: rgba(110, 231, 183, 0.6);
+    }
+    /* Overview Hero & Pipeline Cards */
+    .hero-banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+      padding: 16px 18px; border-radius: var(--radius);
+      background: linear-gradient(135deg, rgba(139, 92, 246, 0.12), rgba(236, 72, 153, 0.06) 55%, rgba(16, 185, 129, 0.05));
+      border: 1px solid var(--border);
+    }
+    .hero-left { display: flex; align-items: center; gap: 14px; min-width: 0; }
+    .hero-avatar {
+      width: 46px; height: 46px; border-radius: 50%; flex-shrink: 0;
+      background: linear-gradient(135deg, #7c3aed, #ec4899);
+      display: grid; place-items: center; font-size: 18px; font-weight: 800; color: #fff;
+      box-shadow: 0 6px 18px rgba(139, 92, 246, 0.35);
+    }
+    .hero-name-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .hero-name { font-size: 16px; font-weight: 800; color: var(--text); }
+    .hero-status { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; }
+    .hero-status.ok { color: var(--ok); }
+    .hero-status.warn { color: var(--warn); }
+    .hero-status.err { color: var(--err); }
+    .hero-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .hero-stats { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; }
+    .hero-stat { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+    .hero-stat-label { font-size: 11px; color: var(--muted); }
+    .hero-stat-val { font-size: 16px; font-weight: 800; color: var(--text); }
+    .pipe-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 10px; }
+    .pipe-card {
+      background: rgba(255, 255, 255, 0.025); border: 1px solid var(--border); border-radius: 12px;
+      padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
+      transition: border-color 0.18s ease, transform 0.18s ease;
+    }
+    .pipe-card:hover { border-color: var(--border-hi); transform: translateY(-1px); }
+    .pipe-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .pipe-title { font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+    .pipe-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+    .pipe-dot.ok { background: var(--ok); box-shadow: 0 0 8px rgba(52, 211, 153, 0.7); }
+    .pipe-dot.warn { background: var(--warn); }
+    .pipe-dot.err { background: var(--err); }
+    .pipe-state { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+    .pipe-state.ok { color: var(--ok); }
+    .pipe-state.warn { color: var(--warn); }
+    .pipe-state.err { color: var(--err); }
+    .pipe-rows { display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
+    .pipe-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .pipe-k { color: var(--muted); }
+    .pipe-v { color: var(--text); font-weight: 600; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 120px; }
+    .pipe-link {
+      margin-top: auto; padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.06);
+      background: none; border-left: none; border-right: none; border-bottom: none;
+      color: #c4b5fd; font-size: 11.5px; font-weight: 600; text-align: left; cursor: pointer; padding-left: 0;
+    }
+    .pipe-link:hover { color: #f5f3ff; }
+    .side-health {
+      margin-top: 4px; padding: 10px; border-radius: 10px;
+      background: rgba(255, 255, 255, 0.025); border: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 6px; font-size: 11.5px;
+    }
+    .side-health-title { font-weight: 700; display: flex; align-items: center; gap: 6px; }
+    .side-health-row { display: flex; align-items: center; justify-content: space-between; color: var(--muted); }
+    /* Beautified Group Whitelist & Chime-in Slider */
+    .chime-box {
+      padding: 12px 14px; border-radius: 12px;
+      background: linear-gradient(135deg, rgba(139, 92, 246, 0.08), rgba(236, 72, 153, 0.05));
+      border: 1px solid rgba(167, 139, 250, 0.22);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .chime-range {
+      width: 100%; accent-color: #a855f7; cursor: pointer; height: 6px;
+    }
+    .group-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 10px 12px; border-radius: 11px;
+      background: rgba(255, 255, 255, 0.025); border: 1px solid var(--border);
+      cursor: pointer; transition: all 0.16s ease;
+    }
+    .group-item:hover { border-color: var(--border-hi); background: rgba(139, 92, 246, 0.06); }
+    .group-item.selected {
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.10), rgba(139, 92, 246, 0.06));
+      border-color: rgba(52, 211, 153, 0.42);
+    }
+    .group-ava {
+      width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
+      background: linear-gradient(135deg, rgba(139, 92, 246, 0.35), rgba(236, 72, 153, 0.28));
+      border: 1px solid rgba(196, 181, 253, 0.3);
+      display: grid; place-items: center; font-weight: 800; font-size: 13px; color: #f5f3ff;
+    }
+    .group-item.selected .group-ava {
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.4), rgba(52, 211, 153, 0.25));
+      border-color: rgba(110, 231, 183, 0.5);
+    }
+    /* Preset Templates, Token Charts & Split-Pane Sessions */
+    .preset-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 10px; }
+    .preset-card {
+      padding: 12px 14px; border-radius: 12px; text-align: left; cursor: pointer;
+      background: rgba(255, 255, 255, 0.025); border: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 6px; transition: all 0.16s ease;
+    }
+    .preset-card:hover { border-color: var(--border-hi); background: rgba(139, 92, 246, 0.08); transform: translateY(-1px); }
+    .preset-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .preset-title { font-size: 13px; font-weight: 700; color: var(--text); }
+    .preset-desc { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+    .bar-chart { display: flex; align-items: flex-end; gap: 8px; height: 150px; padding: 12px 6px 4px; }
+    .bar-col { flex: 1; min-width: 24px; display: flex; flex-direction: column; align-items: center; gap: 6px; height: 100%; justify-content: flex-end; }
+    .bar-fill {
+      width: 100%; max-width: 34px; border-radius: 6px 6px 2px 2px; min-height: 4px;
+      background: linear-gradient(180deg, #a855f7, #6366f1);
+      transition: height 0.25s ease, filter 0.15s ease;
+    }
+    .bar-col:hover .bar-fill { filter: brightness(1.2); }
+    .bar-lbl { font-size: 10.5px; color: var(--muted); font-family: ui-monospace, monospace; }
+    .prog-track { width: 100%; height: 6px; border-radius: 999px; background: rgba(255,255,255,0.07); overflow: hidden; margin-top: 4px; }
+    .prog-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #8b5cf6, #ec4899); }
+    .split-2 { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 12px; align-items: start; }
+    @media (max-width: 760px) { .split-2 { grid-template-columns: 1fr; } }
+    .sess-item {
+      padding: 10px 12px; border-radius: 10px; cursor: pointer;
+      background: rgba(255,255,255,0.025); border: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 3px; transition: all 0.15s ease;
+    }
+    .sess-item:hover, .sess-item.active { border-color: var(--border-hi); background: rgba(139,92,246,0.10); }
+    .chat-bubble {
+      padding: 9px 12px; border-radius: 10px; border: 1px solid var(--border);
+      background: rgba(255,255,255,0.025); display: flex; flex-direction: column; gap: 4px;
+    }
+    .chat-bubble.self {
+      background: rgba(139, 92, 246, 0.11); border-color: rgba(167, 139, 250, 0.35);
+    }
+    @media (max-width: 720px) {
+      .shell { grid-template-columns: 1fr; }
+      .sidebar { position: static; flex-direction: row; flex-wrap: wrap; gap: 6px; }
+      .nav-group { flex-direction: row; flex-wrap: wrap; align-items: center; }
+      .nav-label { display: none; }
+      .sidebar .tab { width: auto; }
+    }
+    .hidden { display: none !important; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .stack { display: flex; flex-direction: column; gap: 12px; }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .between { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+
+    /* Header */
+    .topbar {
+      background: linear-gradient(135deg, rgba(139, 92, 246, 0.14), rgba(236, 72, 153, 0.08) 60%, rgba(245, 185, 66, 0.07));
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .avatar {
+      width: 40px; height: 40px; border-radius: 12px;
+      background: linear-gradient(135deg, #7c3aed, #ec4899 70%, #f5b942);
+      display: grid; place-items: center; font-size: 19px;
+      box-shadow: 0 6px 20px rgba(139, 92, 246, 0.35);
+      flex-shrink: 0;
+    }
+    .brand h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: 0.2px; }
+    .brand-sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--panel);
+    }
+    .badge .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+    .badge.ok { border-color: rgba(52, 211, 153, 0.4); color: var(--ok); }
+    .badge.ok .dot { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+    .badge.warn { border-color: rgba(251, 191, 36, 0.45); color: var(--warn); }
+    .badge.warn .dot { background: var(--warn); }
+    .badge.err { border-color: rgba(251, 113, 133, 0.45); color: var(--err); }
+    .badge.err .dot { background: var(--err); }
+
+    /* Nav tabs */
+    .tabs {
+      display: flex; gap: 6px; flex-wrap: wrap;
+      background: var(--panel); border: 1px solid var(--border);
+      padding: 5px; border-radius: 12px;
+    }
+    .tab {
+      border: none; background: transparent; color: var(--muted);
+      padding: 7px 13px; border-radius: 8px; cursor: pointer;
+      font-size: 12.5px; font-weight: 600; transition: all 0.16s ease;
+    }
+    .tab:hover { color: var(--text); background: var(--panel-2); }
+    .tab.active {
+      color: #fff;
+      background: linear-gradient(135deg, rgba(139, 92, 246, 0.92), rgba(236, 72, 153, 0.85));
+      box-shadow: 0 4px 14px rgba(139, 92, 246, 0.3);
+    }
+
+    /* Cards & grids */
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .card-title { margin: 0; font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+    .kpi {
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius-sm);
+      padding: 10px 12px; display: flex; flex-direction: column; gap: 4px;
+    }
+    .kpi-label { font-size: 11px; color: var(--muted); }
+    .kpi-val { font-size: 16px; font-weight: 700; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+
+    /* Controls */
+    .field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
+    input[type="text"], input[type="number"], input[type="time"], select, textarea {
+      width: 100%; background: rgba(0, 0, 0, 0.28); color: var(--text);
+      border: 1px solid var(--border); border-radius: 9px; padding: 7px 10px;
+      font-family: inherit; font-size: 12.5px; outline: none; transition: border-color 0.15s;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--border-hi); }
+    textarea { min-height: 92px; resize: vertical; line-height: 1.55; }
+    input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+    .check { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text); cursor: pointer; user-select: none; }
+    .check input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
+
+    .btn {
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+      padding: 7px 12px; border-radius: 9px; font-size: 12.5px; font-weight: 600;
+      cursor: pointer; transition: all 0.15s; display: inline-flex; align-items: center; gap: 5px;
+    }
+    .btn:hover { border-color: var(--border-hi); background: rgba(139, 92, 246, 0.12); }
+    .btn.primary {
+      border-color: transparent; color: #fff;
+      background: linear-gradient(135deg, #8b5cf6, #ec4899);
+      box-shadow: 0 4px 12px rgba(139, 92, 246, 0.28);
+    }
+    .btn.primary:hover { filter: brightness(1.08); }
+    .btn.ok { border-color: rgba(52, 211, 153, 0.4); color: var(--ok); background: rgba(52, 211, 153, 0.08); }
+    .btn.danger { border-color: rgba(251, 113, 133, 0.4); color: var(--err); background: rgba(251, 113, 133, 0.08); }
+    .btn.sm { padding: 4px 9px; font-size: 11.5px; border-radius: 7px; }
+
+    /* Pills & chips */
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px;
+      border-radius: 999px; border: 1px solid var(--border); background: var(--panel-2);
+      color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .pill.on { border-color: rgba(139, 92, 246, 0.55); color: #e9d5ff; background: rgba(139, 92, 246, 0.18); }
+    .pill.ok { border-color: rgba(52, 211, 153, 0.45); color: var(--ok); background: rgba(52, 211, 153, 0.12); }
+    .pill.warn { border-color: rgba(251, 191, 36, 0.45); color: var(--warn); background: rgba(251, 191, 36, 0.12); }
+    .chip {
+      display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
+      border-radius: 999px; font-size: 11px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
+    }
+    .chip.perm { border-color: rgba(245, 185, 66, 0.5); color: var(--gold); background: rgba(245, 185, 66, 0.12); }
+    .chip.imp { border-color: rgba(236, 72, 153, 0.45); color: #f9a8d4; background: rgba(236, 72, 153, 0.12); }
+    .chip.norm { border-color: rgba(139, 92, 246, 0.45); color: #c4b5fd; background: rgba(139, 92, 246, 0.12); }
+    .chip.ok { border-color: rgba(52, 211, 153, 0.45); color: var(--ok); background: rgba(52, 211, 153, 0.1); }
+    .chip.err { border-color: rgba(251, 113, 133, 0.45); color: var(--err); background: rgba(251, 113, 133, 0.1); }
+
+    /* Mood meter & 10-dim emotions */
+    .mood-bar-wrap { position: relative; height: 12px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: visible; }
+    .mood-bar-fill {
+      height: 100%; border-radius: 999px;
+      background: linear-gradient(90deg, #fb7185, #fbbf24 45%, #8b5cf6 75%, #34d399);
+      transition: width 0.3s ease;
+    }
+    .mood-base-mark {
+      position: absolute; top: -4px; width: 2px; height: 20px; background: rgba(255,255,255,0.65);
+      border-radius: 2px; pointer-events: none;
+    }
+    .emo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(122px, 1fr)); gap: 8px; }
+    .emo-card {
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
+      padding: 8px 10px; cursor: pointer; transition: all 0.15s;
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .emo-card:hover { border-color: var(--border-hi); transform: translateY(-1px); }
+    .emo-card.top { border-color: rgba(245, 185, 66, 0.55); background: rgba(245, 185, 66, 0.08); }
+    .emo-mini-bar { height: 4px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
+    .emo-mini-fill { height: 100%; background: linear-gradient(90deg, #8b5cf6, #ec4899); border-radius: 999px; }
+
+    /* Lists & cards */
+    .list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+    .list li {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 10px; border-radius: 9px; background: var(--panel-2);
+      border: 1px solid rgba(255, 255, 255, 0.05);
+    }
+    .mem-group {
+      border: 1px solid var(--border); border-radius: 12px; padding: 12px;
+      background: linear-gradient(180deg, rgba(139, 92, 246, 0.05), rgba(255, 255, 255, 0.015));
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .mem-item {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+      padding: 8px 10px; border-radius: 9px; background: rgba(0, 0, 0, 0.22);
+      border: 1px solid rgba(255, 255, 255, 0.05);
+    }
+    .ret-bar { width: 46px; height: 4px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; display: inline-block; vertical-align: middle; }
+    .ret-fill { height: 100%; background: var(--ok); }
+
+    /* Diary timeline */
+    .diary-item {
+      border: 1px solid var(--border); border-radius: 11px; padding: 11px 13px;
+      background: var(--panel-2); display: flex; flex-direction: column; gap: 6px;
+    }
+    .diary-text { font-size: 13px; color: var(--text); white-space: pre-wrap; line-height: 1.6; }
+
+    /* Persona & sticker grids */
+    .persona-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 10px; }
+    .persona-card {
+      border: 1px solid var(--border); border-radius: 12px; padding: 11px;
+      background: var(--panel-2); cursor: pointer; transition: all 0.15s;
+    }
+    .persona-card:hover { border-color: var(--border-hi); }
+    .persona-card.active { border-color: var(--accent); background: rgba(139, 92, 246, 0.13); }
+    .sticker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; max-height: 300px; overflow-y: auto; padding-right: 4px; }
+    .sticker-item {
+      border: 1px solid var(--border); border-radius: 10px; padding: 6px;
+      background: var(--panel-2); text-align: center; cursor: pointer; transition: border-color 0.15s;
+    }
+    .sticker-item:hover { border-color: var(--accent); }
+    .sticker-item img { width: 64px; height: 64px; object-fit: contain; display: block; margin: 0 auto 4px; border-radius: 6px; }
+    .sticker-name { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .toast {
+      position: fixed; right: 16px; bottom: 16px; z-index: 99;
+      background: #1b1e33; border: 1px solid var(--border-hi); color: var(--text);
+      padding: 9px 14px; border-radius: 10px; font-size: 12.5px;
+      box-shadow: 0 10px 28px rgba(0,0,0,0.45); opacity: 0; transform: translateY(8px);
+      transition: all 0.2s ease; pointer-events: none;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.err { border-color: var(--err); color: var(--err); }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="topbar">
+      <div class="brand">
+        <div class="avatar">✦</div>
+        <div>
+          <h1 id="botTitle">Hepcat Bot 控制台</h1>
+          <div id="loginSub" class="brand-sub">连接中...</div>
+        </div>
+      </div>
+      <div class="row">
+        <label class="toggle ok" title="机器人总开关（开启 / 暂停响应）"><input id="topMasterToggle" type="checkbox" checked /><span class="toggle-track"></span></label>
+        <span id="botBadge" class="badge"><span class="dot"></span><span>加载中</span></span>
+        <button id="refreshBtn" class="btn sm">刷新</button>
+      </div>
+    </div>
+
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="nav-group">
+          <div class="nav-label">运行监控</div>
+          <button class="tab active" data-tab="overview"><span class="ico">◉</span>运行总览</button>
+          <button class="tab" data-tab="sessions"><span class="ico">☰</span>会话记录</button>
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">连接与账号</div>
+          <button class="tab" data-tab="snowluma"><span class="ico">◈</span>网关与账号</button>
+          <button class="tab" data-tab="groups"><span class="ico">☷</span>群聊与权限</button>
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">角色塑造</div>
+          <button class="tab" data-tab="persona"><span class="ico">✎</span>人设卡片</button>
+          <button class="tab" data-tab="stickers"><span class="ico">☺</span>表情包库</button>
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">对话行为</div>
+          <button class="tab" data-tab="config"><span class="ico">⚙</span>模型与回复</button>
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">记忆档案</div>
+          <button class="tab" data-tab="memory"><span class="ico">❖</span>长期记忆</button>
+          <button class="tab" data-tab="profiles"><span class="ico">☻</span>群友档案与隐私</button>
+        </div>
+        <div id="sideHealthCard" class="side-health">
+          <div class="side-health-title"><span id="shDot" class="pipe-dot"></span><span id="shTitle">检测中…</span></div>
+          <div class="side-health-row"><span>SnowLuma</span><span id="shSl" class="mono">--</span></div>
+          <div class="side-health-row"><span>OneBot</span><span id="shOb" class="mono">--</span></div>
+          <div class="side-health-row"><span>Hook 账号</span><span id="shQQ" class="mono">--</span></div>
+        </div>
+      </aside>
+      <main class="main-pane">
+        <div class="page-head">
+          <div id="pageCrumb" class="page-crumb">运行监控 / 运行总览</div>
+          <h2 id="pageTitle" class="page-title">运行总览</h2>
+          <div id="pageDesc" class="page-desc">服务链路状态、关键指标与运行开关一览。</div>
+        </div>
+
+    <!-- Tab 1: Overview -->
+    <div id="tab-overview" class="stack">
+      <div class="hero-banner">
+        <div class="hero-left">
+          <div id="heroAvatar" class="hero-avatar">H</div>
+          <div>
+            <div class="hero-name-row">
+              <span id="heroName" class="hero-name">Hepcat</span>
+              <span id="heroStatus" class="hero-status">● 加载中</span>
+            </div>
+            <div id="heroSub" class="hero-sub">QQ -- · 等待连接</div>
+          </div>
+        </div>
+        <div class="hero-stats">
+          <div class="hero-stat"><span class="hero-stat-label">白名单群</span><span id="heroGroups" class="hero-stat-val mono">0</span></div>
+          <div class="hero-stat"><span class="hero-stat-label">长期记忆</span><span id="heroMem" class="hero-stat-val mono">0</span></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ 服务链路</h2>
+          <div class="row">
+            <span class="muted">QQ → SnowLuma → OneBot → Hepcat</span>
+            <button id="ovSlStartBtn" class="btn ok sm">启动 SnowLuma</button>
+            <button id="ovSlStopBtn" class="btn danger sm">停止</button>
+          </div>
+        </div>
+        <div id="ovChain" class="hidden"></div>
+        <div id="ovPipeGrid" class="pipe-grid"></div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi"><span class="kpi-label">当前模型</span><span id="kpiModel" class="kpi-val mono">--</span></div>
+        <div class="kpi"><span class="kpi-label">当前人设</span><span id="kpiPersona" class="kpi-val">--</span></div>
+        <div class="kpi"><span class="kpi-label">长期记忆</span><span id="kpiMemCount" class="kpi-val">0 条</span></div>
+        <div class="kpi"><span class="kpi-label">活跃会话</span><span id="kpiSessCount" class="kpi-val mono">0</span></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ 运行总开关与快捷控制</h2>
+        </div>
+        <div class="switch-grid">
+          <div class="switch-item">
+            <div class="switch-info">
+              <span class="switch-title">机器人总开关</span>
+              <span id="swMasterSub" class="switch-sub">正常响应 QQ 消息</span>
+            </div>
+            <label class="toggle ok"><input id="swMaster" type="checkbox" checked /><span class="toggle-track"></span></label>
+          </div>
+          <div class="switch-item">
+            <div class="switch-info">
+              <span class="switch-title">试运行模式 (Dry Run)</span>
+              <span class="switch-sub">仅生成日志，不真发消息</span>
+            </div>
+            <label class="toggle"><input id="swDryRun" type="checkbox" /><span class="toggle-track"></span></label>
+          </div>
+          <div class="switch-item">
+            <div class="switch-info">
+              <span class="switch-title">主动找主人搭话</span>
+              <span class="switch-sub">空闲时定时主动发起聊天</span>
+            </div>
+            <label class="toggle"><input id="swProactive" type="checkbox" /><span class="toggle-track"></span></label>
+          </div>
+        </div>
+        <div class="hidden">
+          <button id="pillPaused" class="pill">运行中</button>
+          <button id="pillDryRun" class="pill">试运行: 关</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab 2: Memory & Profiles -->
+    <div id="tab-memory" class="stack hidden">
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ 按人 / 分组长期记忆 (6 级留存 + 遗忘曲线)</h2>
+          <div class="row">
+            <input id="memQuery" type="text" placeholder="实时筛选人名 / QQ / 内容..." style="width:190px;" />
+            <select id="memTierFilter" style="width:110px;">
+              <option value="all">全部档位</option>
+              <option value="0">永久</option>
+              <option value="3">重要 (90天)</option>
+              <option value="2">一般 (30天)</option>
+              <option value="5">小事 (15天)</option>
+              <option value="1">琐碎 (7天)</option>
+              <option value="4">短暂 (1天)</option>
+            </select>
+            <button id="memRefreshBtn" class="btn sm">刷新</button>
+          </div>
+        </div>
+
+        <div class="grid">
+          <label class="field">作用域 (scope)<input id="newMemScope" type="text" value="global" placeholder="global / user:QQ号 / group:群号" /></label>
+          <label class="field">主题 (subject)<input id="newMemSubject" type="text" placeholder="例如 喜好 / 约定 / 黑历史" /></label>
+          <label class="field">保留档位
+            <select id="newMemTier">
+              <option value="0">永久（永不过期）</option>
+              <option value="3">重要（90天）</option>
+              <option value="2" selected>一般（30天）</option>
+              <option value="5">小事（15天）</option>
+              <option value="1">琐碎（7天）</option>
+              <option value="4">短暂（1天）</option>
+            </select>
+          </label>
+        </div>
+        <div class="row" style="width:100%;">
+          <input id="newMemContent" type="text" placeholder="输入要记住的事实或偏好..." style="flex:1;" />
+          <button id="addMemBtn" class="btn primary">写入记忆</button>
+        </div>
+
+        <div id="memGroups" class="stack" style="gap:10px;"><div class="muted">加载中...</div></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ 记忆列表浏览 (按最新排序)</h2>
+          <div class="row">
+            <input id="memListScope" type="text" placeholder="作用域过滤 (如 global)" style="width:150px;" />
+            <button id="memListRefreshBtn" class="btn sm">加载列表</button>
+            <button id="memListPrevBtn" class="btn sm">上一页</button>
+            <span id="memListPageInfo" class="muted mono" style="font-size:12px;">-</span>
+            <button id="memListNextBtn" class="btn sm">下一页</button>
+          </div>
+        </div>
+        <div id="memListContainer" class="stack" style="gap:6px;"><div class="muted">点击“加载列表”或切换分页查看全部记忆...</div></div>
+      </div>
+
+    </div>
+
+    <!-- Tab: Profiles & Privacy -->
+    <div id="tab-profiles" class="stack hidden">
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ 群友人物档案</h2>
+          <button id="addProfileBtn" class="btn primary sm">保存档案</button>
+        </div>
+        <div class="grid">
+          <label class="field">QQ 号<input id="profUserId" type="text" placeholder="123456789" /></label>
+          <label class="field">昵称<input id="profNick" type="text" placeholder="老大" /></label>
+          <label class="field">关系<input id="profRel" type="text" placeholder="老大 / 群友" /></label>
+          <label class="field">印象备注<input id="profImp" type="text" placeholder="喜欢投喂小蛋糕..." /></label>
+        </div>
+        <ul id="profileList" class="list"><li class="muted">暂无人物档案</li></ul>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ 隐私名单 · 不再记住</h2>
+          <div class="row">
+            <input id="noMemQQ" type="text" placeholder="输入 QQ 号..." style="width:150px;" />
+            <button id="addNoMemBtn" class="btn sm danger">加入不再记住</button>
+          </div>
+        </div>
+        <ul id="noMemList" class="list"><li class="muted">暂无屏蔽用户</li></ul>
+      </div>
+    </div>
+
+    <!-- Tab 4: Persona -->
+    <div id="tab-persona" class="stack hidden">
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ 人设卡片库</h2>
+          <button id="savePersonaBtn" class="btn primary sm">保存并启用</button>
+        </div>
+        <div id="personaGrid" class="persona-grid"></div>
+        <div class="grid">
+          <label class="field">人设 ID<input id="personaId" type="text" placeholder="gemini-cat" /></label>
+          <label class="field">人设名称<input id="personaName" type="text" placeholder="Gemini 猫猫 (Gemini 娘)" /></label>
+          <label class="field">标签 (逗号分隔)<input id="personaTags" type="text" placeholder="猫猫, 异色瞳, 傲娇" /></label>
+        </div>
+        <label class="field">人设正文（支持 ||| 拆条、:表情名:、&lt;sticker:标签&gt;）
+          <textarea id="personaBody" style="min-height:190px;"></textarea>
+        </label>
+      </div>
+    </div>
+
+    <!-- Tab 5: Model & Conversation Policy -->
+    <div id="tab-config" class="stack hidden">
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ 模型与回复策略</h2>
+          <button id="saveConfigBtn" class="btn primary sm">保存配置</button>
+        </div>
+        <div class="grid">
+          <label class="field">主人 QQ 号 (ownerQQ)<input id="ownerQQ" type="text" placeholder="123456789" /></label>
+          <label class="field">机器人昵称 (botName)<input id="botName" type="text" placeholder="Hepcat" /></label>
+          <label class="field">具体模型 (modelFamily)
+            <select id="modelFamily">
+              <option value="gemini-4-hydrogen">Gemini 4 Hydrogen（最轻量省额度）</option>
+              <option value="gemini-4-carbon">Gemini 4 Carbon（均衡）</option>
+              <option value="gemini-4-neon">Gemini 4 Neon（主力）</option>
+              <option value="claude-sonnet-5.5">Claude Sonnet 5.5</option>
+              <option value="claude-opus-5.5">Claude Opus 5.5</option>
+            </select>
+          </label>
+          <label class="field">思考强度 (thinkingLevel)
+            <select id="thinkingLevel">
+              <option value="low">Low（最低思考 · 最省）</option>
+              <option value="medium">Medium（中等思考）</option>
+              <option value="high">High（高强度思考）</option>
+              <option value="xhigh">XHigh（极高思考）</option>
+            </select>
+          </label>
+          <label class="field">主动搭话间隔 (分钟)<input id="proactiveInterval" type="number" min="10" max="1440" /></label>
+          <label class="field">免打扰开始 (小时)<input id="quietStart" type="number" min="0" max="23" /></label>
+          <label class="field">免打扰结束 (小时)<input id="quietEnd" type="number" min="0" max="23" /></label>
+        </div>
+        <div class="row" style="gap:14px;">
+          <label class="check"><input id="splitReplies" type="checkbox" /><span>按 ||| 自动拆条发送</span></label>
+          <label class="check"><input id="proactiveEnabled" type="checkbox" /><span>允许主动找主人搭话</span></label>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Tab: Stickers -->
+    <div id="tab-stickers" class="stack hidden">
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ 内置表情包库</h2>
+          <div class="row">
+            <input id="stickerQuery" type="text" placeholder="搜表情名 (如 满地打滚)" style="width:165px;" />
+            <button id="loadStickersBtn" class="btn sm">加载表情</button>
+            <button id="saveMediaBtn" class="btn primary sm">保存概率</button>
+          </div>
+        </div>
+        <label class="field">表情发送概率: <span id="stickerProbLabel" class="mono">20%</span>
+          <input id="stickerProb" type="range" min="0" max="100" step="5" value="20" />
+        </label>
+        <div class="muted">支持 <code>:表情名:</code> 与 <code>&lt;sticker:标签&gt;</code> 零图片 Token 发送，点击表情可复制暗号。</div>
+        <div id="stickerGrid" class="sticker-grid"><div class="muted">点击「加载表情」预览全部内置表情包</div></div>
+      </div>
+    </div>
+
+    <!-- Tab 6: SnowLuma -->
+    <div id="tab-snowluma" class="stack hidden">
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ SnowLuma 本地网关</h2>
+          <div class="row">
+            <button id="slStartBtn" class="btn ok sm">启动 SnowLuma</button>
+            <button id="slStopBtn" class="btn danger sm">停止</button>
+            <button id="slAutoconfigBtn" class="btn primary sm">一键自动配置</button>
+          </div>
+        </div>
+        <div id="slStatusBar" class="row" style="margin-bottom:10px;gap:8px"></div>
+        <div id="slInfo" class="grid"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ Hook 账号选择</h2>
+          <div class="row">
+            <select id="hookAccountSelect" class="input sm" style="min-width:180px"></select>
+            <input id="hookAccountInput" class="input sm mono" placeholder="或手动输入 QQ 号" style="width:150px" />
+            <button id="hookAccountApplyBtn" class="btn primary sm">切换并同步配置</button>
+          </div>
+        </div>
+        <div class="muted" style="font-size:12px">自动扫描 SnowLuma 配置目录下的 <span class="mono">onebot_&lt;QQ&gt;.json</span> 账号，切换后会自动更新 <span class="mono">botQQ</span> 并同步 OneBot Token/端口。</div>
+      </div>
+
+    </div>
+
+    <!-- Tab: Groups & Permissions -->
+    <div id="tab-groups" class="stack hidden">
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ 触发规则与权限策略 <span id="groupsAccountBadge" class="chip" style="font-weight:500">当前账号: --</span></h2>
+          <button id="saveWhitelistBtn" class="btn ok sm">保存群聊设置</button>
+        </div>
+        <div class="switch-grid" style="margin-bottom:12px">
+          <div class="switch-item">
+            <div class="switch-info">
+              <span class="switch-title">群聊需 @ 或叫名字才触发</span>
+              <span class="switch-sub">关闭后会响应白名单群里的所有消息</span>
+            </div>
+            <label class="toggle"><input id="requireMention" type="checkbox" /><span class="toggle-track"></span></label>
+          </div>
+          <div class="switch-item">
+            <div class="switch-info">
+              <span class="switch-title">允许所有群（慎用）</span>
+              <span class="switch-sub">忽略下方白名单，所有群都生效</span>
+            </div>
+            <label class="toggle"><input id="allowAllGroups" type="checkbox" /><span class="toggle-track"></span></label>
+          </div>
+          <div class="switch-item">
+            <div class="switch-info">
+              <span class="switch-title">允许非主人私聊</span>
+              <span class="switch-sub">允许群友直接私聊机器人</span>
+            </div>
+            <label class="toggle"><input id="allowPrivateNonOwner" type="checkbox" /><span class="toggle-track"></span></label>
+          </div>
+          <div class="switch-item">
+            <div class="switch-info">
+              <span class="switch-title">允许主人口头群管</span>
+              <span class="switch-sub">允许主人用自然语言禁言 / 改名片</span>
+            </div>
+            <label class="toggle"><input id="groupAdminEnabled" type="checkbox" /><span class="toggle-track"></span></label>
+          </div>
+        </div>
+
+        <div class="grid" style="align-items:stretch">
+          <div class="chime-box">
+            <div class="between">
+              <span style="font-weight:700;font-size:13px">💬 群聊随机插话概率（潜水冒泡）</span>
+              <span id="chimeInProbLabel" class="chip norm mono">0% · 关闭</span>
+            </div>
+            <input id="chimeInProb" class="chime-range" type="range" min="0" max="100" step="1" value="0" />
+            <div class="muted" style="font-size:11.5px">开启「需 @ 才触发」时，未点名也有该概率随机插嘴活跃气氛（建议 5% ~ 20%）。</div>
+          </div>
+          <div class="chime-box" style="background:rgba(255,255,255,0.02);border-color:var(--border)">
+            <label class="field">群聊防抖合并时间 (ms)<input id="debounceMs" type="number" min="500" max="30000" step="500" /></label>
+            <div class="muted" style="font-size:11.5px">连续消息等待合并后再回复，避免刷屏（推荐 3000~5000ms）。</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ 群聊白名单管理</h2>
+          <div class="row">
+            <input id="groupSearchInput" class="input sm" placeholder="搜索群名或群号…" style="width:165px" />
+            <button id="refreshGroupsBtn" class="btn primary sm">刷新群列表</button>
+            <button id="selectAllGroupsBtn" class="btn sm">全选</button>
+            <button id="clearGroupsBtn" class="btn sm">清空</button>
+          </div>
+        </div>
+        <label class="field" style="margin-bottom:10px">当前白名单群号 (逗号分隔，勾选下方卡片自动同步)<input id="allowedGroups" class="mono" type="text" placeholder="点击「刷新群列表」勾选，或手动输入群号" /></label>
+        <div id="groupListMeta" class="muted" style="font-size:12px;margin-bottom:8px">点击「刷新群列表」从 OneBot 拉取当前账号已加入的群聊。</div>
+        <div id="groupListBox" class="stack" style="max-height:360px;overflow-y:auto;gap:8px"></div>
+      </div>
+    </div>
+
+    <!-- Tab: Sessions & Chat History -->
+    <div id="tab-sessions" class="stack hidden">
+      <div class="split-2">
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">✦ 活跃会话</h2>
+            <button id="sessRefreshBtn" class="btn sm">刷新</button>
+          </div>
+          <div class="row" style="margin-bottom:8px">
+            <input id="sessManualKey" class="input sm mono" placeholder="group:群号 或 private:QQ" style="flex:1;min-width:0" />
+            <button id="sessManualLoadBtn" class="btn primary sm">查看</button>
+          </div>
+          <div id="sessList" class="stack" style="gap:6px;max-height:420px;overflow-y:auto"><div class="muted">点击「刷新」加载活跃会话列表</div></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">✦ 会话消息流 <span id="sessCurrentKey" class="chip mono">未选择</span></h2>
+            <div class="row">
+              <select id="sessLimitSelect" class="input sm">
+                <option value="20">最近 20 条</option>
+                <option value="50" selected>最近 50 条</option>
+                <option value="100">最近 100 条</option>
+              </select>
+              <button id="sessReloadChatBtn" class="btn sm">重新加载</button>
+            </div>
+          </div>
+          <div id="sessMessages" class="stack" style="gap:8px;max-height:460px;overflow-y:auto"><div class="muted">从左侧选择一个会话，或手动输入 <span class="mono">group:群号</span> / <span class="mono">private:QQ</span> 查看聊天记录。</div></div>
+        </div>
+      </div>
+    </div>
+      </main>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script type="module">
+    import { App, applyDocumentTheme, applyHostStyleVariables } from 'ext-apps-inline';
+
+    const app = new App({ name: 'Hepcat Bot Control Panel', version: '1.0.0' });
+    app.onhostcontextchanged = (ctx) => {
+      if (ctx?.theme) applyDocumentTheme(ctx.theme);
+      if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+    };
+    const $ = (id) => document.getElementById(id);
+    let state = null;
+
+    function toast(msg, isErr = false) {
+      const el = $('toast');
+      el.textContent = msg;
+      el.className = 'toast show' + (isErr ? ' err' : '');
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => { el.className = 'toast'; }, 2600);
+    }
+
+    function parseToolResult(res) {
+      if (res?.structuredContent && typeof res.structuredContent === 'object') return res.structuredContent;
+      const text = res?.content?.find((c) => c.type === 'text')?.text;
+      if (!text) return null;
+      try { return JSON.parse(text); } catch { return { raw: text }; }
+    }
+
+    async function callTool(name, args = {}) {
+      const res = await app.callServerTool({ name, arguments: args });
+      return parseToolResult(res);
+    }
+
+    async function refreshStatus() {
+      const data = await callTool('qq_get_status', {});
+      if (data) render(data);
+    }
+
+    document.querySelectorAll('.tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.tab;
+        document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b === btn));
+        document.querySelectorAll('[id^="tab-"]').forEach((el) => {
+          el.classList.toggle('hidden', el.id !== `tab-${target}`);
+        });
+        const meta = PAGE_META[target];
+        if (meta) {
+          $('pageCrumb').textContent = `${meta[0]} / ${meta[1]}`;
+          $('pageTitle').textContent = meta[1];
+          $('pageDesc').textContent = meta[2];
+        }
+        try { localStorage.setItem('hepcat.lastTab', target); } catch {}
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
+    const PAGE_META = {
+      overview: ['运行监控', '运行总览', '服务链路状态、关键指标与运行开关一览。'],
+      sessions: ['运行监控', '会话记录', '按群聊与私聊回溯本地归档的近期对话消息。'],
+      snowluma: ['连接与账号', '网关与账号', 'SnowLuma 启停与状态检测、OneBot 端点和 Hook 账号切换。'],
+      groups: ['连接与账号', '群聊与权限', '触发规则、随机插话概率、已加群聊列表与白名单管理。'],
+      persona: ['角色塑造', '人设卡片', '浏览、编辑并一键启用人设卡。'],
+      stickers: ['角色塑造', '表情包库', '内置表情预览、暗号复制与发送概率。'],
+      config: ['对话行为', '模型与回复', '模型、思考强度、拆条发送、主动搭话与免打扰。'],
+      memory: ['记忆档案', '长期记忆', '按人 / 分组的分级长期记忆，支持筛选、写入与分页浏览。'],
+      profiles: ['记忆档案', '群友档案与隐私', '群友画像小档案与「不再记住」隐私名单。'],
+    };
+    try {
+      const last = localStorage.getItem('hepcat.lastTab');
+      if (last && PAGE_META[last]) document.querySelector(`.tab[data-tab="${last}"]`)?.click();
+    } catch {}
+
+    function fmtTime(ms) {
+      if (!ms) return '';
+      const d = new Date(Number(ms));
+      return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    }
+
+    function fillPersonaEditor(p) {
+      if (!p) return;
+      $('personaId').value = p.id || '';
+      $('personaName').value = p.name || '';
+      $('personaTags').value = Array.isArray(p.tags) ? p.tags.join(', ') : '';
+      $('personaBody').value = p.body || '';
+    }
+
+    function tierChipClass(tier) {
+      if (tier === 0) return 'chip perm';
+      if (tier === 3) return 'chip imp';
+      if (tier === 2) return 'chip norm';
+      return 'chip';
+    }
+
+    function renderGroupedMemories(memories, profiles, ownerQQ) {
+      const container = $('memGroups');
+      if (!container) return;
+      container.innerHTML = '';
+      const filter = ($('memQuery')?.value || '').trim().toLowerCase();
+      const tierFilter = $('memTierFilter')?.value || 'all';
+      const profMap = new Map();
+      for (const p of (profiles || [])) if (p?.user_id) profMap.set(String(p.user_id), p);
+
+      const groups = new Map();
+      function metaOf(scope, aboutQQ, aboutName) {
+        const s = String(scope || 'global').trim();
+        const mUser = s.match(/^(?:user|private):(.+)$/);
+        const uid = mUser ? mUser[1] : (aboutQQ || '');
+        if (uid) {
+          const prof = profMap.get(String(uid));
+          const isOwner = ownerQQ && String(uid) === String(ownerQQ);
+          const nick = prof?.nickname || aboutName || '';
+          const title = nick ? `👤 ${nick} (${uid})${isOwner ? ' · 老大' : ''}` : `👤 QQ ${uid}${isOwner ? ' · 老大' : ''}`;
+          const sub = prof ? [prof.relationship, prof.impression].filter(Boolean).join(' · ') : '';
+          return { key: `person:${uid}`, title, sub, order: isOwner ? 0 : 1 };
+        }
+        const mGroup = s.match(/^group:(.+)$/);
+        if (mGroup) return { key: `group:${mGroup[1]}`, title: `👥 群 ${mGroup[1]}`, sub: '', order: 2 };
+        return { key: 'global', title: '🌐 全局记忆', sub: '', order: 3 };
+      }
+
+      for (const m of (memories || [])) {
+        if (tierFilter !== 'all' && String(m.tier) !== tierFilter) continue;
+        const meta = metaOf(m.scope, m.about_qq, m.about_name);
+        const hay = `${meta.title} ${meta.sub} ${m.scope} ${m.subject || ''} ${m.content || ''} ${m.tierLabel || ''}`.toLowerCase();
+        if (filter && !hay.includes(filter)) continue;
+        if (!groups.has(meta.key)) groups.set(meta.key, { ...meta, items: [] });
+        groups.get(meta.key).items.push(m);
+      }
+
+      const sorted = Array.from(groups.values()).sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
+      if (sorted.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'muted';
+        empty.textContent = filter || tierFilter !== 'all' ? '没有匹配的记忆' : '暂无长期记忆';
+        container.appendChild(empty);
+        return;
+      }
+
+      for (const g of sorted) {
+        const box = document.createElement('div');
+        box.className = 'mem-group';
+        const head = document.createElement('div');
+        head.className = 'between';
+        const t = document.createElement('strong');
+        t.textContent = `${g.title} · ${g.items.length} 条`;
+        head.appendChild(t);
+        if (g.sub) {
+          const s = document.createElement('span');
+          s.className = 'muted';
+          s.textContent = g.sub;
+          head.appendChild(s);
+        }
+        box.appendChild(head);
+
+        for (const m of g.items) {
+          const item = document.createElement('div');
+          item.className = 'mem-item';
+          const left = document.createElement('div');
+          left.style.flex = '1';
+          const retPct = Math.round((m.retention ?? 1) * 100);
+          const topLine = document.createElement('div');
+          topLine.className = 'row';
+          topLine.style.marginBottom = '4px';
+          const tierSpan = document.createElement('span');
+          tierSpan.className = tierChipClass(m.tier);
+          tierSpan.textContent = m.tierLabel || '一般';
+          topLine.appendChild(tierSpan);
+          if (m.scope?.startsWith('private:')) {
+            const pChip = document.createElement('span'); pChip.className = 'chip'; pChip.textContent = '私聊'; topLine.appendChild(pChip);
+          }
+          if (m.subject) {
+            const subSpan = document.createElement('span'); subSpan.className = 'muted'; subSpan.textContent = m.subject; topLine.appendChild(subSpan);
+          }
+          const retSpan = document.createElement('span');
+          retSpan.className = 'muted mono';
+          retSpan.innerHTML = `<span class="ret-bar"><span class="ret-fill" style="width:${retPct}%"></span></span> ${retPct}%`;
+          topLine.appendChild(retSpan);
+
+          const body = document.createElement('div');
+          body.textContent = m.content;
+          left.appendChild(topLine);
+          left.appendChild(body);
+
+          const actions = document.createElement('div');
+          actions.className = 'row';
+          if (m.tier !== 0) {
+            const permBtn = document.createElement('button');
+            permBtn.className = 'btn sm';
+            permBtn.textContent = '升永久';
+            permBtn.addEventListener('click', async () => {
+              await callTool('qq_memory_promote', { id: m.id, tier: 0 });
+              await refreshStatus();
+              toast('已设为永久记忆');
+            });
+            actions.appendChild(permBtn);
+          }
+          const delBtn = document.createElement('button');
+          delBtn.className = 'btn sm danger';
+          delBtn.textContent = '过时';
+          delBtn.addEventListener('click', async () => {
+            await callTool('qq_memory_supersede', { id: m.id });
+            await refreshStatus();
+            toast('已标为过时');
+          });
+          actions.appendChild(delBtn);
+          item.appendChild(left);
+          item.appendChild(actions);
+          box.appendChild(item);
+        }
+        container.appendChild(box);
+      }
+    }
+
+    let memListPage = 1;
+    const MEM_LIST_PAGE_SIZE = 20;
+
+    async function loadMemoryList(page = memListPage) {
+      const container = $('memListContainer');
+      const pageInfo = $('memListPageInfo');
+      if (!container) return;
+      memListPage = Math.max(1, page);
+      const scope = ($('memListScope')?.value || '').trim();
+      container.innerHTML = '<div class="muted">加载中...</div>';
+      try {
+        const res = await callTool('qq_memory_list', {
+          scope,
+          limit: MEM_LIST_PAGE_SIZE,
+          offset: (memListPage - 1) * MEM_LIST_PAGE_SIZE,
+        });
+        const total = res?.total || 0;
+        const rows = res?.memories || [];
+        const totalPages = Math.max(1, Math.ceil(total / MEM_LIST_PAGE_SIZE));
+        if (memListPage > totalPages) memListPage = totalPages;
+        if (pageInfo) pageInfo.textContent = `${memListPage}/${totalPages} (共${total}条)`;
+        container.innerHTML = '';
+        if (rows.length === 0) {
+          container.innerHTML = '<div class="muted">暂无记忆记录</div>';
+          return;
+        }
+        for (const m of rows) {
+          const item = document.createElement('div');
+          item.className = 'mem-item';
+          const left = document.createElement('div');
+          left.style.flex = '1';
+          const topLine = document.createElement('div');
+          topLine.className = 'row';
+          topLine.style.marginBottom = '3px';
+          const idSpan = document.createElement('span');
+          idSpan.className = 'muted mono';
+          idSpan.textContent = `#${m.id}`;
+          topLine.appendChild(idSpan);
+          const tierSpan = document.createElement('span');
+          tierSpan.className = tierChipClass(m.tier);
+          tierSpan.textContent = `T${m.tier ?? 2}`;
+          topLine.appendChild(tierSpan);
+          const scopeSpan = document.createElement('span');
+          scopeSpan.className = 'chip';
+          scopeSpan.textContent = m.scope || 'global';
+          topLine.appendChild(scopeSpan);
+          if (m.subject) {
+            const subSpan = document.createElement('span');
+            subSpan.className = 'muted';
+            subSpan.textContent = m.subject;
+            topLine.appendChild(subSpan);
+          }
+          const body = document.createElement('div');
+          body.textContent = m.content || '';
+          left.appendChild(topLine);
+          left.appendChild(body);
+
+          const actions = document.createElement('div');
+          actions.className = 'row';
+          if (m.tier !== 0) {
+            const permBtn = document.createElement('button');
+            permBtn.className = 'btn sm';
+            permBtn.textContent = '升永久';
+            permBtn.addEventListener('click', async () => {
+              await callTool('qq_memory_promote', { id: m.id, tier: 0 });
+              await loadMemoryList(memListPage);
+              toast('已设为永久记忆');
+            });
+            actions.appendChild(permBtn);
+          }
+          const delBtn = document.createElement('button');
+          delBtn.className = 'btn sm danger';
+          delBtn.textContent = '过时';
+          delBtn.addEventListener('click', async () => {
+            await callTool('qq_memory_supersede', { id: m.id });
+            await loadMemoryList(memListPage);
+            toast('已标为过时');
+          });
+          actions.appendChild(delBtn);
+
+          item.appendChild(left);
+          item.appendChild(actions);
+          container.appendChild(item);
+        }
+      } catch (err) {
+        container.innerHTML = `<div class="muted">加载失败: ${err?.message || err}</div>`;
+      }
+    }
+
+    $('memListRefreshBtn')?.addEventListener('click', () => loadMemoryList(1));
+    $('memListPrevBtn')?.addEventListener('click', () => { if (memListPage > 1) loadMemoryList(memListPage - 1); });
+    $('memListNextBtn')?.addEventListener('click', () => loadMemoryList(memListPage + 1));
+
+    function render(data) {
+      if (!data || typeof data !== 'object') return;
+      state = data;
+      const cfg = data.config || {};
+      const sl = data.snowluma || {};
+      const paused = Boolean(cfg.paused);
+      const dryRun = Boolean(cfg.dryRun);
+      const connected = Boolean(data.onebotConnected);
+
+      $('botTitle').textContent = cfg.botName ? `${cfg.botName} · Hepcat Bot` : 'Hepcat Bot';
+      const badge = $('botBadge');
+      badge.className = 'badge ' + (paused ? 'warn' : (connected ? 'ok' : 'err'));
+      badge.innerHTML = `<span class="dot"></span><span>${paused ? '已暂停' : (connected ? '在线运行' : '网关未连接')}</span>`;
+      $('loginSub').textContent = data.login?.user_id
+        ? `QQ ${data.login.user_id} (${data.login.nickname || ''}) · 模型 ${cfg.resolvedModelId || ''}`
+        : 'SnowLuma 未连接或未登录';
+
+      $('kpiModel').textContent = cfg.resolvedModelId || `${cfg.modelFamily}-${cfg.thinkingLevel}`;
+      $('kpiPersona').textContent = data.activePersona?.name || cfg.activePersona || '--';
+      $('kpiMemCount').textContent = `${(data.memories || []).length} 条`;
+      if ($('kpiSessCount')) $('kpiSessCount').textContent = String((data.sessions || []).length);
+
+      $('pillPaused').className = 'pill ' + (paused ? 'warn' : 'ok');
+      $('pillPaused').textContent = paused ? '已暂停（点此恢复）' : '运行中（点此暂停）';
+      $('pillDryRun').className = 'pill ' + (dryRun ? 'warn' : '');
+      $('pillDryRun').textContent = `试运行: ${dryRun ? '开' : '关'}`;
+      if ($('swMaster')) $('swMaster').checked = !paused;
+      if ($('topMasterToggle')) $('topMasterToggle').checked = !paused;
+      if ($('swMasterSub')) $('swMasterSub').textContent = paused ? '已暂停，不回复任何消息' : '正常响应 QQ 消息';
+      if ($('swDryRun')) $('swDryRun').checked = dryRun;
+      if ($('swProactive')) $('swProactive').checked = Boolean(cfg.proactiveEnabled);
+
+      renderGroupedMemories(data.memories || [], data.profiles || [], cfg.ownerQQ || '');
+      renderSessionsList(data.sessions || []);
+
+      // Profiles
+      const profList = $('profileList');
+      profList.innerHTML = '';
+      const profiles = data.profiles || [];
+      if (profiles.length === 0) {
+        profList.innerHTML = '<li class="muted">暂无人物档案</li>';
+      } else {
+        for (const p of profiles) {
+          const li = document.createElement('li');
+          const l = document.createElement('span');
+          l.textContent = `${p.nickname || p.user_id} (${p.user_id})`;
+          const r = document.createElement('span');
+          r.className = 'muted';
+          r.textContent = [p.relationship, p.impression].filter(Boolean).join(' · ') || '--';
+          li.appendChild(l); li.appendChild(r); profList.appendChild(li);
+        }
+      }
+
+      // No-memory list
+      const noList = $('noMemList');
+      noList.innerHTML = '';
+      const noUsers = data.noMemoryUsers || [];
+      if (noUsers.length === 0) {
+        noList.innerHTML = '<li class="muted">暂无屏蔽用户</li>';
+      } else {
+        for (const u of noUsers) {
+          const li = document.createElement('li');
+          const l = document.createElement('span');
+          l.className = 'mono';
+          l.textContent = `QQ ${u.user_id}`;
+          const btn = document.createElement('button');
+          btn.className = 'btn sm';
+          btn.textContent = '恢复记住';
+          btn.addEventListener('click', async () => {
+            await callTool('qq_memory_no_memory', { userId: u.user_id, enabled: false });
+            await refreshStatus();
+            toast(`已恢复记住 ${u.user_id}`);
+          });
+          li.appendChild(l); li.appendChild(btn); noList.appendChild(li);
+        }
+      }
+
+      // Personas
+      const pGrid = $('personaGrid');
+      pGrid.innerHTML = '';
+      const personaList = Array.isArray(data.personas) ? data.personas : [];
+      for (const p of personaList) {
+        const card = document.createElement('div');
+        card.className = 'persona-card' + (p.id === cfg.activePersona ? ' active' : '');
+        card.innerHTML = `<div style="font-weight:700;">${p.name}</div><div class="muted">${(p.tags || []).join(' · ') || p.id}</div>`;
+        card.addEventListener('click', () => {
+          pGrid.querySelectorAll('.persona-card').forEach((c) => c.classList.remove('active'));
+          card.classList.add('active');
+          fillPersonaEditor(p);
+        });
+        pGrid.appendChild(card);
+      }
+      if (!$('personaId').value) {
+        const activeId = typeof data.activePersona === 'string' ? data.activePersona : (data.activePersona?.id || cfg.activePersona);
+        const activeObj = personaList.find((p) => p.id === activeId) || (typeof data.activePersona === 'object' ? data.activePersona : null) || personaList[0];
+        if (activeObj) fillPersonaEditor(activeObj);
+      }
+
+      // Config form
+      $('ownerQQ').value = cfg.ownerQQ || '';
+      $('botName').value = cfg.botName || '';
+      $('modelFamily').value = cfg.modelFamily || 'gemini-4-hydrogen';
+      $('thinkingLevel').value = cfg.thinkingLevel || 'low';
+      $('debounceMs').value = cfg.groupDebounceMs || 3000;
+      $('allowedGroups').value = Array.isArray(cfg.allowedGroups) ? cfg.allowedGroups.join(', ') : '';
+      $('requireMention').checked = cfg.requireMentionInGroup !== false;
+      const chimeVal = Math.max(0, Math.min(100, Number(cfg.groupChimeInProbability || 0)));
+      if ($('chimeInProb')) $('chimeInProb').value = chimeVal;
+      if ($('chimeInProbLabel')) {
+        const desc = chimeVal === 0 ? '关闭' : (chimeVal <= 15 ? '偶尔冒泡' : (chimeVal <= 40 ? '比较活跃' : '话痨模式'));
+        $('chimeInProbLabel').textContent = `${chimeVal}% · ${desc}`;
+      }
+      $('splitReplies').checked = cfg.splitReplies !== false;
+      $('groupAdminEnabled').checked = Boolean(cfg.groupAdminEnabled);
+      $('proactiveEnabled').checked = Boolean(cfg.proactiveEnabled);
+      $('allowAllGroups').checked = Boolean(cfg.allowAllGroups);
+      $('allowPrivateNonOwner').checked = Boolean(cfg.allowPrivateNonOwner);
+      $('proactiveInterval').value = cfg.proactiveIntervalMin || 60;
+      $('quietStart').value = cfg.proactiveQuietStart ?? 23;
+      $('quietEnd').value = cfg.proactiveQuietEnd ?? 8;
+      const probVal = cfg.stickerSendProbability ?? 20;
+      $('stickerProb').value = probVal;
+      $('stickerProbLabel').textContent = `${probVal}%`;
+
+      // SnowLuma
+      const slBar = $('slStatusBar');
+      if (slBar) {
+        const webuiOk = Boolean(sl.webuiAlive);
+        const obOk = Boolean(data.connected || data.onebotConnected || sl.onebotConnected);
+        const loginLabel = sl.login?.user_id ? `${sl.login.nickname || ''} (${sl.login.user_id})` : '';
+        slBar.innerHTML = `
+          <span class="pill" style="background:${webuiOk ? 'rgba(52,211,153,0.12)' : 'rgba(251,113,133,0.12)'};border:1px solid ${webuiOk ? 'rgba(52,211,153,0.35)' : 'rgba(251,113,133,0.35)'};color:${webuiOk ? '#34d399' : '#fb7185'}">● SnowLuma WebUI: ${webuiOk ? '运行中' : '未运行'}</span>
+          <span class="pill" style="background:${obOk ? 'rgba(52,211,153,0.12)' : 'rgba(251,191,36,0.12)'};border:1px solid ${obOk ? 'rgba(52,211,153,0.35)' : 'rgba(251,191,36,0.35)'};color:${obOk ? '#34d399' : '#fbbf24'}">● OneBot 网关: ${obOk ? ('已连接 ' + loginLabel) : '未连接/待检测'}</span>
+          <span class="pill" style="background:rgba(139,92,246,0.12);border:1px solid rgba(139,92,246,0.35);color:#c4b5fd">当前 Hook: ${data.config?.botQQ || sl.login?.user_id || '未设置'}</span>
+        `;
+      }
+      if ($('ovChain') && slBar) $('ovChain').innerHTML = slBar.innerHTML;
+
+      // Hero banner, 4-card service pipeline & sidebar health card
+      const webuiOk = Boolean(sl.webuiAlive);
+      const obOk = Boolean(data.connected || data.onebotConnected || sl.onebotConnected);
+      const activeQQ = data.config?.botQQ || sl.login?.user_id || '--';
+      const botDispName = cfg.botName || 'Hepcat';
+      if ($('heroAvatar')) $('heroAvatar').textContent = botDispName.slice(0, 1);
+      if ($('heroName')) $('heroName').textContent = botDispName;
+      if ($('heroStatus')) {
+        $('heroStatus').className = 'hero-status ' + (paused ? 'warn' : (obOk ? 'ok' : 'err'));
+        $('heroStatus').textContent = paused ? '● 已暂停' : (obOk ? '● 运行正常' : '● 网关未连接');
+      }
+      if ($('heroSub')) $('heroSub').textContent = `QQ ${activeQQ} · 模型 ${cfg.resolvedModelId || cfg.modelFamily || '--'} · 人设 ${cfg.activePersona || 'default'}`;
+      if ($('heroGroups')) $('heroGroups').textContent = cfg.allowAllGroups ? '全部' : String((cfg.allowedGroups || []).length);
+      if ($('heroMem')) $('heroMem').textContent = String(data.memoryCount ?? data.memories?.length ?? 0);
+
+      if ($('shDot')) $('shDot').className = 'pipe-dot ' + (paused ? 'warn' : (obOk ? 'ok' : 'err'));
+      if ($('shTitle')) $('shTitle').textContent = paused ? '机器人已暂停' : (obOk ? '全部服务正常' : '等待网关连接');
+      if ($('shSl')) $('shSl').textContent = webuiOk ? '运行中' : '未运行';
+      if ($('shOb')) $('shOb').textContent = obOk ? '在线' : '离线';
+      if ($('shQQ')) $('shQQ').textContent = String(activeQQ);
+
+      const pipeGrid = $('ovPipeGrid');
+      if (pipeGrid) {
+        const cards = [
+          {
+            title: 'SnowLuma', dot: webuiOk ? 'ok' : 'err', state: webuiOk ? '运行中' : '未运行',
+            rows: [['WebUI', sl.webuiUrl ? sl.webuiUrl.replace(/^https?:\/\//, '') : '127.0.0.1:5099'], ['目录', sl.rootDir || '未配置']],
+            link: '管理网关 →', tab: 'snowluma',
+          },
+          {
+            title: 'OneBot 接口', dot: obOk ? 'ok' : 'warn', state: obOk ? '在线' : '未连接',
+            rows: [['账号', String(activeQQ)], ['白名单群', cfg.allowAllGroups ? '全部放行' : `${(cfg.allowedGroups || []).length} 个`]],
+            link: '管理群白名单 →', tab: 'groups',
+          },
+          {
+            title: '对话与人设', dot: paused ? 'warn' : 'ok', state: paused ? '已暂停' : '响应中',
+            rows: [['模型', cfg.modelFamily || '--'], ['人设', cfg.activePersona || 'default']],
+            link: '编辑人设 →', tab: 'persona',
+          },
+          {
+            title: '记忆与会话', dot: 'ok', state: '运行中',
+            rows: [['长期记忆', `${data.memoryCount ?? data.memories?.length ?? 0} 条`], ['活跃会话', `${(data.sessions || []).length} 个`]],
+            link: '打开记忆库 →', tab: 'memory',
+          },
+        ];
+        pipeGrid.innerHTML = '';
+        for (const c of cards) {
+          const el = document.createElement('div');
+          el.className = 'pipe-card';
+          el.innerHTML = `
+            <div class="pipe-head">
+              <span class="pipe-title"><span class="pipe-dot ${c.dot}"></span>${c.title}</span>
+              <span class="pipe-state ${c.dot}">${c.state}</span>
+            </div>
+            <div class="pipe-rows">${c.rows.map(([k, v]) => `<div class="pipe-row"><span class="pipe-k">${k}</span><span class="pipe-v mono" title="${v}">${v}</span></div>`).join('')}</div>
+            <button class="pipe-link" data-jump="${c.tab}">${c.link}</button>
+          `;
+          el.querySelector('.pipe-link').addEventListener('click', () => {
+            document.querySelector(`.tab[data-tab="${c.tab}"]`)?.click();
+          });
+          pipeGrid.appendChild(el);
+        }
+      }
+      const slBox = $('slInfo');
+      slBox.innerHTML = '';
+      const slPairs = [
+        ['WebUI', sl.webuiAlive ? `运行中 (${sl.webuiUrl || '127.0.0.1:5099'})` : '未运行'],
+        ['OneBot HTTP', data.httpUrl || '--'],
+        ['OneBot WS', data.wsUrl || '--'],
+        ['安装目录', sl.rootDir || '未配置'],
+      ];
+      for (const [k, v] of slPairs) {
+        const d = document.createElement('div');
+        d.className = 'kpi';
+        d.innerHTML = `<span class="kpi-label">${k}</span><span class="mono">${v}</span>`;
+        slBox.appendChild(d);
+      }
+
+      // Hook account selector
+      const sel = $('hookAccountSelect');
+      const activeAccountLabel = data.config?.botQQ || sl.login?.user_id || '默认账号';
+      if ($('groupsAccountBadge')) $('groupsAccountBadge').textContent = `账号: ${activeAccountLabel} · 独立隔离`;
+      if (sel) {
+        const currentQQ = String(data.config?.botQQ || '');
+        const onlineQQ = sl.login?.user_id ? String(sl.login.user_id) : '';
+        const configs = Array.isArray(sl.accountConfigs) ? sl.accountConfigs : [];
+        const qqs = new Set();
+        if (onlineQQ) qqs.add(onlineQQ);
+        if (currentQQ) qqs.add(currentQQ);
+        for (const c of configs) {
+          if (c?.qq) qqs.add(String(c.qq));
+        }
+        sel.innerHTML = '<option value="">-- 选择已配置/在线账号 --</option>';
+        for (const qq of qqs) {
+          const opt = document.createElement('option');
+          opt.value = qq;
+          const tags = [];
+          if (qq === onlineQQ) tags.push('已登录');
+          if (qq === currentQQ) tags.push('当前Hook');
+          opt.textContent = tags.length ? `${qq} (${tags.join(' · ')})` : qq;
+          if (qq === (currentQQ || onlineQQ)) opt.selected = true;
+          sel.appendChild(opt);
+        }
+        if ($('hookAccountInput') && !$('hookAccountInput').value) {
+          $('hookAccountInput').value = currentQQ || onlineQQ;
+        }
+      }
+    }
+
+    // Bindings
+    $('refreshBtn').addEventListener('click', refreshStatus);
+    $('pillPaused').addEventListener('click', async () => {
+      await callTool('qq_config_update', { paused: !state?.config?.paused });
+      await refreshStatus();
+      toast(state?.config?.paused ? '已暂停响应' : '已恢复运行');
+    });
+    $('pillDryRun').addEventListener('click', async () => {
+      await callTool('qq_config_update', { dryRun: !state?.config?.dryRun });
+      await refreshStatus();
+      toast(`试运行已${state?.config?.dryRun ? '开启' : '关闭'}`);
+    });
+    $('swMaster')?.addEventListener('change', async (e) => {
+      await callTool('qq_config_update', { paused: !e.target.checked });
+      await refreshStatus();
+      toast(e.target.checked ? '机器人已开启响应' : '机器人已暂停响应');
+    });
+    $('topMasterToggle')?.addEventListener('change', async (e) => {
+      await callTool('qq_config_update', { paused: !e.target.checked });
+      await refreshStatus();
+      toast(e.target.checked ? '机器人已开启响应' : '机器人已暂停响应');
+    });
+    $('swDryRun')?.addEventListener('change', async (e) => {
+      await callTool('qq_config_update', { dryRun: e.target.checked });
+      await refreshStatus();
+      toast(`试运行模式已${e.target.checked ? '开启' : '关闭'}`);
+    });
+    $('swProactive')?.addEventListener('change', async (e) => {
+      await callTool('qq_config_update', { proactiveEnabled: e.target.checked });
+      await refreshStatus();
+      toast(`主动找主人搭话已${e.target.checked ? '开启' : '关闭'}`);
+    });
+    $('ovSlStartBtn')?.addEventListener('click', async () => {
+      const r = await callTool('qq_snowluma_start', {});
+      await refreshStatus();
+      toast(r?.ok ? 'SnowLuma 已启动' : (r?.message || '启动失败'), !r?.ok);
+    });
+    $('ovSlStopBtn')?.addEventListener('click', async () => {
+      await callTool('qq_snowluma_stop', {});
+      await refreshStatus();
+      toast('SnowLuma 已停止');
+    });
+
+    $('memQuery').addEventListener('input', () => {
+      if (state) renderGroupedMemories(state.memories || [], state.profiles || [], state.config?.ownerQQ || '');
+    });
+    $('memTierFilter').addEventListener('change', () => {
+      if (state) renderGroupedMemories(state.memories || [], state.profiles || [], state.config?.ownerQQ || '');
+    });
+    $('memRefreshBtn').addEventListener('click', refreshStatus);
+    $('addMemBtn').addEventListener('click', async () => {
+      const content = $('newMemContent').value.trim();
+      if (!content) return;
+      const tier = Number($('newMemTier').value);
+      await callTool('qq_memory_save', {
+        scope: $('newMemScope').value.trim() || 'global',
+        subject: $('newMemSubject').value.trim(),
+        content,
+        tier,
+        importance: tier === 0 ? 5 : tier === 3 ? 4 : 3,
+      });
+      $('newMemContent').value = '';
+      await refreshStatus();
+      toast('已写入长期记忆');
+    });
+    $('addProfileBtn').addEventListener('click', async () => {
+      const userId = $('profUserId').value.trim();
+      if (!userId) return;
+      await callTool('qq_profile_save', {
+        userId,
+        nickname: $('profNick').value.trim(),
+        relationship: $('profRel').value.trim(),
+        impression: $('profImp').value.trim(),
+      });
+      await refreshStatus();
+      toast('人物档案已保存');
+    });
+    $('addNoMemBtn').addEventListener('click', async () => {
+      const userId = $('noMemQQ').value.trim();
+      if (!userId) return;
+      await callTool('qq_memory_no_memory', { userId, enabled: true });
+      $('noMemQQ').value = '';
+      await refreshStatus();
+      toast(`已将 ${userId} 加入不再记住名单`);
+    });
+
+    $('savePersonaBtn').addEventListener('click', async () => {
+      const tags = $('personaTags').value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+      await callTool('qq_persona_save', {
+        id: $('personaId').value.trim() || 'custom',
+        name: $('personaName').value.trim() || '自定义人设',
+        tags,
+        body: $('personaBody').value,
+        activate: true,
+      });
+      await refreshStatus();
+      toast('人设卡已保存并启用');
+    });
+
+    $('saveConfigBtn').addEventListener('click', async () => {
+      const groups = $('allowedGroups').value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+      await callTool('qq_config_update', {
+        ownerQQ: $('ownerQQ').value.trim(),
+        botName: $('botName').value.trim() || 'Hepcat',
+        modelFamily: $('modelFamily').value,
+        thinkingLevel: $('thinkingLevel').value,
+        groupDebounceMs: Number($('debounceMs').value) || 3000,
+        allowedGroups: groups,
+        requireMentionInGroup: $('requireMention').checked,
+        splitReplies: $('splitReplies').checked,
+        groupAdminEnabled: $('groupAdminEnabled').checked,
+        proactiveEnabled: $('proactiveEnabled').checked,
+        allowAllGroups: $('allowAllGroups').checked,
+        allowPrivateNonOwner: $('allowPrivateNonOwner').checked,
+        proactiveIntervalMin: Number($('proactiveInterval').value) || 60,
+        proactiveQuietStart: Number($('quietStart').value) || 23,
+        proactiveQuietEnd: Number($('quietEnd').value) || 8,
+      });
+      await refreshStatus();
+      toast('配置已保存（模型实时生效）');
+    });
+
+    $('stickerProb').addEventListener('input', () => {
+      $('stickerProbLabel').textContent = `${$('stickerProb').value}%`;
+    });
+    $('saveMediaBtn').addEventListener('click', async () => {
+      await callTool('qq_config_update', { stickerSendProbability: Number($('stickerProb').value) });
+      await refreshStatus();
+      toast('表情发送概率已保存');
+    });
+    async function renderStickers() {
+      const q = ($('stickerQuery')?.value || '').trim();
+      const res = await callTool('qq_sticker_list', { query: q, limit: 80 });
+      const grid = $('stickerGrid');
+      grid.innerHTML = '';
+      const list = res?.stickers || [];
+      if (list.length === 0) {
+        grid.innerHTML = '<div class="muted">没有匹配的表情包</div>';
+        return;
+      }
+      for (const s of list) {
+        const item = document.createElement('div');
+        item.className = 'sticker-item';
+        item.title = `点击复制 :${s.name}:`;
+        if (s.previewDataUri) {
+          const img = document.createElement('img'); img.src = s.previewDataUri; img.alt = s.name; item.appendChild(img);
+        }
+        const nm = document.createElement('div'); nm.className = 'sticker-name'; nm.textContent = s.name; item.appendChild(nm);
+        item.addEventListener('click', () => {
+          navigator.clipboard?.writeText(`:${s.name}:`).catch(() => {});
+          toast(`已复制 :${s.name}:`);
+        });
+        grid.appendChild(item);
+      }
+    }
+    $('loadStickersBtn').addEventListener('click', renderStickers);
+    $('stickerQuery').addEventListener('keydown', (e) => { if (e.key === 'Enter') renderStickers(); });
+
+    $('slStartBtn').addEventListener('click', async () => {
+      const r = await callTool('qq_snowluma_start', {});
+      await refreshStatus();
+      toast(r?.ok ? 'SnowLuma 已启动' : (r?.message || '启动失败'), !r?.ok);
+    });
+    $('slStopBtn').addEventListener('click', async () => {
+      await callTool('qq_snowluma_stop', {});
+      await refreshStatus();
+      toast('SnowLuma 已停止');
+    });
+    $('slAutoconfigBtn').addEventListener('click', async () => {
+      const r = await callTool('qq_snowluma_autoconfig', {});
+      await refreshStatus();
+      toast(r?.ok ? 'SnowLuma 自动配置完成' : (r?.message || '配置失败'), !r?.ok);
+    });
+
+    // Hook account switcher
+    $('hookAccountSelect')?.addEventListener('change', (e) => {
+      if (e.target.value) $('hookAccountInput').value = e.target.value;
+    });
+    $('hookAccountApplyBtn')?.addEventListener('click', async () => {
+      const qq = ($('hookAccountInput').value || $('hookAccountSelect').value || '').trim();
+      if (!/^\d{5,15}$/.test(qq)) {
+        toast('请输入有效的 QQ 号', true);
+        return;
+      }
+      const cfgRes = await callTool('qq_config_update', { botQQ: qq });
+      const slRes = await callTool('qq_snowluma_autoconfig', { botQQ: qq });
+      cachedGroups = [];
+      selectedWhitelist.clear();
+      if ($('groupListBox')) $('groupListBox').innerHTML = '<div class="muted" style="padding:8px">已切换账号，点击「刷新群列表」拉取新账号的群聊。</div>';
+      if ($('groupListMeta')) $('groupListMeta').textContent = `已切换到账号 ${qq}，点击「刷新群列表」拉取该账号已加群聊。`;
+      await refreshStatus();
+      toast((cfgRes?.ok || slRes?.ok) ? `已切换到账号 ${qq}（白名单/空间日记/心情已自动隔离）` : (slRes?.message || '切换失败'), !(cfgRes?.ok || slRes?.ok));
+    });
+
+    // Joined groups & whitelist manager
+    let cachedGroups = [];
+    let selectedWhitelist = new Set();
+
+    function renderGroupList() {
+      const box = $('groupListBox');
+      if (!box) return;
+      const q = ($('groupSearchInput')?.value || '').trim().toLowerCase();
+      const filtered = cachedGroups.filter((g) => !q || g.group_name.toLowerCase().includes(q) || g.group_id.includes(q));
+      box.innerHTML = '';
+      if (!filtered.length) {
+        box.innerHTML = '<div class="muted" style="padding:8px">暂无匹配的群聊</div>';
+        return;
+      }
+      for (const g of filtered) {
+        const isSel = selectedWhitelist.has(g.group_id);
+        const row = document.createElement('label');
+        row.className = 'group-item' + (isSel ? ' selected' : '');
+        const initial = (g.group_name || '群').trim().slice(0, 1);
+        row.innerHTML = `
+          <span style="display:flex;align-items:center;gap:10px;min-width:0">
+            <input type="checkbox" class="group-wl-cb" data-gid="${g.group_id}" ${isSel ? 'checked' : ''} style="accent-color:#34d399;width:15px;height:15px;cursor:pointer" />
+            <span class="group-ava">${initial}</span>
+            <span style="display:flex;flex-direction:column;min-width:0">
+              <span style="font-weight:700;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${g.group_name || '(未命名群)'}</span>
+              <span class="mono muted" style="font-size:11.5px">${g.group_id} · ${g.member_count} 人</span>
+            </span>
+          </span>
+          <span class="chip ${isSel ? 'ok' : ''}" style="flex-shrink:0">${isSel ? '白名单已启用' : '未启用'}</span>
+        `;
+        row.querySelector('input').addEventListener('change', (e) => {
+          const checked = e.target.checked;
+          if (checked) selectedWhitelist.add(g.group_id);
+          else selectedWhitelist.delete(g.group_id);
+          row.classList.toggle('selected', checked);
+          const chip = row.querySelector('.chip');
+          if (chip) {
+            chip.className = 'chip ' + (checked ? 'ok' : '');
+            chip.textContent = checked ? '白名单已启用' : '未启用';
+          }
+          if ($('allowedGroups')) $('allowedGroups').value = Array.from(selectedWhitelist).join(', ');
+          $('groupListMeta').textContent = `共拉取到 ${cachedGroups.length} 个已加群聊，当前白名单已选 ${selectedWhitelist.size} 个。`;
+        });
+        box.appendChild(row);
+      }
+    }
+
+    $('refreshGroupsBtn')?.addEventListener('click', async () => {
+      const r = await callTool('qq_group_list', {});
+      if (!r?.ok) {
+        toast(r?.error || '拉取群列表失败，请确认 SnowLuma 已登录', true);
+        return;
+      }
+      cachedGroups = r.groups || [];
+      selectedWhitelist = new Set((r.allowedGroups || r.groupWhitelist || []).map(String));
+      if ($('allowedGroups')) $('allowedGroups').value = Array.from(selectedWhitelist).join(', ');
+      $('groupListMeta').textContent = `共拉取到 ${cachedGroups.length} 个已加群聊，当前白名单已选 ${selectedWhitelist.size} 个。`;
+      renderGroupList();
+      toast(`已刷新 ${cachedGroups.length} 个群聊`);
+    });
+    $('groupSearchInput')?.addEventListener('input', renderGroupList);
+    $('selectAllGroupsBtn')?.addEventListener('click', () => {
+      for (const g of cachedGroups) selectedWhitelist.add(g.group_id);
+      if ($('allowedGroups')) $('allowedGroups').value = Array.from(selectedWhitelist).join(', ');
+      renderGroupList();
+    });
+    $('clearGroupsBtn')?.addEventListener('click', () => {
+      selectedWhitelist.clear();
+      if ($('allowedGroups')) $('allowedGroups').value = '';
+      renderGroupList();
+    });
+    $('chimeInProb')?.addEventListener('input', (e) => {
+      const v = Number(e.target.value) || 0;
+      const desc = v === 0 ? '关闭' : (v <= 15 ? '偶尔冒泡' : (v <= 40 ? '比较活跃' : '话痨模式'));
+      if ($('chimeInProbLabel')) $('chimeInProbLabel').textContent = `${v}% · ${desc}`;
+    });
+    $('saveWhitelistBtn')?.addEventListener('click', async () => {
+      const rawList = ($('allowedGroups')?.value || '').split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+      const list = rawList.length ? rawList : Array.from(selectedWhitelist);
+      await callTool('qq_config_update', {
+        allowedGroups: list,
+        groupDebounceMs: Number($('debounceMs')?.value) || 3000,
+        requireMentionInGroup: Boolean($('requireMention')?.checked),
+        groupChimeInProbability: Math.max(0, Math.min(100, Number($('chimeInProb')?.value) || 0)),
+        allowAllGroups: Boolean($('allowAllGroups')?.checked),
+        allowPrivateNonOwner: Boolean($('allowPrivateNonOwner')?.checked),
+        groupAdminEnabled: Boolean($('groupAdminEnabled')?.checked),
+      });
+      await refreshStatus();
+      $('groupListMeta').textContent = `已保存群聊权限与白名单：共 ${list.length} 个群，随机插话概率 ${Number($('chimeInProb')?.value) || 0}%。`;
+      toast(`已保存群聊设置（白名单 ${list.length} 个群 · 插话 ${Number($('chimeInProb')?.value) || 0}%）`);
+    });
+
+    // Permission Preset Templates
+    const PERM_PRESETS = {
+      safe: { requireMentionInGroup: true, groupChimeInProbability: 0, allowAllGroups: false, allowPrivateNonOwner: false, groupAdminEnabled: false, groupDebounceMs: 3000, label: '保守安全（默认）' },
+      active: { requireMentionInGroup: true, groupChimeInProbability: 15, allowAllGroups: false, allowPrivateNonOwner: false, groupAdminEnabled: false, groupDebounceMs: 3000, label: '活跃互动' },
+      admin: { requireMentionInGroup: true, groupChimeInProbability: 0, allowAllGroups: false, allowPrivateNonOwner: false, groupAdminEnabled: true, groupDebounceMs: 3000, label: '管理员群管助手' },
+      minimal: { requireMentionInGroup: true, groupChimeInProbability: 0, allowAllGroups: false, allowPrivateNonOwner: false, groupAdminEnabled: false, groupDebounceMs: 5000, label: '极简纯文字' },
+    };
+    document.querySelectorAll('[data-perm-preset]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const key = btn.dataset.permPreset;
+        const p = PERM_PRESETS[key];
+        if (!p) return;
+        const { label, ...patch } = p;
+        await callTool('qq_config_update', patch);
+        await refreshStatus();
+        toast(`已应用权限模板：${label}`);
+      });
+    });
+
+    // Sessions & Chat History
+    let currentSessKey = '';
+    function renderSessionsList(sessions) {
+      const box = $('sessList');
+      if (!box) return;
+      const list = Array.isArray(sessions) ? sessions : [];
+      box.innerHTML = list.length ? '' : '<div class="muted">暂无活跃会话，可手动输入 chatKey 查询</div>';
+      for (const c of list) {
+        const key = c.chatKey || c.chat_key || '';
+        if (!key) continue;
+        const turns = c.turnCount ?? c.turn_count ?? c.turns ?? 0;
+        const lastAt = c.lastActiveAt ?? c.last_active_at ?? 0;
+        const el = document.createElement('div');
+        el.className = 'sess-item' + (key === currentSessKey ? ' active' : '');
+        el.innerHTML = `
+          <div class="between"><span class="mono" style="font-weight:700">${key}</span><span class="chip">${turns}轮</span></div>
+          <div class="between muted" style="font-size:11px"><span>${c.personaId || c.persona_id || ''}</span><span>${fmtTime(lastAt)}</span></div>
+        `;
+        el.addEventListener('click', () => loadSessionHistory(key));
+        box.appendChild(el);
+      }
+    }
+
+    async function loadSessionHistory(chatKey) {
+      const key = String(chatKey || currentSessKey || '').trim();
+      if (!key) return;
+      currentSessKey = key;
+      if ($('sessManualKey')) $('sessManualKey').value = key;
+      if ($('sessCurrentKey')) $('sessCurrentKey').textContent = key;
+      if (state?.sessions) renderSessionsList(state.sessions);
+
+      const limit = Number($('sessLimitSelect')?.value) || 50;
+      const r = await callTool('qq_chat_history', { chatKey: key, limit });
+      const msgBox = $('sessMessages');
+      if (!msgBox) return;
+      if (!r?.ok) {
+        msgBox.innerHTML = `<div class="muted" style="color:var(--err)">加载失败：${r?.error || '请确认已重载插件'}</div>`;
+        return;
+      }
+      const msgs = r.messages || [];
+      if (!msgs.length) {
+        msgBox.innerHTML = '<div class="muted">该会话暂无本地聊天归档记录。</div>';
+        return;
+      }
+      msgBox.innerHTML = '';
+      for (const m of msgs) {
+        const isSelf = m.role === 'assistant' || m.sender === 'bot' || m.isSelf;
+        const b = document.createElement('div');
+        b.className = 'chat-bubble' + (isSelf ? ' self' : '');
+        const who = m.senderName || m.nickname || m.sender || m.role || '未知';
+        const ts = m.ts || m.createdAt || m.at || 0;
+        b.innerHTML = `
+          <div class="between" style="font-size:11.5px"><span style="font-weight:700;color:${isSelf ? '#c4b5fd' : 'var(--text)'}">${who}</span><span class="mono muted">${ts ? fmtTime(ts) : ''}</span></div>
+          <div style="white-space:pre-wrap;word-break:break-word;font-size:12.5px">${String(m.text || m.content || '').replace(/</g, '&lt;')}</div>
+        `;
+        msgBox.appendChild(b);
+      }
+    }
+
+    $('sessRefreshBtn')?.addEventListener('click', refreshStatus);
+    $('sessManualLoadBtn')?.addEventListener('click', () => loadSessionHistory($('sessManualKey')?.value));
+    $('sessReloadChatBtn')?.addEventListener('click', () => loadSessionHistory(currentSessKey));
+    $('sessLimitSelect')?.addEventListener('change', () => loadSessionHistory(currentSessKey));
+
+    app.ontoolresult = (res) => {
+      const data = parseToolResult(res);
+      if (data && data.config) render(data);
+    };
+    app.connect().then(() => refreshStatus()).catch(() => {});
+  </script>
+</body>
+</html>

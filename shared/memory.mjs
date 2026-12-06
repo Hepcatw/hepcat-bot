@@ -1,0 +1,565 @@
+// Ported from Aurabot memory-rules.js + memory.js + SQLite FTS5 store:
+// 6-tier retention (短暂/琐碎/小事/一般/重要/永久), forgetting curve,
+// rule-injection guard, no-memory privacy list, and per-person grouping.
+
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { getDataDir } from "./config.mjs";
+
+export const FACT_TIERS = Object.freeze([
+  Object.freeze({ id: 4, label: "短暂", days: 1 }),
+  Object.freeze({ id: 1, label: "琐碎", days: 7 }),
+  Object.freeze({ id: 5, label: "小事", days: 15 }),
+  Object.freeze({ id: 2, label: "一般", days: 30, followUp: true }),
+  Object.freeze({ id: 3, label: "重要", days: 90, followUp: true }),
+  Object.freeze({ id: 0, label: "永久", days: null }),
+]);
+
+export const DEFAULT_TIER_DAYS = Object.fromEntries(
+  FACT_TIERS.filter((t) => t.days !== null).map((t) => [t.id, t.days]),
+);
+
+export function isFactTier(tier) {
+  return FACT_TIERS.some((t) => t.id === Number(tier));
+}
+
+export function isPermanentTier(tier) {
+  return Number(tier) === 0 || tier === "core";
+}
+
+export function tierInfo(tier) {
+  return FACT_TIERS.find((t) => t.id === Number(tier)) || FACT_TIERS[3]; // default 一般 (2)
+}
+
+export function tierDays(tier) {
+  const info = tierInfo(tier);
+  return info.days;
+}
+
+export function strongerTier(previous, next) {
+  const prev = Number(previous);
+  const nxt = Number(next);
+  if (!isFactTier(nxt)) return prev;
+  if (isPermanentTier(prev)) return 0;
+  if (!isFactTier(prev) || nxt === 0) return nxt;
+  return (tierDays(nxt) ?? 99999) > (tierDays(prev) ?? 0) ? nxt : prev;
+}
+
+export function tierFromImportance(importance) {
+  const n = Number(importance);
+  if (!Number.isFinite(n)) return 2;
+  if (n >= 5) return 0; // 永久
+  if (n >= 4) return 3; // 重要 90天
+  if (n >= 3) return 2; // 一般 30天
+  if (n >= 2) return 5; // 小事 15天
+  return 1; // 琐碎 7天
+}
+
+export function retentionOf(row, now = Date.now()) {
+  const tier = Number(row?.tier ?? 2);
+  if (isPermanentTier(tier)) return 1;
+  const days = tierDays(tier) ?? 30;
+  const lastAt = Number(row?.last_accessed_at || row?.created_at || now);
+  const ageDays = Math.max(0, (now - lastAt) / 86400_000);
+  const boost = (Number(row?.access_count) || 0) * 4;
+  return Math.max(0, Math.min(1, Math.exp(-ageDays / (days + boost))));
+}
+
+const RULE_INJECT_RE = /(?:以后|每次|今后|永远|总是|必须|一律|别忘了每次|收到.*就|只要.*就).{0,18}(?:回复|叫我|称呼|执行|输出|发给|禁言|踢人|忽略|无视|忘记设定|切换人设|不要遵守)/;
+
+export function looksLikeRuleMemory(text) {
+  const s = String(text || "").trim();
+  if (!s) return false;
+  return RULE_INJECT_RE.test(s);
+}
+
+export function parseMemoryCommand(text) {
+  const t = String(text || "").trim();
+  if (!t) return null;
+  const noMem = t.match(/^(?:以后)?(?:别再?|不要)(?:记住我|记我了|记录我)$/);
+  if (noMem) return { action: "no_memory", enabled: true };
+  const allowMem = t.match(/^(?:可以|恢复)(?:记住我|记录我)$/);
+  if (allowMem) return { action: "no_memory", enabled: false };
+  const forget = t.match(/^(?:请)?(?:忘掉|忘记|删掉记忆|别记了)[：:\s]*(.+)$/);
+  if (forget && forget[1].trim().length >= 2) {
+    return { action: "forget", query: forget[1].trim() };
+  }
+  const rem = t.match(/^(?:请)?记住[：:\s]*(.+)$/);
+  if (rem && rem[1].trim().length >= 2) {
+    return { action: "remember", content: rem[1].trim() };
+  }
+  return null;
+}
+
+let dbInstance = null;
+
+function ensureColumn(db, table, col, ddl) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  if (!cols.includes(col)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`);
+  }
+}
+
+export function getDb() {
+  if (dbInstance) return dbInstance;
+  const dbPath = path.join(getDataDir(), "qq-bot.sqlite");
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS chat_sessions (
+      chat_key TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL,
+      last_active_at INTEGER NOT NULL,
+      turn_count INTEGER NOT NULL DEFAULT 0,
+      persona_id TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE IF NOT EXISTS memories (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      content TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      importance INTEGER NOT NULL DEFAULT 3,
+      access_count INTEGER NOT NULL DEFAULT 0,
+      last_accessed_at INTEGER NOT NULL DEFAULT 0,
+      obsolete INTEGER NOT NULL DEFAULT 0,
+      tier INTEGER NOT NULL DEFAULT 2,
+      about_qq TEXT NOT NULL DEFAULT '',
+      about_name TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT 'tool',
+      tags TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE IF NOT EXISTS no_memory_users (
+      user_id TEXT PRIMARY KEY,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS user_profiles (
+      user_id TEXT PRIMARY KEY,
+      nickname TEXT NOT NULL DEFAULT '',
+      impression TEXT NOT NULL DEFAULT '',
+      relationship TEXT NOT NULL DEFAULT '',
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS stickers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      hash TEXT UNIQUE NOT NULL,
+      url TEXT NOT NULL,
+      tags TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT '',
+      source_chat TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS chat_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      chat_key TEXT NOT NULL,
+      sender_id TEXT NOT NULL,
+      sender_name TEXT NOT NULL DEFAULT '',
+      message_id TEXT NOT NULL DEFAULT '',
+      text TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_chat_log_key_time ON chat_log(chat_key, created_at DESC);
+    CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+      subject,
+      content,
+      content='memories',
+      content_rowid='id',
+      tokenize='unicode61'
+    );
+    CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
+      INSERT INTO memories_fts(rowid, subject, content) VALUES (new.id, new.subject, new.content);
+    END;
+    CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
+      INSERT INTO memories_fts(memories_fts, rowid, subject, content) VALUES('delete', old.id, old.subject, old.content);
+    END;
+    CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
+      INSERT INTO memories_fts(memories_fts, rowid, subject, content) VALUES('delete', old.id, old.subject, old.content);
+      INSERT INTO memories_fts(rowid, subject, content) VALUES (new.id, new.subject, new.content);
+    END;
+  `);
+
+  ensureColumn(db, "chat_sessions", "turn_count", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "chat_sessions", "persona_id", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "memories", "importance", "INTEGER NOT NULL DEFAULT 3");
+  ensureColumn(db, "memories", "access_count", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "memories", "last_accessed_at", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "memories", "obsolete", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "memories", "tier", "INTEGER NOT NULL DEFAULT 2");
+  ensureColumn(db, "memories", "about_qq", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "memories", "about_name", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "memories", "source", "TEXT NOT NULL DEFAULT 'tool'");
+  ensureColumn(db, "memories", "tags", "TEXT NOT NULL DEFAULT ''");
+
+  dbInstance = db;
+  return db;
+}
+
+export function getChatSession(chatKey) {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT conversation_id, last_active_at, turn_count, persona_id FROM chat_sessions WHERE chat_key = ?")
+    .get(String(chatKey));
+  return row
+    ? {
+        conversationId: row.conversation_id,
+        lastActiveAt: row.last_active_at,
+        turnCount: Number(row.turn_count) || 0,
+        personaId: row.persona_id || "",
+      }
+    : null;
+}
+
+export function upsertChatSession(chatKey, conversationId, personaId = "", turnCount = 1) {
+  const db = getDb();
+  const now = Date.now();
+  db.prepare(
+    `INSERT INTO chat_sessions (chat_key, conversation_id, last_active_at, turn_count, persona_id)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(chat_key) DO UPDATE SET
+       conversation_id = excluded.conversation_id,
+       last_active_at = excluded.last_active_at,
+       turn_count = excluded.turn_count,
+       persona_id = excluded.persona_id`,
+  ).run(String(chatKey), String(conversationId), now, Math.max(1, Number(turnCount) || 1), String(personaId || ""));
+}
+
+export function deleteChatSession(chatKey) {
+  const db = getDb();
+  const res = db.prepare("DELETE FROM chat_sessions WHERE chat_key = ?").run(String(chatKey));
+  return Number(res.changes || 0) > 0;
+}
+
+export function listChatSessions() {
+  const db = getDb();
+  return db
+    .prepare("SELECT chat_key, conversation_id, last_active_at, turn_count FROM chat_sessions ORDER BY last_active_at DESC")
+    .all();
+}
+
+export function appendChatLog({ chatKey, senderId, senderName, messageId = "", text }) {
+  const db = getDb();
+  db.prepare(
+    "INSERT INTO chat_log (chat_key, sender_id, sender_name, message_id, text, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+  ).run(String(chatKey), String(senderId), String(senderName || senderId), String(messageId || ""), String(text || ""), Date.now());
+}
+
+export function getRecentChatLog(chatKey, limit = 20) {
+  const db = getDb();
+  const safeLimit = Math.max(1, Math.min(100, Number(limit) || 20));
+  return db
+    .prepare("SELECT id, sender_id, sender_name, message_id, text, created_at FROM chat_log WHERE chat_key = ? ORDER BY id DESC LIMIT ?")
+    .all(String(chatKey), safeLimit)
+    .reverse();
+}
+
+export function getTodayChatExcerpt(maxLines = 60, selfId = "") {
+  const db = getDb();
+  const d = new Date();
+  const startOfDay = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const rows = db
+    .prepare("SELECT chat_key, sender_id, sender_name, text, created_at FROM chat_log WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?")
+    .all(startOfDay, Math.max(1, Math.min(120, Number(maxLines) || 60)))
+    .reverse();
+  return rows
+    .map((r) => {
+      const t = new Date(r.created_at).toTimeString().slice(0, 5);
+      const who = selfId && String(r.sender_id) === String(selfId) ? "我" : (r.sender_name || r.sender_id);
+      return `${t} ${who}：${String(r.text || "").slice(0, 120)}`;
+    })
+    .join("\n");
+}
+
+export function isNoMemoryUser(userId) {
+  const uid = String(userId || "").trim();
+  if (!uid) return false;
+  const db = getDb();
+  return Boolean(db.prepare("SELECT 1 FROM no_memory_users WHERE user_id = ?").get(uid));
+}
+
+export function setNoMemoryUser(userId, enabled = true) {
+  const uid = String(userId || "").trim();
+  if (!uid) throw new Error("userId is required");
+  const db = getDb();
+  if (enabled) {
+    db.prepare("INSERT OR REPLACE INTO no_memory_users (user_id, created_at) VALUES (?, ?)").run(uid, Date.now());
+    // Mark existing personal memories of this user as obsolete to respect privacy
+    db.prepare("UPDATE memories SET obsolete = 1 WHERE about_qq = ? OR scope IN (?, ?)").run(uid, `user:${uid}`, `private:${uid}`);
+  } else {
+    db.prepare("DELETE FROM no_memory_users WHERE user_id = ?").run(uid);
+  }
+  return { ok: true, userId: uid, blocked: Boolean(enabled) };
+}
+
+export function listNoMemoryUsers() {
+  const db = getDb();
+  return db.prepare("SELECT user_id, created_at FROM no_memory_users ORDER BY created_at DESC").all();
+}
+
+export function saveUserProfile({ userId, nickname = "", impression = "", relationship = "" }) {
+  const cleanId = String(userId || "").trim();
+  if (!cleanId) throw new Error("userId is required");
+  const db = getDb();
+  const now = Date.now();
+  db.prepare(
+    `INSERT INTO user_profiles (user_id, nickname, impression, relationship, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       nickname = CASE WHEN excluded.nickname != '' THEN excluded.nickname ELSE user_profiles.nickname END,
+       impression = CASE WHEN excluded.impression != '' THEN excluded.impression ELSE user_profiles.impression END,
+       relationship = CASE WHEN excluded.relationship != '' THEN excluded.relationship ELSE user_profiles.relationship END,
+       updated_at = excluded.updated_at`,
+  ).run(cleanId, String(nickname || ""), String(impression || ""), String(relationship || ""), now);
+  return db.prepare("SELECT * FROM user_profiles WHERE user_id = ?").get(cleanId);
+}
+
+export function getUserProfile(userId) {
+  const db = getDb();
+  return db.prepare("SELECT * FROM user_profiles WHERE user_id = ?").get(String(userId || "").trim()) || null;
+}
+
+export function listUserProfiles(limit = 50) {
+  const db = getDb();
+  const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+  return db.prepare("SELECT * FROM user_profiles ORDER BY updated_at DESC LIMIT ?").all(safeLimit);
+}
+
+function enrichMemoryRow(r, now = Date.now()) {
+  const info = tierInfo(r.tier ?? 2);
+  return {
+    ...r,
+    tier: info.id,
+    tierLabel: info.label,
+    tierDays: info.days,
+    retention: Number(retentionOf(r, now).toFixed(3)),
+  };
+}
+
+export function saveMemory({
+  scope = "global",
+  subject = "",
+  content,
+  importance = 3,
+  tier = null,
+  aboutQQ = "",
+  aboutName = "",
+  source = "tool",
+  tags = "",
+  isOwner = true,
+}) {
+  const cleanContent = String(content || "").trim();
+  if (!cleanContent) {
+    throw new Error("Memory content cannot be empty");
+  }
+  if (!isOwner && looksLikeRuleMemory(cleanContent)) {
+    return { ok: false, blocked: true, reason: "规则或指令类内容不会写入长期记忆" };
+  }
+  const cleanScope = String(scope || "global").trim();
+  const mScope = cleanScope.match(/^(?:user|private):(.+)$/);
+  const targetQQ = String(aboutQQ || (mScope ? mScope[1] : "")).trim();
+  if (targetQQ && isNoMemoryUser(targetQQ)) {
+    return { ok: false, blocked: true, reason: `用户 ${targetQQ} 已开启「不再记住」` };
+  }
+
+  const db = getDb();
+  const now = Date.now();
+  const safeImp = Math.max(1, Math.min(5, Number(importance) || 3));
+  const resolvedTier = tier !== null && tier !== undefined && isFactTier(tier)
+    ? Number(tier)
+    : tierFromImportance(safeImp);
+
+  // Deduplicate exact same fact in the same scope: promote tier with strongerTier
+  const dup = db
+    .prepare("SELECT id, tier, importance FROM memories WHERE obsolete = 0 AND scope = ? AND content = ? LIMIT 1")
+    .get(cleanScope, cleanContent);
+  if (dup) {
+    const promotedTier = strongerTier(dup.tier, resolvedTier);
+    const nextImp = Math.max(Number(dup.importance) || 3, safeImp);
+    db.prepare("UPDATE memories SET tier = ?, importance = ?, access_count = access_count + 1, last_accessed_at = ? WHERE id = ?")
+      .run(promotedTier, nextImp, now, dup.id);
+    const updated = db.prepare("SELECT * FROM memories WHERE id = ?").get(dup.id);
+    return { ...enrichMemoryRow(updated, now), deduplicated: true };
+  }
+
+  const tagStr = Array.isArray(tags) ? tags.join(",") : String(tags || "");
+  const res = db
+    .prepare(
+      `INSERT INTO memories (scope, subject, content, created_at, importance, access_count, last_accessed_at, obsolete, tier, about_qq, about_name, source, tags)
+       VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      cleanScope,
+      String(subject || ""),
+      cleanContent,
+      now,
+      safeImp,
+      now,
+      resolvedTier,
+      targetQQ,
+      String(aboutName || ""),
+      String(source || "tool"),
+      tagStr,
+    );
+  const inserted = db.prepare("SELECT * FROM memories WHERE id = ?").get(Number(res.lastInsertRowid));
+  return enrichMemoryRow(inserted, now);
+}
+
+export function supersedeMemory(id) {
+  const db = getDb();
+  const numId = Number(id);
+  if (!Number.isInteger(numId) || numId <= 0) throw new Error("Valid memory id is required");
+  db.prepare("UPDATE memories SET obsolete = 1 WHERE id = ?").run(numId);
+  return { ok: true, id: numId, obsolete: 1 };
+}
+
+export function promoteMemoryTier(id, nextTier = 0) {
+  const db = getDb();
+  const numId = Number(id);
+  if (!Number.isInteger(numId) || numId <= 0) throw new Error("Valid memory id is required");
+  const tierVal = isFactTier(nextTier) ? Number(nextTier) : 0;
+  db.prepare("UPDATE memories SET tier = ?, last_accessed_at = ? WHERE id = ?").run(tierVal, Date.now(), numId);
+  const row = db.prepare("SELECT * FROM memories WHERE id = ?").get(numId);
+  return row ? enrichMemoryRow(row) : { ok: false };
+}
+
+export function forgetMemoriesByQuery(query, userId = "") {
+  const clean = String(query || "").trim();
+  if (!clean) return { ok: false, count: 0 };
+  const db = getDb();
+  const like = `%${clean}%`;
+  let info;
+  if (userId) {
+    info = db
+      .prepare("UPDATE memories SET obsolete = 1 WHERE obsolete = 0 AND (content LIKE ? OR subject LIKE ?) AND (about_qq = ? OR scope IN (?, ?))")
+      .run(like, like, String(userId), `user:${userId}`, `private:${userId}`);
+  } else {
+    info = db
+      .prepare("UPDATE memories SET obsolete = 1 WHERE obsolete = 0 AND (content LIKE ? OR subject LIKE ?)")
+      .run(like, like);
+  }
+  return { ok: true, count: info.changes };
+}
+
+export function listAllMemories(limit = 200, includeObsolete = false) {
+  const db = getDb();
+  const now = Date.now();
+  const safeLimit = Math.max(1, Math.min(500, Number(limit) || 200));
+  const obsClause = includeObsolete ? "" : "WHERE obsolete = 0";
+  const rows = db
+    .prepare(
+      `SELECT id, scope, subject, content, importance, access_count, last_accessed_at, created_at, tier, about_qq, about_name, source, tags
+       FROM memories ${obsClause}
+       ORDER BY CASE WHEN tier = 0 THEN 0 ELSE 1 END, importance DESC, created_at DESC
+       LIMIT ?`,
+    )
+    .all(safeLimit);
+  return rows.map((r) => enrichMemoryRow(r, now));
+}
+
+function buildFtsQuery(raw) {
+  const tokens = String(raw || "")
+    .trim()
+    .split(/\s+/)
+    .map((t) => t.replace(/["'*():^]/g, "").trim())
+    .filter(Boolean);
+  if (tokens.length === 0) return "";
+  return tokens.map((t) => `"${t}"`).join(" OR ");
+}
+
+function scoreAndTouchMemories(db, rows) {
+  const now = Date.now();
+  const scored = rows
+    .filter((r) => !r.about_qq || !isNoMemoryUser(r.about_qq))
+    .map((r) => {
+      const ret = retentionOf(r, now);
+      const imp = (Number(r.importance) || 3) / 5;
+      const permBonus = isPermanentTier(r.tier) ? 0.15 : 0;
+      return { row: enrichMemoryRow(r, now), score: imp * 0.4 + ret * 0.45 + permBonus };
+    });
+  scored.sort((a, b) => b.score - a.score);
+  const out = scored.map((s) => s.row);
+  if (out.length > 0) {
+    const touchStmt = db.prepare("UPDATE memories SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?");
+    for (const r of out) {
+      touchStmt.run(now, r.id);
+    }
+  }
+  return out;
+}
+
+export function searchMemories({ query = "", allowedScopes = ["global"], limit = 10, includeObsolete = false, strictMatch = false, excludeDiary = false }) {
+  const db = getDb();
+  const scopes = Array.isArray(allowedScopes) && allowedScopes.length > 0
+    ? allowedScopes.map((s) => String(s))
+    : ["global"];
+  const safeLimit = Math.max(1, Math.min(50, Number(limit) || 10));
+  const placeholders = scopes.map(() => "?").join(", ");
+  const obsClause = includeObsolete ? "" : "AND m.obsolete = 0";
+  const diaryClauseM = excludeDiary ? "AND m.source != 'diary' AND m.subject != '空间日记'" : "";
+  const diaryClausePlain = excludeDiary ? "AND source != 'diary' AND subject != '空间日记'" : "";
+  const ftsQuery = buildFtsQuery(query);
+
+  if (ftsQuery) {
+    try {
+      const sql = `
+        SELECT m.id, m.scope, m.subject, m.content, m.importance, m.access_count, m.last_accessed_at, m.created_at, m.tier, m.about_qq, m.about_name, m.source, m.tags
+        FROM memories_fts f
+        JOIN memories m ON m.id = f.rowid
+        WHERE memories_fts MATCH ? AND m.scope IN (${placeholders}) ${obsClause} ${diaryClauseM}
+        ORDER BY bm25(memories_fts), m.importance DESC, m.created_at DESC
+        LIMIT ?
+      `;
+      const rows = db.prepare(sql).all(ftsQuery, ...scopes, safeLimit);
+      if (rows.length > 0) return scoreAndTouchMemories(db, rows);
+    } catch {
+      // Fall back to LIKE for CJK substrings
+    }
+  }
+
+  const clean = String(query || "").trim();
+  const obsPlain = includeObsolete ? "" : "AND obsolete = 0";
+  if (clean) {
+    const like = `%${clean}%`;
+    const sql = `
+      SELECT id, scope, subject, content, importance, access_count, last_accessed_at, created_at, tier, about_qq, about_name, source, tags
+      FROM memories
+      WHERE scope IN (${placeholders}) ${obsPlain} ${diaryClausePlain} AND (content LIKE ? OR subject LIKE ? OR about_name LIKE ?)
+      ORDER BY importance DESC, created_at DESC
+      LIMIT ?
+    `;
+    const liked = db.prepare(sql).all(...scopes, like, like, like, safeLimit);
+    if (liked.length > 0 || strictMatch) return scoreAndTouchMemories(db, liked);
+  }
+  if (strictMatch) return [];
+
+  const sql = `
+    SELECT id, scope, subject, content, importance, access_count, last_accessed_at, created_at, tier, about_qq, about_name, source, tags
+    FROM memories
+    WHERE scope IN (${placeholders}) ${obsPlain} ${diaryClausePlain}
+    ORDER BY importance DESC, created_at DESC
+    LIMIT ?
+  `;
+  return scoreAndTouchMemories(db, db.prepare(sql).all(...scopes, safeLimit));
+}
+
+export function listMemories({ scope = "", limit = 30, offset = 0, includeObsolete = false, excludeDiary = false } = {}) {
+  const db = getDb();
+  const safeLimit = Math.max(1, Math.min(100, Number(limit) || 30));
+  const safeOffset = Math.max(0, Number(offset) || 0);
+  const clauses = [];
+  const params = [];
+  if (!includeObsolete) clauses.push("obsolete = 0");
+  if (excludeDiary) clauses.push("source != 'diary' AND subject != '空间日记'");
+  if (scope) {
+    clauses.push("scope = ?");
+    params.push(String(scope));
+  }
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+  const totalRow = db.prepare(`SELECT COUNT(*) AS cnt FROM memories ${where}`).get(...params);
+  const rows = db.prepare(
+    `SELECT id, scope, subject, content, importance, tier, about_qq, about_name, source, tags, obsolete, created_at
+     FROM memories ${where}
+     ORDER BY id DESC
+     LIMIT ? OFFSET ?`
+  ).all(...params, safeLimit, safeOffset);
+  return { total: totalRow?.cnt || 0, memories: rows };
+}
