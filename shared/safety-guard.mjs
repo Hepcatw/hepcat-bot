@@ -257,7 +257,7 @@ export async function auditWithDeepSeek(text, cfg = {}) {
   if (isOfficialDeepSeek) {
     reqBody.response_format = { type: "json_object" };
   } else {
-    // Local proxies like workbuddy-proxy require explicit reasoning_effort ("none" disables thinking)
+    // Custom OpenAI-compatible proxies may require explicit reasoning_effort ("none" disables thinking)
     reqBody.reasoning_effort = "none";
   }
 
