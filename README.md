@@ -77,6 +77,15 @@ hepcat-bot/
 - 默认开启 `dryRun: true` 与 `allowAllGroups: false`，避免误触群聊。
 - 所有用户运行期数据（配置、Token、记忆数据库、聊天日志）均保存在 `~/.gemini/antigravity/sidecar_data/hepcat-bot/` 下，不会写入插件源码目录，请勿手动将任何 Token 或 QQ 配置提交至仓库。
 
+## 致谢与素材来源
+
+本仓库内置的表情包素材（`assets/stickers/`）整理并压缩自以下开源项目，特此感谢原作者：
+
+- [urlien/antigravity-meme-picker](https://github.com/urlien/antigravity-meme-picker)
+- [Aster-Sirius-gemigemi/agy-meme](https://github.com/Aster-Sirius-gemigemi/agy-meme)
+
+素材版权归原作者所有，如有任何问题请提交 Issue 联系移除。
+
 ## License
 
 [MIT](./LICENSE)
