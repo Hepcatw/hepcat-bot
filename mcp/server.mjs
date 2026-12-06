@@ -348,6 +348,11 @@ const TOOLS = [
         proactiveIntervalMin: { type: "integer" },
         proactiveQuietStart: { type: "integer" },
         proactiveQuietEnd: { type: "integer" },
+        safetyAuditEnabled: { type: "boolean" },
+        safetyAuditBaseUrl: { type: "string" },
+        safetyAuditModel: { type: "string" },
+        safetyAuditApiKey: { type: "string" },
+        safetyAuditFailClosed: { type: "boolean" },
       },
     },
     _meta: APP_CALLABLE_META,
@@ -458,6 +463,11 @@ async function collectStatusSnapshot() {
       proactiveIntervalMin: Number(cfg.proactiveIntervalMin) || 60,
       proactiveQuietStart: Number(cfg.proactiveQuietStart ?? 23),
       proactiveQuietEnd: Number(cfg.proactiveQuietEnd ?? 8),
+      safetyAuditEnabled: Boolean(cfg.safetyAuditEnabled),
+      safetyAuditBaseUrl: cfg.safetyAuditBaseUrl || "https://api.deepseek.com",
+      safetyAuditModel: cfg.safetyAuditModel || "deepseek-chat",
+      safetyAuditHasKey: Boolean(String(cfg.safetyAuditApiKey || "").trim()),
+      safetyAuditFailClosed: Boolean(cfg.safetyAuditFailClosed),
     },
     sessions: listChatSessions().slice(0, 20),
     stickersCount: listStickers("", 100).length,
@@ -705,11 +715,16 @@ async function handleToolCall(name, args = {}) {
   if (name === "qq_config_update") {
     const current = loadConfig();
     const patch = {};
-    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled"]) {
+    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "safetyAuditEnabled", "safetyAuditFailClosed"]) {
       if (typeof args[k] === "boolean") patch[k] = args[k];
     }
-    for (const k of ["botQQ", "ownerQQ", "botName", "modelFamily", "thinkingLevel", "activePersona"]) {
+    for (const k of ["botQQ", "ownerQQ", "botName", "modelFamily", "thinkingLevel", "activePersona", "safetyAuditBaseUrl", "safetyAuditModel"]) {
       if (typeof args[k] === "string") patch[k] = args[k].trim();
+    }
+    if (typeof args.safetyAuditApiKey === "string") {
+      const trimmedKey = args.safetyAuditApiKey.trim();
+      if (trimmedKey === "__CLEAR__") patch.safetyAuditApiKey = "";
+      else if (trimmedKey) patch.safetyAuditApiKey = trimmedKey;
     }
     if (Array.isArray(args.allowedGroups)) {
       patch.allowedGroups = args.allowedGroups.map((g) => String(g).trim()).filter(Boolean);

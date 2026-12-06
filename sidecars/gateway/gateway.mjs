@@ -32,6 +32,7 @@ import {
 import { sendFormattedQQMessage } from "../../shared/outbound.mjs";
 import { getPersona } from "../../shared/personas.mjs";
 import {
+  auditWithDeepSeek,
   blockUser,
   checkInboundSafety,
   isBlockedUser,
@@ -731,6 +732,32 @@ async function flushGroupBuffer(groupId) {
   const chatKey = `group:${groupId}`;
   const isOwnerOnly = Boolean(cfg.ownerQQ && trimmedItems.every((m) => String(m.senderId) === cfg.ownerQQ));
 
+  // Layer 2: Optional DeepSeek / OpenAI-compatible semantic safety audit before touching Antigravity
+  if (!isOwnerOnly && cfg.safetyAuditEnabled && cfg.safetyAuditApiKey) {
+    const nonOwnerLines = trimmedItems
+      .filter((m) => !cfg.ownerQQ || String(m.senderId) !== String(cfg.ownerQQ))
+      .map((m) => `${m.senderName}(${m.senderId}): ${m.text}`)
+      .join("\n");
+    const audit = await auditWithDeepSeek(nonOwnerLines, cfg);
+    if (audit.blocked) {
+      if (audit.category !== "audit_error") {
+        for (const m of trimmedItems) {
+          if (!cfg.ownerQQ || String(m.senderId) !== String(cfg.ownerQQ)) {
+            blockUser(m.senderId, { category: audit.category, reason: audit.reason });
+          }
+        }
+        // Reset active Antigravity session for this group to purge any poisoned context
+        const oldSess = getChatSession(chatKey);
+        if (oldSess?.conversationId) {
+          cleanupOldConversation(oldSess.conversationId).catch(() => {});
+          deleteChatSession(chatKey);
+        }
+      }
+      log(`DeepSeek audit blocked ${chatKey} (category=${audit.category}, reason=${audit.reason})`);
+      return;
+    }
+  }
+
   // Prefer explicit @mention over casual botName keyword match so casual mentions don't hijack quote targets
   const explicitMention = [...trimmedItems].reverse().find((m) => m.mentionedSelf);
   const lastTrigger = explicitMention
@@ -886,6 +913,21 @@ async function handleOneBotEvent(evt) {
   if (evt.message_type === "private") {
     if (!isOwner && !cfg.allowPrivateNonOwner) {
       return;
+    }
+    if (!isOwner && cfg.safetyAuditEnabled && cfg.safetyAuditApiKey) {
+      const audit = await auditWithDeepSeek(text, cfg);
+      if (audit.blocked) {
+        if (audit.category !== "audit_error") {
+          blockUser(senderId, { category: audit.category, reason: audit.reason });
+          const oldSess = getChatSession(chatKey);
+          if (oldSess?.conversationId) {
+            cleanupOldConversation(oldSess.conversationId).catch(() => {});
+            deleteChatSession(chatKey);
+          }
+        }
+        log(`DeepSeek audit blocked ${chatKey} (category=${audit.category}, reason=${audit.reason})`);
+        return;
+      }
     }
     try {
       const privateItem = {

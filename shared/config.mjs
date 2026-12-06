@@ -29,6 +29,11 @@ export const DEFAULT_CONFIG = {
   onebotHttpToken: "",
   onebotWsUrl: "",
   onebotWsToken: "",
+  safetyAuditEnabled: false,
+  safetyAuditBaseUrl: "https://api.deepseek.com",
+  safetyAuditModel: "deepseek-chat",
+  safetyAuditApiKey: "",
+  safetyAuditFailClosed: false,
 };
 
 export function getDataDir() {
