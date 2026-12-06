@@ -31,6 +31,13 @@ import {
 } from "../../shared/onebot.mjs";
 import { sendFormattedQQMessage } from "../../shared/outbound.mjs";
 import { getPersona } from "../../shared/personas.mjs";
+import {
+  blockUser,
+  checkInboundSafety,
+  isBlockedUser,
+  listBlockedUsers,
+  unblockUser,
+} from "../../shared/safety-guard.mjs";
 import { getCatWorkspaceDir, syncCatWorkspace } from "../../shared/workspace.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -85,13 +92,19 @@ function collectRecentContextLines(chatKey, items, convId, ownerQQ = "", maxHist
       preceding.unshift(r);
     }
 
-    // Take up to previous 10 messages, skipping slash commands, image-only placeholders & anything already injected into convId
+    // Take up to previous 10 messages, skipping slash commands, blocked users, unsafe lines & image-only placeholders
     const lastTen = preceding
       .map((r) => ({
         ...r,
         _cleanText: String(r.text || "").replace(/\[图片\]/g, "").replace(/\s+/g, " ").trim(),
       }))
-      .filter((r) => r._cleanText && !r._cleanText.startsWith("/"))
+      .filter((r) => {
+        if (!r._cleanText || r._cleanText.startsWith("/")) return false;
+        const isBossRow = ownerQQ && String(r.sender_id) === String(ownerQQ);
+        if (!isBossRow && isBlockedUser(r.sender_id)) return false;
+        if (checkInboundSafety(r._cleanText).blocked) return false;
+        return true;
+      })
       .slice(-maxHistory);
 
     const unseen = lastTen.filter((r) => !seen || !seen.has(r.id));
@@ -609,6 +622,21 @@ async function handleOwnerSlashCommand(evt, text, cfg) {
     }
     return true;
   }
+  if (cmd === "/blacklist") {
+    const list = listBlockedUsers();
+    if (list.length === 0) {
+      await replyCommandOutput(evt, "当前安全黑名单为空。");
+    } else {
+      const lines = list.slice(0, 20).map((u) => `- ${u.userId} [${u.category}] (${u.hits || 1}次)`);
+      await replyCommandOutput(evt, `安全黑名单（共 ${list.length} 人，解封请用 /unban <QQ>）：\n${lines.join("\n")}`);
+    }
+    return true;
+  }
+  if (cmd === "/unban" && arg) {
+    const ok = unblockUser(arg);
+    await replyCommandOutput(evt, ok ? `已解除 ${arg} 的黑名单限制。` : `黑名单里没有找到 ${arg}。`);
+    return true;
+  }
   if (cmd === "/model" && arg) {
     const [fam, lvl] = arg.split(/\s+/);
     const patch = { modelFamily: fam };
@@ -687,7 +715,15 @@ async function flushGroupBuffer(groupId) {
     }
   }
 
-  const trimmedItems = items.slice(-MAX_GROUP_BATCH_ITEMS);
+  const trimmedItems = items
+    .slice(-MAX_GROUP_BATCH_ITEMS)
+    .filter((m) => {
+      const isBossItem = cfg.ownerQQ && String(m.senderId) === String(cfg.ownerQQ);
+      if (!isBossItem && isBlockedUser(m.senderId)) return false;
+      if (checkInboundSafety(m.text).blocked) return false;
+      return true;
+    });
+  if (trimmedItems.length === 0) return;
   if (trimmedItems.every((m) => !m.mentionedSelf && isNoiseOnlyMessage(m.text))) {
     return;
   }
@@ -747,6 +783,7 @@ async function handleOneBotEvent(evt) {
       if (!cfg.allowAllGroups && !cfg.allowedGroups.includes(groupId)) return;
       const senderId = String(evt.user_id || "");
       if (selfId && senderId === selfId) return;
+      if ((!cfg.ownerQQ || senderId !== cfg.ownerQQ) && isBlockedUser(senderId)) return;
       const list = groupBuffers.get(groupId) || [];
       list.push({
         messageId: "",
@@ -777,6 +814,23 @@ async function handleOneBotEvent(evt) {
 
   const chatKey = evt.message_type === "group" && evt.group_id ? `group:${evt.group_id}` : `private:${senderId}`;
   const isDirect = evt.message_type === "private" || mentionedSelf || Boolean(cfg.botName && text.includes(cfg.botName));
+
+  // Pre-LLM local safety gate: drop blacklisted users & zero-tolerance/distillation inputs before logging or calling Antigravity
+  if (!isOwner && isBlockedUser(senderId)) {
+    return;
+  }
+  const safety = checkInboundSafety(text);
+  if (safety.blocked) {
+    if (!isOwner) {
+      blockUser(senderId, { category: safety.category, reason: safety.reason });
+      log(`Blocked & blacklisted non-owner ${senderId} in ${chatKey} (category=${safety.category})`);
+      return;
+    }
+    if (safety.category === "csam") {
+      log(`Blocked unsafe message from owner in ${chatKey} before LLM dispatch (category=${safety.category})`);
+      return;
+    }
+  }
 
   // Handle natural memory privacy commands when addressed directly
   if (isDirect) {
