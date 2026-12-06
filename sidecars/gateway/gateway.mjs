@@ -313,26 +313,45 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
   const blocks = [];
   const conn = resolveOneBotConnection(cfg);
   const allImages = [];
+  const quotedLines = [];
   const seenReplyIds = new Set();
+
   for (const it of items) {
-    // In group chats, only inspect images when the message directly @mentions the bot
-    if (isGroup && !it.mentionedSelf) continue;
-    for (const img of it.images || []) {
-      allImages.push(img);
+    const allowImagesForItem = !isGroup || Boolean(it.mentionedSelf);
+    if (allowImagesForItem) {
+      for (const img of it.images || []) {
+        allImages.push(img);
+      }
     }
-    // Also fetch images from a quoted/replied message when @mentioning the bot (or in DM)
     if (it.replyToId && !seenReplyIds.has(it.replyToId)) {
       seenReplyIds.add(it.replyToId);
       try {
         const quoted = await getMsg(conn, it.replyToId);
         if (quoted) {
           const parsedQuoted = extractEventTextAndMentions(quoted, selfId);
-          for (const qImg of parsedQuoted.images || []) {
-            allImages.push(qImg);
+          const qUid = String(quoted.user_id || quoted.sender?.user_id || "");
+          const isBossQuoted = Boolean(cfg.ownerQQ && qUid && qUid === String(cfg.ownerQQ));
+          const qText = String(parsedQuoted.text || "").trim();
+          const unsafeQuoted = (!isBossQuoted && qUid && isBlockedUser(qUid))
+            || (qText && checkInboundSafety(qText).blocked);
+          if (!unsafeQuoted) {
+            if (qText) {
+              const qName = String(quoted.sender?.card || quoted.sender?.nickname || qUid || "未知");
+              const qWho = qUid ? `${qName}(${qUid})` : qName;
+              quotedLines.push(`- ${qWho}: ${safeTruncate(qText, 300)}`);
+            }
+            if (allowImagesForItem) {
+              for (const qImg of parsedQuoted.images || []) {
+                allImages.push(qImg);
+              }
+            }
           }
         }
       } catch {}
     }
+  }
+  if (quotedLines.length > 0) {
+    blocks.push(`[QUOTED 被引用的原消息]\n${quotedLines.join("\n")}`);
   }
   if (allImages.length > 0) {
     try {
@@ -343,7 +362,10 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
       }
     } catch {}
   }
-  return blocks.join("\n");
+  return {
+    extraContext: blocks.join("\n"),
+    quotedText: quotedLines.join("\n"),
+  };
 }
 
 async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null, { isRestricted = false } = {}) {
@@ -734,13 +756,21 @@ async function flushGroupBuffer(groupId) {
   const chatKey = `group:${groupId}`;
   const isOwnerOnly = Boolean(cfg.ownerQQ && trimmedItems.every((m) => String(m.senderId) === cfg.ownerQQ));
 
-  // Layer 2: Optional DeepSeek / OpenAI-compatible semantic safety audit before touching Antigravity
+  // Prefer explicit @mention over casual botName keyword match so casual mentions don't hijack quote targets
+  const explicitMention = [...trimmedItems].reverse().find((m) => m.mentionedSelf);
+  const lastTrigger = explicitMention
+    || [...trimmedItems].reverse().find((m) => cfg.botName && m.text.includes(cfg.botName))
+    || trimmedItems[trimmedItems.length - 1];
+  const { extraContext, quotedText } = await resolveExtraContext(trimmedItems, cfg, { isGroup: true });
+
+  // Layer 2: Optional DeepSeek / OpenAI-compatible semantic safety audit (includes quoted text) before touching Antigravity
   if (!isOwnerOnly && isSafetyAuditReady(cfg)) {
     const nonOwnerLines = trimmedItems
       .filter((m) => !cfg.ownerQQ || String(m.senderId) !== String(cfg.ownerQQ))
       .map((m) => `${m.senderName}(${m.senderId}): ${m.text}`)
       .join("\n");
-    const audit = await auditWithDeepSeek(nonOwnerLines, cfg);
+    const auditInput = quotedText ? `${nonOwnerLines}\n[QUOTED]\n${quotedText}` : nonOwnerLines;
+    const audit = await auditWithDeepSeek(auditInput, cfg);
     if (audit.blocked) {
       if (audit.category !== "audit_error") {
         for (const m of trimmedItems) {
@@ -759,13 +789,6 @@ async function flushGroupBuffer(groupId) {
       return;
     }
   }
-
-  // Prefer explicit @mention over casual botName keyword match so casual mentions don't hijack quote targets
-  const explicitMention = [...trimmedItems].reverse().find((m) => m.mentionedSelf);
-  const lastTrigger = explicitMention
-    || [...trimmedItems].reverse().find((m) => cfg.botName && m.text.includes(cfg.botName))
-    || trimmedItems[trimmedItems.length - 1];
-  const extraContext = await resolveExtraContext(trimmedItems, cfg, { isGroup: true });
   try {
     await dispatchToAntigravity(
       chatKey,
@@ -916,21 +939,6 @@ async function handleOneBotEvent(evt) {
     if (!isOwner && !cfg.allowPrivateNonOwner) {
       return;
     }
-    if (!isOwner && isSafetyAuditReady(cfg)) {
-      const audit = await auditWithDeepSeek(text, cfg);
-      if (audit.blocked) {
-        if (audit.category !== "audit_error") {
-          blockUser(senderId, { category: audit.category, reason: audit.reason });
-          const oldSess = getChatSession(chatKey);
-          if (oldSess?.conversationId) {
-            cleanupOldConversation(oldSess.conversationId).catch(() => {});
-            deleteChatSession(chatKey);
-          }
-        }
-        log(`DeepSeek audit blocked ${chatKey} (category=${audit.category}, reason=${audit.reason})`);
-        return;
-      }
-    }
     try {
       const privateItem = {
         messageId: evt.message_id ? String(evt.message_id) : "",
@@ -941,7 +949,23 @@ async function handleOneBotEvent(evt) {
         replyToId,
         images,
       };
-      const extraContext = await resolveExtraContext([privateItem], cfg, { isGroup: false });
+      const { extraContext, quotedText } = await resolveExtraContext([privateItem], cfg, { isGroup: false });
+      if (!isOwner && isSafetyAuditReady(cfg)) {
+        const auditInput = quotedText ? `${text}\n[QUOTED]\n${quotedText}` : text;
+        const audit = await auditWithDeepSeek(auditInput, cfg);
+        if (audit.blocked) {
+          if (audit.category !== "audit_error") {
+            blockUser(senderId, { category: audit.category, reason: audit.reason });
+            const oldSess = getChatSession(chatKey);
+            if (oldSess?.conversationId) {
+              cleanupOldConversation(oldSess.conversationId).catch(() => {});
+              deleteChatSession(chatKey);
+            }
+          }
+          log(`DeepSeek audit blocked ${chatKey} (category=${audit.category}, reason=${audit.reason})`);
+          return;
+        }
+      }
       await dispatchToAntigravity(
         chatKey,
         ({ includePersona, persona, personaUpdated, convId }) =>
