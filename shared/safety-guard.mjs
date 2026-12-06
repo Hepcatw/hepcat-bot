@@ -142,10 +142,24 @@ function buildChatCompletionsUrl(baseUrl) {
   return `${raw}/chat/completions`;
 }
 
-export async function auditWithDeepSeek(text, cfg = {}) {
-  const enabled = Boolean(cfg?.safetyAuditEnabled);
+function isLocalAuditUrl(baseUrl) {
+  try {
+    const u = new URL(buildChatCompletionsUrl(baseUrl));
+    return u.hostname === "127.0.0.1" || u.hostname === "localhost" || u.hostname === "::1";
+  } catch {
+    return false;
+  }
+}
+
+export function isSafetyAuditReady(cfg = {}) {
+  if (!cfg?.safetyAuditEnabled) return false;
   const apiKey = String(cfg?.safetyAuditApiKey || "").trim();
-  if (!enabled || !apiKey) {
+  if (apiKey) return true;
+  return isLocalAuditUrl(cfg?.safetyAuditBaseUrl);
+}
+
+export async function auditWithDeepSeek(text, cfg = {}) {
+  if (!isSafetyAuditReady(cfg)) {
     return { checked: false, blocked: false, category: "", reason: "" };
   }
 
@@ -155,28 +169,37 @@ export async function auditWithDeepSeek(text, cfg = {}) {
   }
 
   const endpoint = buildChatCompletionsUrl(cfg.safetyAuditBaseUrl);
+  const apiKey = String(cfg?.safetyAuditApiKey || "").trim();
   const model = String(cfg.safetyAuditModel || "deepseek-chat").trim() || "deepseek-chat";
   const failClosed = Boolean(cfg.safetyAuditFailClosed);
+  const isOfficialDeepSeek = /^https:\/\/api\.deepseek\.com\b/i.test(endpoint);
+
+  const headers = { "Content-Type": "application/json" };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+  const reqBody = {
+    model,
+    temperature: 0,
+    max_tokens: 80,
+    messages: [
+      { role: "system", content: AUDIT_SYSTEM_PROMPT },
+      { role: "user", content: content.slice(0, 1500) },
+    ],
+  };
+  if (isOfficialDeepSeek) {
+    reqBody.response_format = { type: "json_object" };
+  } else {
+    // Local proxies like workbuddy-proxy require explicit reasoning_effort ("none" disables thinking)
+    reqBody.reasoning_effort = "none";
+  }
 
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 5000);
+  const timer = setTimeout(() => ctrl.abort(), 8000);
   try {
     const res = await fetch(endpoint, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0,
-        max_tokens: 80,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: AUDIT_SYSTEM_PROMPT },
-          { role: "user", content: content.slice(0, 1500) },
-        ],
-      }),
+      headers,
+      body: JSON.stringify(reqBody),
       signal: ctrl.signal,
     });
     if (!res.ok) {
@@ -192,7 +215,7 @@ export async function auditWithDeepSeek(text, cfg = {}) {
         checked: true,
         blocked: true,
         category: String(parsed?.category || "nsfw"),
-        reason: String(parsed?.reason || "Blocked by DeepSeek safety audit"),
+        reason: String(parsed?.reason || "Blocked by safety audit"),
       };
     }
     return { checked: true, blocked: false, category: "safe", reason: "" };
@@ -202,14 +225,14 @@ export async function auditWithDeepSeek(text, cfg = {}) {
         checked: false,
         blocked: true,
         category: "audit_error",
-        reason: `DeepSeek audit unavailable (fail-closed): ${err?.message || err}`,
+        reason: `Safety audit unavailable (fail-closed): ${err?.message || err}`,
       };
     }
     return {
       checked: false,
       blocked: false,
       category: "",
-      reason: `DeepSeek audit error (fail-open): ${err?.message || err}`,
+      reason: `Safety audit error (fail-open): ${err?.message || err}`,
     };
   } finally {
     clearTimeout(timer);

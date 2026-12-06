@@ -36,6 +36,7 @@ import {
   blockUser,
   checkInboundSafety,
   isBlockedUser,
+  isSafetyAuditReady,
   listBlockedUsers,
   unblockUser,
 } from "../../shared/safety-guard.mjs";
@@ -733,7 +734,7 @@ async function flushGroupBuffer(groupId) {
   const isOwnerOnly = Boolean(cfg.ownerQQ && trimmedItems.every((m) => String(m.senderId) === cfg.ownerQQ));
 
   // Layer 2: Optional DeepSeek / OpenAI-compatible semantic safety audit before touching Antigravity
-  if (!isOwnerOnly && cfg.safetyAuditEnabled && cfg.safetyAuditApiKey) {
+  if (!isOwnerOnly && isSafetyAuditReady(cfg)) {
     const nonOwnerLines = trimmedItems
       .filter((m) => !cfg.ownerQQ || String(m.senderId) !== String(cfg.ownerQQ))
       .map((m) => `${m.senderName}(${m.senderId}): ${m.text}`)
@@ -914,7 +915,7 @@ async function handleOneBotEvent(evt) {
     if (!isOwner && !cfg.allowPrivateNonOwner) {
       return;
     }
-    if (!isOwner && cfg.safetyAuditEnabled && cfg.safetyAuditApiKey) {
+    if (!isOwner && isSafetyAuditReady(cfg)) {
       const audit = await auditWithDeepSeek(text, cfg);
       if (audit.blocked) {
         if (audit.category !== "audit_error") {
