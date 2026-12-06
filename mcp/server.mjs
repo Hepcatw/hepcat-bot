@@ -353,6 +353,7 @@ const TOOLS = [
         safetyAuditModel: { type: "string" },
         safetyAuditApiKey: { type: "string" },
         safetyAuditFailClosed: { type: "boolean" },
+        safetyAuditAutoStartScript: { type: "string" },
       },
     },
     _meta: APP_CALLABLE_META,
@@ -468,6 +469,7 @@ async function collectStatusSnapshot() {
       safetyAuditModel: cfg.safetyAuditModel || "deepseek-chat",
       safetyAuditHasKey: Boolean(String(cfg.safetyAuditApiKey || "").trim()),
       safetyAuditFailClosed: Boolean(cfg.safetyAuditFailClosed),
+      safetyAuditAutoStartScript: cfg.safetyAuditAutoStartScript || "",
     },
     sessions: listChatSessions().slice(0, 20),
     stickersCount: listStickers("", 100).length,
@@ -718,7 +720,7 @@ async function handleToolCall(name, args = {}) {
     for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "safetyAuditEnabled", "safetyAuditFailClosed"]) {
       if (typeof args[k] === "boolean") patch[k] = args[k];
     }
-    for (const k of ["botQQ", "ownerQQ", "botName", "modelFamily", "thinkingLevel", "activePersona", "safetyAuditBaseUrl", "safetyAuditModel"]) {
+    for (const k of ["botQQ", "ownerQQ", "botName", "modelFamily", "thinkingLevel", "activePersona", "safetyAuditBaseUrl", "safetyAuditModel", "safetyAuditAutoStartScript"]) {
       if (typeof args[k] === "string") patch[k] = args[k].trim();
     }
     if (typeof args.safetyAuditApiKey === "string") {

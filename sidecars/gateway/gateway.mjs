@@ -35,6 +35,7 @@ import {
   auditWithDeepSeek,
   blockUser,
   checkInboundSafety,
+  ensureLocalAuditProxy,
   isBlockedUser,
   isSafetyAuditReady,
   listBlockedUsers,
@@ -1076,5 +1077,9 @@ async function connectLoop() {
     try { ws.close(); } catch {}
   });
 }
+
+ensureLocalAuditProxy(loadConfig()).then((ok) => {
+  if (ok) log("Local safety audit proxy is ready.");
+}).catch(() => {});
 
 connectLoop();

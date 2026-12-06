@@ -2,6 +2,7 @@
 // and prompt-extraction / distillation attacks BEFORE any text reaches Antigravity.
 // Also maintains a local auto-blacklist for offending non-owner QQ accounts.
 
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { getDataDir } from "./config.mjs";
@@ -158,6 +159,73 @@ export function isSafetyAuditReady(cfg = {}) {
   return isLocalAuditUrl(cfg?.safetyAuditBaseUrl);
 }
 
+function buildHealthUrl(baseUrl) {
+  try {
+    const u = new URL(buildChatCompletionsUrl(baseUrl));
+    return `${u.protocol}//${u.host}/health`;
+  } catch {
+    return "";
+  }
+}
+
+let proxyStartInflight = null;
+let lastProxyStartAt = 0;
+
+async function probeLocalProxyHealth(baseUrl, timeoutMs = 1000) {
+  const healthUrl = buildHealthUrl(baseUrl);
+  if (!healthUrl) return false;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(healthUrl, { method: "GET", signal: ctrl.signal });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function ensureLocalAuditProxy(cfg = {}) {
+  if (!cfg?.safetyAuditEnabled || !isLocalAuditUrl(cfg?.safetyAuditBaseUrl)) {
+    return false;
+  }
+  const scriptPath = String(cfg?.safetyAuditAutoStartScript || "").trim();
+  if (!scriptPath || !fs.existsSync(scriptPath)) {
+    return false;
+  }
+  if (await probeLocalProxyHealth(cfg.safetyAuditBaseUrl, 900)) {
+    return true;
+  }
+  if (proxyStartInflight) return proxyStartInflight;
+  if (Date.now() - lastProxyStartAt < 15000) return false;
+
+  lastProxyStartAt = Date.now();
+  proxyStartInflight = (async () => {
+    try {
+      const child = spawn(process.execPath, [scriptPath], {
+        cwd: path.dirname(scriptPath),
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      child.unref();
+    } catch {
+      return false;
+    }
+    for (let i = 0; i < 10; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      if (await probeLocalProxyHealth(cfg.safetyAuditBaseUrl, 800)) {
+        return true;
+      }
+    }
+    return false;
+  })().finally(() => {
+    proxyStartInflight = null;
+  });
+  return proxyStartInflight;
+}
+
 export async function auditWithDeepSeek(text, cfg = {}) {
   if (!isSafetyAuditReady(cfg)) {
     return { checked: false, blocked: false, category: "", reason: "" };
@@ -193,19 +261,42 @@ export async function auditWithDeepSeek(text, cfg = {}) {
     reqBody.reasoning_effort = "none";
   }
 
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 8000);
-  try {
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(reqBody),
-      signal: ctrl.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
+  const postOnce = async () => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(reqBody),
+        signal: ctrl.signal,
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      return await res.json();
+    } finally {
+      clearTimeout(timer);
     }
-    const data = await res.json();
+  };
+
+  try {
+    let data;
+    try {
+      data = await postOnce();
+    } catch (firstErr) {
+      // If local proxy is down and auto-start script is configured, boot it and retry once
+      if (isLocalAuditUrl(cfg.safetyAuditBaseUrl) && cfg.safetyAuditAutoStartScript) {
+        const started = await ensureLocalAuditProxy(cfg);
+        if (started) {
+          data = await postOnce();
+        } else {
+          throw firstErr;
+        }
+      } else {
+        throw firstErr;
+      }
+    }
     const rawReply = String(data?.choices?.[0]?.message?.content || "").trim();
     const jsonMatch = rawReply.match(/\{[\s\S]*\}/);
     const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : rawReply);
@@ -234,7 +325,5 @@ export async function auditWithDeepSeek(text, cfg = {}) {
       category: "",
       reason: `Safety audit error (fail-open): ${err?.message || err}`,
     };
-  } finally {
-    clearTimeout(timer);
   }
 }

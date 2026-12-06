@@ -34,6 +34,7 @@ export const DEFAULT_CONFIG = {
   safetyAuditModel: "deepseek-chat",
   safetyAuditApiKey: "",
   safetyAuditFailClosed: false,
+  safetyAuditAutoStartScript: "",
 };
 
 export function getDataDir() {

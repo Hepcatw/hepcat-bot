@@ -748,6 +748,9 @@
           <label class="field">API Key <span id="safetyAuditKeyBadge" class="chip">未配置</span>
             <input id="safetyAuditApiKey" type="password" placeholder="sk-...（本机反代可留空）" />
           </label>
+          <label class="field">本机反代自动启动脚本（可选）
+            <input id="safetyAuditAutoStartScript" type="text" placeholder="例如 /path/to/proxy.mjs（端口未启动时自动拉起）" />
+          </label>
         </div>
       </div>
 
@@ -1335,6 +1338,7 @@
       if ($('safetyAuditFailClosed')) $('safetyAuditFailClosed').checked = Boolean(cfg.safetyAuditFailClosed);
       if ($('safetyAuditBaseUrl')) $('safetyAuditBaseUrl').value = cfg.safetyAuditBaseUrl || 'https://api.deepseek.com';
       if ($('safetyAuditModel')) $('safetyAuditModel').value = cfg.safetyAuditModel || 'deepseek-chat';
+      if ($('safetyAuditAutoStartScript')) $('safetyAuditAutoStartScript').value = cfg.safetyAuditAutoStartScript || '';
       if ($('safetyAuditKeyBadge')) {
         $('safetyAuditKeyBadge').className = cfg.safetyAuditHasKey ? 'chip ok' : 'chip';
         $('safetyAuditKeyBadge').textContent = cfg.safetyAuditHasKey ? '已配置' : '未配置';
@@ -1594,6 +1598,7 @@
         safetyAuditFailClosed: $('safetyAuditFailClosed').checked,
         safetyAuditBaseUrl: $('safetyAuditBaseUrl').value.trim() || 'https://api.deepseek.com',
         safetyAuditModel: $('safetyAuditModel').value.trim() || 'deepseek-chat',
+        safetyAuditAutoStartScript: $('safetyAuditAutoStartScript')?.value.trim() || '',
       };
       const newKey = $('safetyAuditApiKey').value.trim();
       if (newKey) payload.safetyAuditApiKey = newKey;
