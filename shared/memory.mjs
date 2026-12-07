@@ -5,6 +5,13 @@
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { getDataDir } from "./config.mjs";
+import {
+  bufferToFloat32,
+  cosineSimilarity,
+  embedLocalText,
+  float32ToBuffer,
+  getLocalVectorStatus,
+} from "./local-vector.mjs";
 
 export const FACT_TIERS = Object.freeze([
   Object.freeze({ id: 4, label: "短暂", days: 1 }),
@@ -158,6 +165,11 @@ export function getDb() {
       text TEXT NOT NULL,
       created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS memory_distill_cursors (
+      chat_key TEXT PRIMARY KEY,
+      last_log_id INTEGER NOT NULL DEFAULT 0,
+      last_run_at INTEGER NOT NULL DEFAULT 0
+    );
     CREATE INDEX IF NOT EXISTS idx_chat_log_key_time ON chat_log(chat_key, created_at DESC);
     CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
       subject,
@@ -189,6 +201,7 @@ export function getDb() {
   ensureColumn(db, "memories", "about_name", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "memories", "source", "TEXT NOT NULL DEFAULT 'tool'");
   ensureColumn(db, "memories", "tags", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "memories", "embedding", "BLOB");
 
   dbInstance = db;
   return db;
@@ -252,6 +265,80 @@ export function getRecentChatLog(chatKey, limit = 20) {
     .reverse();
 }
 
+export function getDistillCursor(chatKey) {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT chat_key, last_log_id, last_run_at FROM memory_distill_cursors WHERE chat_key = ?")
+    .get(String(chatKey));
+  return row
+    ? { chatKey: row.chat_key, lastLogId: Number(row.last_log_id) || 0, lastRunAt: Number(row.last_run_at) || 0 }
+    : { chatKey: String(chatKey), lastLogId: 0, lastRunAt: 0 };
+}
+
+export function updateDistillCursor(chatKey, lastLogId) {
+  const db = getDb();
+  const now = Date.now();
+  db.prepare(
+    `INSERT INTO memory_distill_cursors (chat_key, last_log_id, last_run_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(chat_key) DO UPDATE SET
+       last_log_id = MAX(memory_distill_cursors.last_log_id, excluded.last_log_id),
+       last_run_at = excluded.last_run_at`,
+  ).run(String(chatKey), Math.max(0, Number(lastLogId) || 0), now);
+}
+
+export function listDistillCandidates(minNewMessages = 16, maxChats = 3) {
+  const db = getDb();
+  const safeMin = Math.max(1, Math.min(200, Number(minNewMessages) || 16));
+  const safeMax = Math.max(1, Math.min(20, Number(maxChats) || 3));
+  return db
+    .prepare(
+      `SELECT l.chat_key AS chatKey,
+              COUNT(*) AS newCount,
+              MAX(l.id) AS maxLogId,
+              COALESCE(c.last_log_id, 0) AS lastLogId,
+              COALESCE(c.last_run_at, 0) AS lastRunAt
+       FROM chat_log l
+       LEFT JOIN memory_distill_cursors c ON c.chat_key = l.chat_key
+       WHERE l.id > COALESCE(c.last_log_id, 0)
+       GROUP BY l.chat_key
+       HAVING COUNT(*) >= ?
+       ORDER BY COUNT(*) DESC, MAX(l.id) DESC
+       LIMIT ?`,
+    )
+    .all(safeMin, safeMax);
+}
+
+export function getChatLogsAfter(chatKey, afterLogId = 0, limit = 60) {
+  const db = getDb();
+  const safeLimit = Math.max(1, Math.min(120, Number(limit) || 60));
+  return db
+    .prepare(
+      `SELECT id, sender_id, sender_name, message_id, text, created_at
+       FROM chat_log
+       WHERE chat_key = ? AND id > ?
+       ORDER BY id ASC
+       LIMIT ?`,
+    )
+    .all(String(chatKey), Math.max(0, Number(afterLogId) || 0), safeLimit);
+}
+
+export function listScopeMemoriesForDistill(scopes = ["global"], limit = 18) {
+  const db = getDb();
+  const cleanScopes = Array.isArray(scopes) && scopes.length > 0 ? scopes.map((s) => String(s)) : ["global"];
+  const placeholders = cleanScopes.map(() => "?").join(", ");
+  const safeLimit = Math.max(1, Math.min(40, Number(limit) || 18));
+  return db
+    .prepare(
+      `SELECT id, scope, subject, content, tier, importance, about_qq, about_name
+       FROM memories
+       WHERE obsolete = 0 AND scope IN (${placeholders}) AND source != 'diary'
+       ORDER BY CASE WHEN tier = 0 THEN 0 ELSE 1 END, importance DESC, last_accessed_at DESC
+       LIMIT ?`,
+    )
+    .all(...cleanScopes, safeLimit);
+}
+
 export function getTodayChatExcerpt(maxLines = 60, selfId = "") {
   const db = getDb();
   const d = new Date();
@@ -290,9 +377,62 @@ export function setNoMemoryUser(userId, enabled = true) {
   return { ok: true, userId: uid, blocked: Boolean(enabled) };
 }
 
+export function getUserChatMembershipMap(userIds = []) {
+  const cleanIds = [...new Set((userIds || []).map((u) => String(u || "").trim()).filter(Boolean))];
+  const map = new Map();
+  if (cleanIds.length === 0) return map;
+  const db = getDb();
+  const placeholders = cleanIds.map(() => "?").join(", ");
+  const logRows = db
+    .prepare(
+      `SELECT sender_id AS uid, chat_key AS chatKey, MAX(created_at) AS lastAt, MAX(sender_name) AS lastName
+       FROM chat_log
+       WHERE sender_id IN (${placeholders})
+       GROUP BY sender_id, chat_key
+       ORDER BY lastAt DESC`,
+    )
+    .all(...cleanIds);
+
+  for (const r of logRows) {
+    const uid = String(r.uid || "").trim();
+    const ck = String(r.chatKey || "").trim();
+    if (!uid || !ck) continue;
+    if (!map.has(uid)) map.set(uid, { chatKeys: [], nickname: "" });
+    const entry = map.get(uid);
+    if (!entry.chatKeys.includes(ck)) entry.chatKeys.push(ck);
+    if (!entry.nickname && r.lastName && r.lastName !== uid) entry.nickname = String(r.lastName);
+  }
+
+  // Fallback to memories.scope for users who have memories but no recent chat_log
+  const memRows = db
+    .prepare(
+      `SELECT about_qq AS uid, scope AS chatKey, MAX(created_at) AS lastAt, MAX(about_name) AS lastName
+       FROM memories
+       WHERE about_qq IN (${placeholders}) AND scope LIKE 'group:%'
+       GROUP BY about_qq, scope
+       ORDER BY lastAt DESC`,
+    )
+    .all(...cleanIds);
+  for (const r of memRows) {
+    const uid = String(r.uid || "").trim();
+    const ck = String(r.chatKey || "").trim();
+    if (!uid || !ck) continue;
+    if (!map.has(uid)) map.set(uid, { chatKeys: [], nickname: "" });
+    const entry = map.get(uid);
+    if (!entry.chatKeys.includes(ck)) entry.chatKeys.push(ck);
+    if (!entry.nickname && r.lastName && r.lastName !== uid) entry.nickname = String(r.lastName);
+  }
+  return map;
+}
+
 export function listNoMemoryUsers() {
   const db = getDb();
-  return db.prepare("SELECT user_id, created_at FROM no_memory_users ORDER BY created_at DESC").all();
+  const rows = db.prepare("SELECT user_id, created_at FROM no_memory_users ORDER BY created_at DESC").all();
+  const memberships = getUserChatMembershipMap(rows.map((r) => r.user_id));
+  return rows.map((r) => {
+    const m = memberships.get(String(r.user_id)) || { chatKeys: [], nickname: "" };
+    return { ...r, nickname: m.nickname || "", chatKeys: m.chatKeys };
+  });
 }
 
 export function saveUserProfile({ userId, nickname = "", impression = "", relationship = "" }) {
@@ -320,7 +460,16 @@ export function getUserProfile(userId) {
 export function listUserProfiles(limit = 50) {
   const db = getDb();
   const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
-  return db.prepare("SELECT * FROM user_profiles ORDER BY updated_at DESC LIMIT ?").all(safeLimit);
+  const rows = db.prepare("SELECT * FROM user_profiles ORDER BY updated_at DESC LIMIT ?").all(safeLimit);
+  const memberships = getUserChatMembershipMap(rows.map((r) => r.user_id));
+  return rows.map((r) => {
+    const m = memberships.get(String(r.user_id)) || { chatKeys: [], nickname: "" };
+    return {
+      ...r,
+      nickname: r.nickname || m.nickname || "",
+      chatKeys: m.chatKeys,
+    };
+  });
 }
 
 function enrichMemoryRow(r, now = Date.now()) {
@@ -400,7 +549,128 @@ export function saveMemory({
       tagStr,
     );
   const inserted = db.prepare("SELECT * FROM memories WHERE id = ?").get(Number(res.lastInsertRowid));
+  if (inserted?.id) {
+    queueMicrotask(() => {
+      embedMemoryRowById(inserted.id).catch(() => {});
+    });
+  }
   return enrichMemoryRow(inserted, now);
+}
+
+export async function embedMemoryRowById(id) {
+  const status = getLocalVectorStatus();
+  if (!status.ready) return false;
+  const db = getDb();
+  const row = db.prepare("SELECT id, subject, content FROM memories WHERE id = ? AND obsolete = 0").get(Number(id));
+  if (!row) return false;
+  const text = `${row.subject ? `${row.subject} ` : ""}${row.content || ""}`.trim();
+  if (!text) return false;
+  const vec = await embedLocalText(text);
+  if (!vec) return false;
+  db.prepare("UPDATE memories SET embedding = ? WHERE id = ?").run(float32ToBuffer(vec), row.id);
+  return true;
+}
+
+export async function syncPendingMemoryEmbeddings(maxBatch = 30) {
+  const status = getLocalVectorStatus();
+  if (!status.ready) return { ok: false, synced: 0, reason: status.reason };
+  const db = getDb();
+  const safeBatch = Math.max(1, Math.min(200, Number(maxBatch) || 30));
+  const rows = db
+    .prepare("SELECT id, subject, content FROM memories WHERE obsolete = 0 AND embedding IS NULL AND source != 'diary' ORDER BY id DESC LIMIT ?")
+    .all(safeBatch);
+  let synced = 0;
+  for (const r of rows) {
+    const text = `${r.subject ? `${r.subject} ` : ""}${r.content || ""}`.trim();
+    if (!text) continue;
+    try {
+      const vec = await embedLocalText(text);
+      if (vec) {
+        db.prepare("UPDATE memories SET embedding = ? WHERE id = ?").run(float32ToBuffer(vec), r.id);
+        synced += 1;
+      }
+    } catch {
+      break;
+    }
+  }
+  return { ok: true, synced, remaining: Math.max(0, rows.length - synced) };
+}
+
+export async function searchMemoriesHybrid({
+  query = "",
+  allowedScopes = ["global"],
+  limit = 10,
+  includeObsolete = false,
+  strictMatch = false,
+  excludeDiary = false,
+  minSimilarity = 0.44,
+} = {}) {
+  const kwRows = searchMemories({ query, allowedScopes, limit, includeObsolete, strictMatch, excludeDiary });
+  const cleanQuery = String(query || "").trim();
+  if (!cleanQuery || !getLocalVectorStatus().ready) {
+    return kwRows;
+  }
+
+  try {
+    const qVec = await embedLocalText(cleanQuery);
+    if (!qVec) return kwRows;
+
+    const db = getDb();
+    const scopes = Array.isArray(allowedScopes) && allowedScopes.length > 0
+      ? allowedScopes.map((s) => String(s))
+      : ["global"];
+    const placeholders = scopes.map(() => "?").join(", ");
+    const obsClause = includeObsolete ? "" : "AND obsolete = 0";
+    const diaryClause = excludeDiary ? "AND source != 'diary' AND subject != '空间日记'" : "";
+    const candidates = db
+      .prepare(
+        `SELECT id, scope, subject, content, importance, access_count, last_accessed_at, created_at, tier, about_qq, about_name, source, tags, embedding
+         FROM memories
+         WHERE scope IN (${placeholders}) ${obsClause} ${diaryClause} AND embedding IS NOT NULL
+         ORDER BY last_accessed_at DESC
+         LIMIT 400`,
+      )
+      .all(...scopes);
+
+    const now = Date.now();
+    const merged = new Map();
+    for (const r of kwRows) {
+      merged.set(r.id, { row: r, score: 0.72 + (Number(r.importance) || 3) * 0.04 });
+    }
+    for (const c of candidates) {
+      if (c.about_qq && isNoMemoryUser(c.about_qq)) continue;
+      const vec = bufferToFloat32(c.embedding);
+      if (!vec) continue;
+      const sim = cosineSimilarity(qVec, vec);
+      if (sim < minSimilarity) continue;
+      const ret = retentionOf(c, now);
+      const imp = (Number(c.importance) || 3) / 5;
+      const permBonus = isPermanentTier(c.tier) ? 0.1 : 0;
+      const vecScore = sim * 0.85 + ret * 0.15 + imp * 0.1 + permBonus;
+      const prev = merged.get(c.id);
+      const cleanRow = enrichMemoryRow({ ...c, embedding: undefined }, now);
+      if (prev) {
+        prev.score = Math.max(prev.score, vecScore) + 0.2;
+      } else {
+        merged.set(c.id, { row: cleanRow, score: vecScore });
+      }
+    }
+
+    const sorted = [...merged.values()]
+      .sort((a, b) => b.score - a.score)
+      .slice(0, Math.max(1, Math.min(50, Number(limit) || 10)))
+      .map((x) => x.row);
+
+    if (sorted.length > 0) {
+      const touchStmt = db.prepare("UPDATE memories SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?");
+      for (const r of sorted) {
+        touchStmt.run(now, r.id);
+      }
+    }
+    return sorted;
+  } catch {
+    return kwRows;
+  }
 }
 
 export function supersedeMemory(id) {

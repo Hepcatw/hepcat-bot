@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { loadConfig, resolveModelId, saveConfig, resolveOneBotConnection } from "../shared/config.mjs";
+import { getDataDir, loadConfig, resolveModelId, saveConfig, resolveOneBotConnection } from "../shared/config.mjs";
 import { syncCatWorkspace } from "../shared/workspace.mjs";
 import {
   FACT_TIERS,
@@ -36,7 +36,7 @@ import {
 } from "../shared/onebot.mjs";
 import { getPersona, listPersonas, saveUserPersona } from "../shared/personas.mjs";
 import { autoConfigureSnowLuma, inspectSnowLuma, startSnowLuma, stopSnowLuma } from "../shared/snowluma.mjs";
-import { hasExactStickerCodeword, listStickers, pickStickerByTag } from "../shared/stickers.mjs";
+import { hasExactStickerCodeword, listStickers, pickStickerByTag, summarizeCustomStickerTags } from "../shared/stickers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(__dirname, "..", "app");
@@ -354,6 +354,18 @@ const TOOLS = [
         safetyAuditApiKey: { type: "string" },
         safetyAuditFailClosed: { type: "boolean" },
         safetyAuditAutoStartScript: { type: "string" },
+        memoryDistillEnabled: { type: "boolean" },
+        memoryDistillMinMessages: { type: "integer" },
+        memoryDistillIntervalMin: { type: "integer" },
+        instantPokeBack: { type: "boolean" },
+        pokeCooldownSec: { type: "integer" },
+        pokeBackProbability: { type: "integer" },
+        groupWelcomeEnabled: { type: "boolean" },
+        welcomeCooldownSec: { type: "integer" },
+        morningBriefEnabled: { type: "boolean" },
+        morningBriefHour: { type: "integer" },
+        morningWeatherCity: { type: "string" },
+        smartChimeInFilter: { type: "boolean" },
       },
     },
     _meta: APP_CALLABLE_META,
@@ -414,6 +426,134 @@ async function sendSegmentsToTarget(conn, targetType, targetId, segments) {
     : sendPrivateMsg(conn, targetId, segments);
 }
 
+const AVATAR_CACHE_TTL_MS = 7 * 24 * 3600 * 1000;
+const avatarMemCache = new Map(); // qq -> { dataUri, at }
+
+async function fetchAvatarDataUri(qq) {
+  const cleanQQ = String(qq || "").trim();
+  if (!/^\d{5,15}$/.test(cleanQQ)) return "";
+  const now = Date.now();
+  const mem = avatarMemCache.get(cleanQQ);
+  if (mem && now - mem.at < AVATAR_CACHE_TTL_MS) return mem.dataUri;
+
+  const dir = path.join(getDataDir(), "avatars");
+  const filePath = path.join(dir, `${cleanQQ}.jpg`);
+  try {
+    if (fs.existsSync(filePath)) {
+      const stat = fs.statSync(filePath);
+      if (stat.size > 100 && now - stat.mtimeMs < AVATAR_CACHE_TTL_MS) {
+        const b64 = fs.readFileSync(filePath).toString("base64");
+        const dataUri = `data:image/jpeg;base64,${b64}`;
+        avatarMemCache.set(cleanQQ, { dataUri, at: now });
+        return dataUri;
+      }
+    }
+  } catch {}
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 3000);
+  try {
+    const res = await fetch(`https://q1.qlogo.cn/g?b=qq&nk=${cleanQQ}&s=100`, { signal: ctrl.signal });
+    if (!res.ok) return "";
+    const arrBuf = await res.arrayBuffer();
+    if (arrBuf.byteLength < 100 || arrBuf.byteLength > 200 * 1024) return "";
+    const buf = Buffer.from(arrBuf);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(filePath, buf);
+    const ct = (res.headers.get("content-type") || "image/jpeg").split(";")[0].trim();
+    const dataUri = `data:${ct};base64,${buf.toString("base64")}`;
+    avatarMemCache.set(cleanQQ, { dataUri, at: now });
+    return dataUri;
+  } catch {
+    return "";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function buildAvatarMap(qqList = []) {
+  const unique = [...new Set(qqList.map((q) => String(q || "").trim()).filter((q) => /^\d{5,15}$/.test(q)))].slice(0, 60);
+  const out = {};
+  const batchSize = 6;
+  for (let i = 0; i < unique.length; i += batchSize) {
+    const slice = unique.slice(i, i + batchSize);
+    const results = await Promise.all(slice.map(async (qq) => [qq, await fetchAvatarDataUri(qq)]));
+    for (const [qq, uri] of results) {
+      if (uri) out[qq] = uri;
+    }
+  }
+  return out;
+}
+
+async function fetchGroupAvatarDataUri(gid) {
+  const cleanGid = String(gid || "").trim();
+  if (!/^\d{5,15}$/.test(cleanGid)) return "";
+  const cacheKey = `group:${cleanGid}`;
+  const now = Date.now();
+  const mem = avatarMemCache.get(cacheKey);
+  if (mem && now - mem.at < AVATAR_CACHE_TTL_MS) return mem.dataUri;
+
+  const dir = path.join(getDataDir(), "avatars");
+  const filePath = path.join(dir, `group_${cleanGid}.jpg`);
+  try {
+    if (fs.existsSync(filePath)) {
+      const stat = fs.statSync(filePath);
+      if (stat.size > 100 && now - stat.mtimeMs < AVATAR_CACHE_TTL_MS) {
+        const b64 = fs.readFileSync(filePath).toString("base64");
+        const dataUri = `data:image/jpeg;base64,${b64}`;
+        avatarMemCache.set(cacheKey, { dataUri, at: now });
+        return dataUri;
+      }
+    }
+  } catch {}
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 3000);
+  try {
+    const res = await fetch(`https://p.qlogo.cn/gh/${cleanGid}/${cleanGid}/100/`, { signal: ctrl.signal });
+    if (!res.ok) return "";
+    const arrBuf = await res.arrayBuffer();
+    if (arrBuf.byteLength < 100 || arrBuf.byteLength > 200 * 1024) return "";
+    const buf = Buffer.from(arrBuf);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(filePath, buf);
+    const ct = (res.headers.get("content-type") || "image/jpeg").split(";")[0].trim();
+    const dataUri = `data:${ct};base64,${buf.toString("base64")}`;
+    avatarMemCache.set(cacheKey, { dataUri, at: now });
+    return dataUri;
+  } catch {
+    return "";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function buildGroupMetaMap(conn, groupIds = []) {
+  const nameMap = new Map();
+  try {
+    const list = await callOneBotApi(conn, "get_group_list", {}, 4000);
+    if (Array.isArray(list)) {
+      for (const g of list) {
+        const id = String(g?.group_id || "").trim();
+        const name = String(g?.group_name || "").trim();
+        if (id && name) nameMap.set(id, name);
+      }
+    }
+  } catch {}
+
+  const unique = [...new Set(groupIds.map((g) => String(g || "").trim()).filter((g) => /^\d{5,15}$/.test(g)))].slice(0, 40);
+  const out = {};
+  const batchSize = 6;
+  for (let i = 0; i < unique.length; i += batchSize) {
+    const slice = unique.slice(i, i + batchSize);
+    const results = await Promise.all(slice.map(async (gid) => [gid, await fetchGroupAvatarDataUri(gid)]));
+    for (const [gid, avatar] of results) {
+      out[gid] = { name: nameMap.get(gid) || "", avatar: avatar || "" };
+    }
+  }
+  return out;
+}
+
 async function collectStatusSnapshot() {
   const cfg = loadConfig();
   const conn = resolveOneBotConnection(cfg);
@@ -430,6 +570,39 @@ async function collectStatusSnapshot() {
   }
   const personas = listPersonas();
   const active = getPersona(cfg.activePersona || "default");
+
+  const profiles = listUserProfiles(50);
+  const memories = listAllMemories(200);
+  const noMemoryUsers = listNoMemoryUsers();
+  const qqSet = [];
+  const groupSet = [];
+  if (cfg.ownerQQ) qqSet.push(cfg.ownerQQ);
+  if (cfg.botQQ) qqSet.push(cfg.botQQ);
+  if (login?.user_id) qqSet.push(login.user_id);
+  for (const gid of (cfg.allowedGroups || [])) groupSet.push(gid);
+  for (const p of profiles) {
+    if (p?.user_id) qqSet.push(p.user_id);
+    for (const ck of (p?.chatKeys || [])) {
+      if (String(ck).startsWith("group:")) groupSet.push(String(ck).slice(6));
+    }
+  }
+  for (const u of noMemoryUsers) {
+    if (u?.user_id) qqSet.push(u.user_id);
+    for (const ck of (u?.chatKeys || [])) {
+      if (String(ck).startsWith("group:")) groupSet.push(String(ck).slice(6));
+    }
+  }
+  for (const m of memories) {
+    if (m?.about_qq) qqSet.push(m.about_qq);
+    const ms = String(m?.scope || "").match(/^(?:private|user):(\d{5,15})$/);
+    if (ms) qqSet.push(ms[1]);
+    const mg = String(m?.scope || "").match(/^group:(\d{5,15})$/);
+    if (mg) groupSet.push(mg[1]);
+  }
+  const [avatars, groupMeta] = await Promise.all([
+    buildAvatarMap(qqSet),
+    buildGroupMetaMap(conn, groupSet),
+  ]);
 
   return {
     ok: true,
@@ -470,12 +643,26 @@ async function collectStatusSnapshot() {
       safetyAuditHasKey: Boolean(String(cfg.safetyAuditApiKey || "").trim()),
       safetyAuditFailClosed: Boolean(cfg.safetyAuditFailClosed),
       safetyAuditAutoStartScript: cfg.safetyAuditAutoStartScript || "",
+      memoryDistillEnabled: cfg.memoryDistillEnabled !== false,
+      memoryDistillMinMessages: Number(cfg.memoryDistillMinMessages ?? 40),
+      memoryDistillIntervalMin: Number(cfg.memoryDistillIntervalMin ?? 30),
+      instantPokeBack: cfg.instantPokeBack !== false,
+      pokeCooldownSec: Number(cfg.pokeCooldownSec ?? 10),
+      pokeBackProbability: Number(cfg.pokeBackProbability ?? 65),
+      groupWelcomeEnabled: cfg.groupWelcomeEnabled !== false,
+      welcomeCooldownSec: Number(cfg.welcomeCooldownSec ?? 5),
+      morningBriefEnabled: Boolean(cfg.morningBriefEnabled),
+      morningBriefHour: Number(cfg.morningBriefHour ?? 8),
+      morningWeatherCity: cfg.morningWeatherCity || "北京",
+      smartChimeInFilter: cfg.smartChimeInFilter !== false,
     },
     sessions: listChatSessions().slice(0, 20),
     stickersCount: listStickers("", 100).length,
-    profiles: listUserProfiles(50),
-    memories: listAllMemories(200),
-    noMemoryUsers: listNoMemoryUsers(),
+    profiles,
+    memories,
+    noMemoryUsers,
+    avatars,
+    groupMeta,
     factTiers: FACT_TIERS,
   };
 }
@@ -591,7 +778,7 @@ async function handleToolCall(name, args = {}) {
 
   if (name === "qq_sticker_list") {
     const list = listStickers(args.query || "", args.limit || 30);
-    return { ok: true, count: list.length, stickers: list };
+    return { ok: true, count: list.length, stickers: list, customTagSummary: summarizeCustomStickerTags() };
   }
 
   if (name === "qq_sticker_send") {
@@ -717,10 +904,10 @@ async function handleToolCall(name, args = {}) {
   if (name === "qq_config_update") {
     const current = loadConfig();
     const patch = {};
-    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "safetyAuditEnabled", "safetyAuditFailClosed"]) {
+    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "safetyAuditEnabled", "safetyAuditFailClosed", "memoryDistillEnabled", "instantPokeBack", "groupWelcomeEnabled", "morningBriefEnabled", "smartChimeInFilter"]) {
       if (typeof args[k] === "boolean") patch[k] = args[k];
     }
-    for (const k of ["botQQ", "ownerQQ", "botName", "modelFamily", "thinkingLevel", "activePersona", "safetyAuditBaseUrl", "safetyAuditModel", "safetyAuditAutoStartScript"]) {
+    for (const k of ["botQQ", "ownerQQ", "botName", "modelFamily", "thinkingLevel", "activePersona", "safetyAuditBaseUrl", "safetyAuditModel", "safetyAuditAutoStartScript", "morningWeatherCity"]) {
       if (typeof args[k] === "string") patch[k] = args[k].trim();
     }
     if (typeof args.safetyAuditApiKey === "string") {
@@ -750,6 +937,24 @@ async function handleToolCall(name, args = {}) {
     }
     if (Number.isInteger(args.proactiveQuietEnd) && args.proactiveQuietEnd >= 0 && args.proactiveQuietEnd <= 23) {
       patch.proactiveQuietEnd = args.proactiveQuietEnd;
+    }
+    if (Number.isFinite(Number(args.memoryDistillMinMessages))) {
+      patch.memoryDistillMinMessages = Math.max(10, Math.min(500, Math.round(Number(args.memoryDistillMinMessages))));
+    }
+    if (Number.isFinite(Number(args.memoryDistillIntervalMin))) {
+      patch.memoryDistillIntervalMin = Math.max(5, Math.min(1440, Math.round(Number(args.memoryDistillIntervalMin))));
+    }
+    if (Number.isFinite(Number(args.pokeCooldownSec))) {
+      patch.pokeCooldownSec = Math.max(0, Math.min(600, Math.round(Number(args.pokeCooldownSec))));
+    }
+    if (Number.isFinite(Number(args.pokeBackProbability))) {
+      patch.pokeBackProbability = Math.max(0, Math.min(100, Math.round(Number(args.pokeBackProbability))));
+    }
+    if (Number.isFinite(Number(args.welcomeCooldownSec))) {
+      patch.welcomeCooldownSec = Math.max(0, Math.min(600, Math.round(Number(args.welcomeCooldownSec))));
+    }
+    if (Number.isFinite(Number(args.morningBriefHour))) {
+      patch.morningBriefHour = Math.max(0, Math.min(23, Math.round(Number(args.morningBriefHour))));
     }
     const updated = saveConfig({ ...current, ...patch });
     if (patch.activePersona) {

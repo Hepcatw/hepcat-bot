@@ -17,19 +17,33 @@ import {
   parseMemoryCommand,
   saveMemory,
   searchMemories,
+  searchMemoriesHybrid,
+  syncPendingMemoryEmbeddings,
   listMemories,
   setNoMemoryUser,
   upsertChatSession,
 } from "../../shared/memory.mjs";
 import {
+  buildImageSegment,
   buildMessageSegments,
+  extractAnyImagesFromEvent,
   extractEventTextAndMentions,
+  getImageInfo,
   getLoginInfo,
   getMsg,
   sendGroupMsg,
+  sendPoke,
   sendPrivateMsg,
 } from "../../shared/onebot.mjs";
-import { sendFormattedQQMessage } from "../../shared/outbound.mjs";
+import { sendFormattedQQMessage, stripInlineMemoryTags } from "../../shared/outbound.mjs";
+import { isMemoryDistillReady, runMemoryDistillCycle } from "../../shared/memory-distiller.mjs";
+import {
+  buildCountdownReport,
+  buildMorningBrief,
+  fetchOpenMeteoWeather,
+  shouldChimeInWithDeepSeek,
+} from "../../shared/local-extras.mjs";
+import { listAvailableStickerTags, pickStickerByTag, stealStickerFromUrl, summarizeCustomStickerTags } from "../../shared/stickers.mjs";
 import { getPersona } from "../../shared/personas.mjs";
 import {
   auditWithDeepSeek,
@@ -54,11 +68,17 @@ let selfId = "";
 let reconnectDelayMs = 2000;
 let lastOwnerActivityAt = Date.now();
 let lastProactiveAt = 0;
+let lastMorningBriefDate = "";
+let lastDistillTickAt = 0;
+const pokeCooldowns = new Map();
+const welcomeCooldowns = new Map();
+const pendingStealStickers = new Map(); // `${chatKey}:${senderId}` -> { url, chatKey, expiresAt }
 const groupBuffers = new Map();
 const groupTimers = new Map();
 const chatQueues = new Map();
 const chatAbortGen = new Map();
 const convSeenLogIds = new Map(); // convId -> Set<chat_log.id>
+const convSeenMemIds = new Map(); // convId -> Set<memories.id>
 
 function getSeenSet(convId) {
   if (!convId) return null;
@@ -66,6 +86,16 @@ function getSeenSet(convId) {
   if (!set) {
     set = new Set();
     convSeenLogIds.set(convId, set);
+  }
+  return set;
+}
+
+function getSeenMemSet(convId) {
+  if (!convId) return null;
+  let set = convSeenMemIds.get(convId);
+  if (!set) {
+    set = new Set();
+    convSeenMemIds.set(convId, set);
   }
   return set;
 }
@@ -260,6 +290,7 @@ async function cleanupOldConversation(oldConvId) {
   const id = String(oldConvId).trim();
   if (!id) return;
   convSeenLogIds.delete(id);
+  convSeenMemIds.delete(id);
 
   // 1. Delete via Antigravity ConversationService HTTP API (best-effort)
   const lsAddr = (process.env.ANTIGRAVITY_LS_ADDRESS || "").trim();
@@ -388,10 +419,11 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     let prevMaxStep = -1;
     let sentPromptText = "";
     let pendingSeenLogIds = [];
+    let pendingSeenMemIds = [];
 
     if (!shouldRotate) {
       const needPersona = existing.personaId !== personaStamp;
-      const built = buildPromptFn({
+      const built = await buildPromptFn({
         includePersona: needPersona,
         persona,
         personaUpdated: personaChanged,
@@ -399,6 +431,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       });
       const promptText = typeof built === "string" ? built : built.text;
       pendingSeenLogIds = typeof built === "string" ? [] : (built.seenLogIds || []);
+      pendingSeenMemIds = typeof built === "string" ? [] : (built.seenMemIds || []);
       sentPromptText = promptText;
       prevMaxStep = getTranscriptMaxStep(existing.conversationId);
       try {
@@ -410,6 +443,10 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
           const s = getSeenSet(convId);
           for (const lid of pendingSeenLogIds) s.add(lid);
         }
+        if (pendingSeenMemIds.length > 0) {
+          const ms = getSeenMemSet(convId);
+          for (const mid of pendingSeenMemIds) ms.add(mid);
+        }
         log(`Forwarded to ${convId} (${chatKey}, turn=${existing.turnCount + 1}, model=${model}${personaChanged ? ", personaHotReload" : ""})`);
       } catch (err) {
         log(`send-message failed for ${existing.conversationId}, rotating:`, err?.message || String(err));
@@ -418,7 +455,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
 
     if (!convId) {
       prevMaxStep = -1;
-      const built = buildPromptFn({
+      const built = await buildPromptFn({
         includePersona: true,
         persona,
         personaUpdated: false,
@@ -426,6 +463,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       });
       const promptText = typeof built === "string" ? built : built.text;
       pendingSeenLogIds = typeof built === "string" ? [] : (built.seenLogIds || []);
+      pendingSeenMemIds = typeof built === "string" ? [] : (built.seenMemIds || []);
       sentPromptText = promptText;
       const { stdout } = await runAgentApi(["new-conversation", `--model=${model}`, `--title=QQ ${chatKey}`, promptText]);
       convId = parseConversationId(stdout);
@@ -438,6 +476,10 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         if (pendingSeenLogIds.length > 0) {
           const s = getSeenSet(convId);
           for (const lid of pendingSeenLogIds) s.add(lid);
+        }
+        if (pendingSeenMemIds.length > 0) {
+          const ms = getSeenMemSet(convId);
+          for (const mid of pendingSeenMemIds) ms.add(mid);
         }
         log(`Created conversation ${convId} for ${chatKey} (model=${model})`);
       } else {
@@ -474,15 +516,21 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         replyToMessageId: relayTarget.replyToMessageId,
         atUserId: relayTarget.atUserId,
         batchItems: relayTarget.batchItems || [],
+        isOwner: !isRestricted,
       });
       if (res?.ok && !res.dryRun) {
         try {
+          const logCleanText = stripInlineMemoryTags(cleanReply).cleaned
+            .replace(/<sticker:[^>]+>/gi, "")
+            .replace(/<reply:[^>]+>/gi, "")
+            .replace(/\|\|\|/g, " ")
+            .trim();
           appendChatLog({
             chatKey,
             senderId: selfId || "bot",
             senderName: cfg.botName || "我",
             messageId: "",
-            text: cleanReply.replace(/\|\|\|/g, " "),
+            text: logCleanText || cleanReply.replace(/\|\|\|/g, " "),
           });
           // Mark bot's own just-sent reply as seen in convId so it isn't re-injected as history next turn
           const latest = getRecentChatLog(chatKey, 1);
@@ -491,7 +539,9 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
           }
         } catch {}
       }
-      log(`Relayed direct reply to ${chatKey} (sent=${res?.sentCount || 0}, dryRun=${Boolean(res?.dryRun)})`);
+      log(
+        `Relayed direct reply to ${chatKey} (sent=${res?.sentCount || 0}, dryRun=${Boolean(res?.dryRun)}${res?.savedInlineMemories ? `, inlineMem=${res.savedInlineMemories}` : ""})`,
+      );
     } catch (err) {
       log(`Direct relay failed for ${chatKey}:`, err?.message || String(err));
     }
@@ -512,7 +562,7 @@ function isNoiseOnlyMessage(text) {
   return /^[\s\p{P}\p{S}]+$/u.test(stripped);
 }
 
-function buildBridgePrompt({
+async function buildBridgePrompt({
   chatKey,
   targetType,
   targetId,
@@ -571,7 +621,8 @@ function buildBridgePrompt({
     lines.push(`[PROFILES] ${profiles.join("; ")}`);
   }
 
-  // Pre-fetch top relevant memories locally (zero extra LLM tool-call roundtrip)
+  // Pre-fetch top relevant memories locally (zero extra LLM tool-call roundtrip, deduplicated per session)
+  const seenMemIds = [];
   try {
     const memScopes = [...scopes];
     for (const uid of speakerIds) {
@@ -579,20 +630,25 @@ function buildBridgePrompt({
       if (!memScopes.includes(us)) memScopes.push(us);
     }
     const queryText = items.map((i) => i.text).join(" ").slice(0, 200);
-    const mems = searchMemories({
+    const seenMemSet = convId ? getSeenMemSet(convId) : null;
+    const rawMems = await searchMemoriesHybrid({
       query: queryText,
       allowedScopes: memScopes,
-      limit: 4,
+      limit: 8,
       strictMatch: !includePersona,
       excludeDiary: true,
     });
+    const mems = rawMems
+      .filter((m) => !seenMemSet || !seenMemSet.has(m.id))
+      .slice(0, 4);
     if (mems.length > 0) {
+      for (const m of mems) seenMemIds.push(m.id);
       const compact = mems.map((m) => `${m.subject ? m.subject + ":" : ""}${truncateText(m.content, 80)}`).join(" | ");
       lines.push(`[MEMORIES] ${compact}`);
     }
   } catch {}
 
-  return { text: lines.join("\n"), seenLogIds };
+  return { text: lines.join("\n"), seenLogIds, seenMemIds };
 }
 
 async function replyCommandOutput(evt, text) {
@@ -606,12 +662,109 @@ async function replyCommandOutput(evt, text) {
   }
 }
 
-async function handleOwnerSlashCommand(evt, text, cfg) {
-  const trimmed = String(text || "").trim();
+async function resolveStealImageSource(evt, cfg, replyToId) {
+  const pickSource = async (imgs) => {
+    for (const img of imgs) {
+      if (img?.url && /^https?:\/\/|^file:\/\//i.test(img.url)) return img.url;
+      if (img?.path && fs.existsSync(img.path)) return img.path;
+      if (img?.file && fs.existsSync(img.file)) return img.file;
+      if (img?.file) {
+        try {
+          const conn = resolveOneBotConnection(cfg);
+          const info = await getImageInfo(conn, img.file);
+          const resolved = String(info?.url || info?.file || "").trim();
+          if (resolved) return resolved;
+        } catch {}
+      }
+    }
+    return "";
+  };
+
+  const direct = await pickSource(extractAnyImagesFromEvent(evt));
+  if (direct) return direct;
+
+  if (replyToId) {
+    try {
+      const conn = resolveOneBotConnection(cfg);
+      const orig = await getMsg(conn, replyToId);
+      const fromReply = await pickSource(extractAnyImagesFromEvent(orig || {}));
+      if (fromReply) return fromReply;
+    } catch {}
+  }
+  return "";
+}
+
+async function handleOwnerSlashCommand(evt, text, cfg, { replyToId = null, images = [] } = {}) {
+  const trimmed = String(text || "")
+    .replace(/\[(?:图片|商城表情|表情)(?::[^\]]+)?\]/g, "")
+    .replace(new RegExp(`@${selfId}\\s*`, "g"), "")
+    .trim();
   if (!trimmed.startsWith("/")) return false;
   const parts = trimmed.split(/\s+/);
   const cmd = parts[0].toLowerCase();
   const arg = parts.slice(1).join(" ").trim();
+
+  if (cmd === "/收图" || cmd === "/偷图") {
+    const targetUrl = await resolveStealImageSource(evt, cfg, replyToId);
+    if (!targetUrl) {
+      await replyCommandOutput(evt, "请引用回复一条带表情/图片的消息发送 `/偷图` 或 `/偷图 标签`（也可附带图片发送）。");
+      return true;
+    }
+    const chatKey = evt.message_type === "group" && evt.group_id ? `group:${evt.group_id}` : `private:${evt.user_id}`;
+    const senderId = String(evt.user_id || "");
+    if (!arg) {
+      const pendingKey = `${chatKey}:${senderId}`;
+      pendingStealStickers.set(pendingKey, {
+        url: targetUrl,
+        chatKey,
+        expiresAt: Date.now() + 2 * 60 * 1000,
+      });
+      const { builtinTags, extraCustom } = listAvailableStickerTags();
+      const lines = [
+        "已抓到这张图啦！请直接回复要打的标签（多个标签用空格隔开，2分钟内有效，回「取消」放弃）：",
+        `常用情绪标签：${builtinTags.join("、")}`,
+      ];
+      if (extraCustom.length > 0) {
+        lines.push(`已有自定义标签：${extraCustom.join("、")}`);
+      }
+      await replyCommandOutput(evt, lines.join("\n"));
+      return true;
+    }
+    try {
+      const saved = await stealStickerFromUrl({
+        url: targetUrl,
+        tags: arg,
+        note: `主人收录 ${arg}`,
+        sourceChat: chatKey,
+      });
+      await replyCommandOutput(
+        evt,
+        saved.existed
+          ? `这张表情已经在库里啦，已补充标签：${saved.tags}`
+          : `已收图到本地表情库喵！标签：${saved.tags}`,
+      );
+    } catch (err) {
+      await replyCommandOutput(evt, `收图失败：${err?.message || err}`);
+    }
+    return true;
+  }
+  if (cmd === "/偷图标签" || cmd === "/收图标签" || cmd === "/偷图列表" || cmd === "/收图列表") {
+    const { total, tags } = summarizeCustomStickerTags();
+    if (total === 0) {
+      await replyCommandOutput(evt, "还没有收录任何自定义表情喵~ 引用图片发 `/收图 标签` 就能收图啦。");
+      return true;
+    }
+    const tagStr = tags.length > 0
+      ? tags.map((t) => `${t.tag}(${t.count})`).join("、")
+      : "暂无标签";
+    await replyCommandOutput(evt, `已收录自定义表情共 ${total} 张：\n${tagStr}`);
+    return true;
+  }
+  if (cmd === "/早报") {
+    const brief = await buildMorningBrief(cfg);
+    await replyCommandOutput(evt, brief);
+    return true;
+  }
 
   if (cmd === "/status") {
     await replyCommandOutput(
@@ -684,12 +837,73 @@ async function handleOwnerSlashCommand(evt, text, cfg) {
       await replyCommandOutput(evt, `第 ${page} 页没有记忆（共 ${total} 条，总计 ${totalPages} 页）。`);
       return true;
     }
-    const lines = memories.map((m) => {
-      const subj = m.subject ? `${m.subject}: ` : "";
-      const body = safeTruncate(String(m.content || "").replace(/\s+/g, " "), 55);
-      return `#${m.id} [T${m.tier}|${m.scope}] ${subj}${body}`;
-    });
-    await replyCommandOutput(evt, `记忆列表（第 ${page}/${totalPages} 页，共 ${total} 条）：\n${lines.join("\n")}`);
+    const tierNames = { 0: "永久", 1: "琐碎", 2: "一般", 3: "重要", 4: "短暂", 5: "小事" };
+    const groupOrder = (scope) => {
+      if (scope.startsWith("private:")) return 0;
+      if (scope.startsWith("group:")) return 1;
+      if (scope.startsWith("user:")) return 2;
+      return 3;
+    };
+    const formatScopeHeading = (scope, items) => {
+      if (scope.startsWith("private:")) {
+        const qq = scope.slice(8);
+        const prof = getUserProfile(qq);
+        const isBoss = cfg.ownerQQ && qq === String(cfg.ownerQQ);
+        const name = prof?.nickname || items.find((x) => x.about_name)?.about_name || "";
+        return isBoss ? `【私聊 · 老大(${qq})】` : `【私聊 · ${name ? `${name}(${qq})` : qq}】`;
+      }
+      if (scope.startsWith("group:")) {
+        return `【群聊 · ${scope.slice(6)}】`;
+      }
+      if (scope.startsWith("user:")) {
+        const qq = scope.slice(5);
+        const prof = getUserProfile(qq);
+        const name = prof?.nickname || items.find((x) => x.about_name)?.about_name || "";
+        return `【人物 · ${name ? `${name}(${qq})` : qq}】`;
+      }
+      return "【全局记忆】";
+    };
+    const buckets = new Map();
+    for (const m of memories) {
+      const sc = String(m.scope || "global");
+      if (!buckets.has(sc)) buckets.set(sc, []);
+      buckets.get(sc).push(m);
+    }
+    const sortedScopes = [...buckets.keys()].sort((a, b) => groupOrder(a) - groupOrder(b) || a.localeCompare(b));
+    const sections = [];
+    for (const sc of sortedScopes) {
+      const list = buckets.get(sc);
+      const heading = formatScopeHeading(sc, list);
+      const rows = list.map((m) => {
+        const person = m.about_name || (m.about_qq ? `QQ:${m.about_qq}` : "") || m.subject || "";
+        const personTag = person ? `${person}: ` : "";
+        const tName = tierNames[m.tier] || `T${m.tier}`;
+        const body = safeTruncate(String(m.content || "").replace(/\s+/g, " "), 55);
+        return `  #${m.id} [${tName}] ${personTag}${body}`;
+      });
+      sections.push(`${heading}\n${rows.join("\n")}`);
+    }
+    await replyCommandOutput(evt, `记忆列表（第 ${page}/${totalPages} 页，共 ${total} 条）：\n${sections.join("\n")}`);
+    return true;
+  }
+  if (cmd === "/整理记忆" || cmd === "/distill") {
+    if (!isMemoryDistillReady(cfg)) {
+      await replyCommandOutput(evt, "DeepSeek 后台记忆整理未就绪：请先在面板配置 DeepSeek 外审 API 并开启「启用 DeepSeek 后台记忆整理」。");
+      return true;
+    }
+    const res = await runMemoryDistillCycle(cfg, { selfId, force: true, log });
+    if (!res.ok) {
+      await replyCommandOutput(evt, `记忆整理跳过：${res.reason}`);
+      return true;
+    }
+    if (res.results.length === 0) {
+      await replyCommandOutput(evt, "当前没有足够的未整理新聊天记录。");
+      return true;
+    }
+    const summary = res.results
+      .map((r) => `${r.chatKey}: 处理${r.processed}条 -> 新增${r.saved}条记忆 / 淘汰${r.superseded}条 / 画像${r.profiles}个`)
+      .join("\n");
+    await replyCommandOutput(evt, `DeepSeek 记忆整理完成：\n${summary}`);
     return true;
   }
   if (cmd === "/reset" || cmd === "/老吴") {
@@ -732,12 +946,14 @@ async function flushGroupBuffer(groupId) {
   const hasTrigger = !cfg.requireMentionInGroup || items.some(
     (m) => m.mentionedSelf || (cfg.botName && m.text.includes(cfg.botName)),
   );
+  let isChimeInTurn = false;
   if (!hasTrigger) {
     const chimeInProb = Math.max(0, Math.min(100, Number(cfg.groupChimeInProbability) || 0));
     const chimeInHit = chimeInProb > 0 && (Math.random() * 100 < chimeInProb);
     if (!chimeInHit) {
       return;
     }
+    isChimeInTurn = true;
   }
 
   const trimmedItems = items
@@ -751,6 +967,16 @@ async function flushGroupBuffer(groupId) {
   if (trimmedItems.length === 0) return;
   if (trimmedItems.every((m) => !m.mentionedSelf && isNoiseOnlyMessage(m.text))) {
     return;
+  }
+
+  // DeepSeek smart chime-in gate (0 main-LLM token cost when skipping uninteresting chatter)
+  if (isChimeInTurn && cfg.smartChimeInFilter !== false) {
+    const preview = trimmedItems.map((m) => `${m.senderName}: ${m.text}`).join("\n");
+    const gate = await shouldChimeInWithDeepSeek(preview, cfg);
+    if (gate.checked && !gate.chimeIn) {
+      log(`DeepSeek chime-in filter skipped group:${groupId} (${gate.reason})`);
+      return;
+    }
   }
 
   const chatKey = `group:${groupId}`;
@@ -827,27 +1053,99 @@ async function handleOneBotEvent(evt) {
     selfId = String(evt.self_id);
   }
 
+  if (evt.post_type === "notice" && evt.notice_type === "group_increase") {
+    const cfg = loadConfig();
+    if (cfg.paused || cfg.dryRun || cfg.groupWelcomeEnabled === false) return;
+    const groupId = String(evt.group_id || "");
+    const newUserId = String(evt.user_id || "");
+    if (!groupId || !newUserId || (selfId && newUserId === selfId)) return;
+    if (!cfg.allowAllGroups && !cfg.allowedGroups.includes(groupId)) return;
+    const now = Date.now();
+    const welcomeCdMs = Math.max(0, Number(cfg.welcomeCooldownSec ?? 5)) * 1000;
+    if (welcomeCdMs > 0 && now - (welcomeCooldowns.get(groupId) || 0) < welcomeCdMs) return;
+    welcomeCooldowns.set(groupId, now);
+    try {
+      const conn = resolveOneBotConnection(cfg);
+      const greets = [
+        "欢迎新人入群喵！快出来冒个泡让本大小姐认识一下~",
+        "抓到一只新群友！欢迎欢迎，进群了就别潜水啦喵~",
+        "哦豁，有新人来啦！欢迎加入，先请大家喝杯电子奶茶喵~",
+      ];
+      const greetText = greets[Math.floor(Math.random() * greets.length)];
+      await sendGroupMsg(conn, groupId, buildMessageSegments({ text: greetText, atUserId: newUserId }));
+      const sticker = pickStickerByTag("元气招手") || pickStickerByTag("开心");
+      if (sticker?.url) {
+        await new Promise((r) => setTimeout(r, 350));
+        await sendGroupMsg(conn, groupId, buildImageSegment(sticker.url));
+      }
+      log(`Sent local group welcome in group:${groupId} for user:${newUserId}`);
+    } catch (err) {
+      log(`Group welcome failed in group:${groupId}:`, err?.message || String(err));
+    }
+    return;
+  }
+
   if (evt.post_type === "notice" && evt.notice_type === "notify" && evt.sub_type === "poke") {
-    if (selfId && String(evt.target_id) === selfId && evt.group_id) {
+    if (selfId && String(evt.target_id) === selfId) {
       const cfg = loadConfig();
       if (cfg.paused) return;
-      const groupId = String(evt.group_id);
-      if (!cfg.allowAllGroups && !cfg.allowedGroups.includes(groupId)) return;
+      const groupId = evt.group_id ? String(evt.group_id) : "";
       const senderId = String(evt.user_id || "");
-      if (selfId && senderId === selfId) return;
-      if ((!cfg.ownerQQ || senderId !== cfg.ownerQQ) && isBlockedUser(senderId)) return;
-      const list = groupBuffers.get(groupId) || [];
-      list.push({
-        messageId: "",
-        senderId,
-        senderName: senderId,
-        text: "[戳了戳你]",
-        mentionedSelf: true,
-        replyToId: null,
-      });
-      groupBuffers.set(groupId, list);
-      if (groupTimers.has(groupId)) clearTimeout(groupTimers.get(groupId));
-      groupTimers.set(groupId, setTimeout(() => flushGroupBuffer(groupId), Math.max(500, cfg.groupDebounceMs || 3000)));
+      if (!senderId || (selfId && senderId === selfId)) return;
+      const isOwner = Boolean(cfg.ownerQQ && senderId === cfg.ownerQQ);
+      if (groupId) {
+        if (!cfg.allowAllGroups && !cfg.allowedGroups.includes(groupId)) return;
+      } else if (!isOwner && !cfg.allowPrivateNonOwner) {
+        return;
+      }
+      if (!isOwner && isBlockedUser(senderId)) return;
+
+      // Zero-token instant local poke-back or tsundere sticker
+      if (cfg.instantPokeBack !== false) {
+        if (cfg.dryRun) return;
+        const coolKey = `${groupId || "private"}:${senderId}`;
+        const now = Date.now();
+        const pokeCdMs = Math.max(0, Number(cfg.pokeCooldownSec ?? 10)) * 1000;
+        if (pokeCdMs > 0 && now - (pokeCooldowns.get(coolKey) || 0) < pokeCdMs) return;
+        pokeCooldowns.set(coolKey, now);
+        try {
+          const conn = resolveOneBotConnection(cfg);
+          const pokeProb = Math.max(0, Math.min(100, Number(cfg.pokeBackProbability ?? 65)));
+          const roll = Math.random() * 100;
+          if (roll < pokeProb) {
+            await sendPoke(conn, { userId: senderId, groupId: groupId || undefined });
+            log(`Instant local poke-back to ${coolKey}`);
+          } else {
+            const tags = ["傲娇", "嫌弃", "生气", "无语"];
+            const picked = pickStickerByTag(tags[Math.floor(Math.random() * tags.length)]);
+            if (picked?.url) {
+              if (groupId) await sendGroupMsg(conn, groupId, buildImageSegment(picked.url));
+              else await sendPrivateMsg(conn, senderId, buildImageSegment(picked.url));
+              log(`Instant local poke sticker to ${coolKey}`);
+            } else {
+              await sendPoke(conn, { userId: senderId, groupId: groupId || undefined });
+            }
+          }
+        } catch (err) {
+          log(`Instant poke-back failed for ${coolKey}:`, err?.message || String(err));
+        }
+        return;
+      }
+
+      if (groupId) {
+        const list = groupBuffers.get(groupId) || [];
+        list.push({
+          messageId: "",
+          senderId,
+          senderName: senderId,
+          text: "[戳了戳你]",
+          mentionedSelf: true,
+          replyToId: null,
+        });
+        groupBuffers.set(groupId, list);
+        if (groupTimers.has(groupId)) clearTimeout(groupTimers.get(groupId));
+        groupTimers.set(groupId, setTimeout(() => flushGroupBuffer(groupId), Math.max(500, cfg.groupDebounceMs || 3000)));
+      }
     }
     return;
   }
@@ -865,7 +1163,18 @@ async function handleOneBotEvent(evt) {
   if (!text) return;
 
   const chatKey = evt.message_type === "group" && evt.group_id ? `group:${evt.group_id}` : `private:${senderId}`;
+  const isAllowedSource = evt.message_type === "group" && evt.group_id
+    ? (Boolean(cfg.allowAllGroups) || (cfg.allowedGroups || []).includes(String(evt.group_id)))
+    : (isOwner || Boolean(cfg.allowPrivateNonOwner));
   const isDirect = evt.message_type === "private" || mentionedSelf || Boolean(cfg.botName && text.includes(cfg.botName));
+
+  // Non-whitelisted groups / unauthorized private chats: never log, never memorize, never process
+  if (!isAllowedSource) {
+    if (isOwner && await handleOwnerSlashCommand(evt, text, cfg, { replyToId, images })) {
+      return;
+    }
+    return;
+  }
 
   // Pre-LLM local safety gate: drop blacklisted users & zero-tolerance/distillation inputs before logging or calling Antigravity
   if (!isOwner && isBlockedUser(senderId)) {
@@ -929,11 +1238,68 @@ async function handleOneBotEvent(evt) {
     });
   } catch {}
 
-  if (isOwner && await handleOwnerSlashCommand(evt, text, cfg)) {
+  if (isOwner && await handleOwnerSlashCommand(evt, text, cfg, { replyToId, images })) {
     return;
   }
 
+  // Two-step interactive sticker steal confirmation (0 Token)
+  if (isOwner) {
+    const pendingKey = `${chatKey}:${senderId}`;
+    const pending = pendingStealStickers.get(pendingKey);
+    if (pending) {
+      if (Date.now() > pending.expiresAt) {
+        pendingStealStickers.delete(pendingKey);
+      } else {
+        const cleanTagInput = text.replace(new RegExp(`@${selfId}\\s*`, "g"), "").trim();
+        if (cleanTagInput && !cleanTagInput.startsWith("/")) {
+          pendingStealStickers.delete(pendingKey);
+          if (/^(?:取消|算了|cancel)$/i.test(cleanTagInput)) {
+            await replyCommandOutput(evt, "好哒，已取消这次偷图喵~");
+            return;
+          }
+          try {
+            const saved = await stealStickerFromUrl({
+              url: pending.url,
+              tags: cleanTagInput,
+              note: `主人收录 ${cleanTagInput}`,
+              sourceChat: pending.chatKey,
+            });
+            await replyCommandOutput(
+              evt,
+              saved.existed
+                ? `这张表情已经在库里啦，已补充标签：${saved.tags}`
+                : `已收图到本地表情库喵！标签：${saved.tags}`,
+            );
+          } catch (err) {
+            await replyCommandOutput(evt, `收图失败：${err?.message || err}`);
+          }
+          return;
+        }
+      }
+    }
+  }
+
   if (cfg.paused) return;
+
+  // Public zero-token local utility commands (/天气, /倒计时)
+  const cleanCmdText = text.replace(new RegExp(`@${selfId}\\s*`, "g"), "").trim();
+  const isAllowedChat = evt.message_type === "private"
+    ? (isOwner || cfg.allowPrivateNonOwner)
+    : (cfg.allowAllGroups || cfg.allowedGroups.includes(String(evt.group_id || "")));
+  if (isAllowedChat && /^\/(?:天气|weather)(?:\s+(.+))?$/i.test(cleanCmdText)) {
+    const cityArg = cleanCmdText.replace(/^\/(?:天气|weather)\s*/i, "").trim() || cfg.morningWeatherCity || "北京";
+    try {
+      const w = await fetchOpenMeteoWeather(cityArg);
+      await replyCommandOutput(evt, w.summary);
+    } catch (err) {
+      await replyCommandOutput(evt, `查不到 ${cityArg} 的天气喵：${err?.message || err}`);
+    }
+    return;
+  }
+  if (isAllowedChat && /^\/(?:倒计时|周末|countdown)$/i.test(cleanCmdText)) {
+    await replyCommandOutput(evt, buildCountdownReport(cfg));
+    return;
+  }
 
   if (evt.message_type === "private") {
     if (!isOwner && !cfg.allowPrivateNonOwner) {
@@ -1056,6 +1422,56 @@ async function checkProactiveTick() {
 }
 
 setInterval(checkProactiveTick, 5 * 60 * 1000);
+
+async function checkMemoryDistillTick() {
+  try {
+    const cfg = loadConfig();
+    if (cfg.paused) return;
+    const intervalMs = Math.max(1, Number(cfg.memoryDistillIntervalMin ?? 30)) * 60 * 1000;
+    const now = Date.now();
+    if (now - lastDistillTickAt < intervalMs) return;
+    lastDistillTickAt = now;
+    const vecSync = await syncPendingMemoryEmbeddings(30).catch(() => null);
+    if (vecSync?.synced > 0) {
+      log(`Local ONNX synced ${vecSync.synced} memory embeddings.`);
+    }
+    if (!isMemoryDistillReady(cfg)) return;
+    await runMemoryDistillCycle(cfg, { selfId, force: false, log });
+  } catch (err) {
+    log("Memory distill tick error:", err?.message || String(err));
+  }
+}
+
+setInterval(checkMemoryDistillTick, 60 * 1000);
+
+async function checkMorningBriefTick() {
+  try {
+    const cfg = loadConfig();
+    if (!cfg.morningBriefEnabled || cfg.paused || cfg.dryRun) return;
+    const now = new Date();
+    const targetHour = Math.max(0, Math.min(23, Number(cfg.morningBriefHour ?? 8)));
+    if (now.getHours() !== targetHour) return;
+    const dateKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+    if (lastMorningBriefDate === dateKey) return;
+    lastMorningBriefDate = dateKey;
+
+    const brief = await buildMorningBrief(cfg);
+    const conn = resolveOneBotConnection(cfg);
+    const segs = buildMessageSegments({ text: brief });
+    if (cfg.ownerQQ) {
+      await sendPrivateMsg(conn, cfg.ownerQQ, segs).catch(() => {});
+    }
+    for (const gid of (cfg.allowedGroups || []).slice(0, 5)) {
+      await sendGroupMsg(conn, gid, segs).catch(() => {});
+      await new Promise((r) => setTimeout(r, 800));
+    }
+    log(`Sent morning brief (${dateKey}) to owner & allowed groups.`);
+  } catch (err) {
+    log("Morning brief tick error:", err?.message || String(err));
+  }
+}
+
+setInterval(checkMorningBriefTick, 5 * 60 * 1000);
 
 async function connectLoop() {
   const cfg = loadConfig();

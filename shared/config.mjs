@@ -35,6 +35,18 @@ export const DEFAULT_CONFIG = {
   safetyAuditApiKey: "",
   safetyAuditFailClosed: false,
   safetyAuditAutoStartScript: "",
+  memoryDistillEnabled: true,
+  memoryDistillMinMessages: 40,
+  memoryDistillIntervalMin: 30,
+  instantPokeBack: true,
+  pokeCooldownSec: 10,
+  pokeBackProbability: 65,
+  groupWelcomeEnabled: true,
+  welcomeCooldownSec: 5,
+  morningBriefEnabled: false,
+  morningBriefHour: 8,
+  morningWeatherCity: "北京",
+  smartChimeInFilter: true,
 };
 
 export function getDataDir() {

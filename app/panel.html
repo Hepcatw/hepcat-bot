@@ -27,7 +27,7 @@
     * { box-sizing: border-box; }
     html, body { margin: 0; padding: 0; height: auto; overflow-x: hidden; overflow-y: auto; background: var(--bg); color: var(--text); font-family: var(--font); font-size: 13px; line-height: 1.5; }
     body {
-      padding: 18px 14px 28px 14px;
+      padding: 28px 16px 28px 16px;
       background-image:
         radial-gradient(600px 240px at 8% -10%, rgba(139, 92, 246, 0.14), transparent 70%),
         radial-gradient(480px 220px at 92% -8%, rgba(236, 72, 153, 0.10), transparent 70%);
@@ -43,10 +43,10 @@
     }
     .input:focus, select.input:focus { border-color: var(--border-hi); }
     select.input option { background: #131524; color: #eef0fb; }
-    .app { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
-    .shell { display: grid; grid-template-columns: 204px minmax(0, 1fr); gap: 14px; align-items: start; }
+    .app { max-width: 1120px; margin: 0 auto; padding-top: 6px; display: flex; flex-direction: column; gap: 14px; }
+    .shell { display: grid; grid-template-columns: 204px minmax(0, 1fr); gap: 16px; align-items: start; }
     .sidebar {
-      position: sticky; top: 14px;
+      position: sticky; top: 24px;
       background: rgba(19, 21, 36, 0.85);
       border: 1px solid var(--border);
       border-radius: var(--radius);
@@ -74,9 +74,8 @@
     .main-pane { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
     .sidebar .tab .ico { width: 16px; text-align: center; opacity: 0.85; flex-shrink: 0; }
     .page-head {
-      padding: 4px 4px 2px;
+      padding: 6px 4px 12px;
       border-bottom: 1px solid var(--border);
-      padding-bottom: 10px;
     }
     .page-crumb { font-size: 11px; color: var(--muted); letter-spacing: 0.03em; }
     .page-title {
@@ -458,25 +457,92 @@
     }
     .toast.show { opacity: 1; transform: translateY(0); }
     .toast.err { border-color: var(--err); color: var(--err); }
+    .fold-group {
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 10px;
+      background: rgba(255,255,255,0.02);
+      overflow: hidden;
+    }
+    .fold-summary {
+      list-style: none;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      background: rgba(255,255,255,0.04);
+      user-select: none;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .fold-summary::-webkit-details-marker { display: none; }
+    .fold-summary::before {
+      content: "▸";
+      display: inline-block;
+      margin-right: 6px;
+      transition: transform 0.16s ease;
+      opacity: 0.75;
+    }
+    .fold-group[open] > .fold-summary::before { transform: rotate(90deg); }
+    .fold-body {
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .person-block {
+      border: 1px solid rgba(255,255,255,0.06);
+      border-radius: 8px;
+      padding: 7px 9px;
+      background: rgba(0,0,0,0.14);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .person-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-bottom: 4px;
+      border-bottom: 1px dashed rgba(255,255,255,0.08);
+    }
+    .qq-avatar {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      object-fit: cover;
+      flex-shrink: 0;
+      border: 1px solid rgba(255,255,255,0.15);
+      background: rgba(255,255,255,0.08);
+    }
+    .qq-avatar-fallback {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 700;
+      background: rgba(139,92,246,0.28);
+      color: #e9d5ff;
+      border: 1px solid rgba(167,139,250,0.35);
+    }
+    .page-head-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .hero-avatar { overflow: hidden; }
+    .hero-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: inherit; }
   </style>
 </head>
 <body>
   <div class="app">
-    <div class="topbar">
-      <div class="brand">
-        <div class="avatar">✦</div>
-        <div>
-          <h1 id="botTitle">Hepcat Bot 控制台</h1>
-          <div id="loginSub" class="brand-sub">连接中...</div>
-        </div>
-      </div>
-      <div class="row">
-        <label class="toggle ok" title="机器人总开关（开启 / 暂停响应）"><input id="topMasterToggle" type="checkbox" checked /><span class="toggle-track"></span></label>
-        <span id="botBadge" class="badge"><span class="dot"></span><span>加载中</span></span>
-        <button id="refreshBtn" class="btn sm">刷新</button>
-      </div>
-    </div>
-
     <div class="shell">
       <aside class="sidebar">
         <div class="nav-group">
@@ -512,9 +578,18 @@
       </aside>
       <main class="main-pane">
         <div class="page-head">
-          <div id="pageCrumb" class="page-crumb">运行监控 / 运行总览</div>
-          <h2 id="pageTitle" class="page-title">运行总览</h2>
-          <div id="pageDesc" class="page-desc">服务链路状态、关键指标与运行开关一览。</div>
+          <div class="page-head-row">
+            <div>
+              <div id="pageCrumb" class="page-crumb">运行监控 / 运行总览</div>
+              <h2 id="pageTitle" class="page-title">运行总览</h2>
+              <div id="pageDesc" class="page-desc">服务链路状态、关键指标与运行开关一览。</div>
+            </div>
+            <div class="row">
+              <label class="toggle ok" title="机器人总开关（开启 / 暂停响应）"><input id="topMasterToggle" type="checkbox" checked /><span class="toggle-track"></span></label>
+              <span id="botBadge" class="badge"><span class="dot"></span><span>加载中</span></span>
+              <button id="refreshBtn" class="btn sm">刷新</button>
+            </div>
+          </div>
         </div>
 
     <!-- Tab 1: Overview -->
@@ -594,9 +669,16 @@
     <div id="tab-memory" class="stack hidden">
       <div class="card">
         <div class="card-head">
-          <h2 class="card-title">✦ 按人 / 分组长期记忆 (6 级留存 + 遗忘曲线)</h2>
+          <h2 class="card-title">✦ 按群聊 / 私聊分组长期记忆 (6 级留存 + 遗忘曲线)</h2>
           <div class="row">
-            <input id="memQuery" type="text" placeholder="实时筛选人名 / QQ / 内容..." style="width:190px;" />
+            <select id="memTopScopeFilter" style="width:105px;">
+              <option value="all">全部来源</option>
+              <option value="private">仅私聊</option>
+              <option value="group">仅群聊</option>
+              <option value="user">仅人物</option>
+              <option value="global">仅全局</option>
+            </select>
+            <input id="memQuery" type="text" placeholder="实时筛选群号 / 人名 / QQ / 内容..." style="width:190px;" />
             <select id="memTierFilter" style="width:110px;">
               <option value="all">全部档位</option>
               <option value="0">永久</option>
@@ -634,9 +716,16 @@
 
       <div class="card">
         <div class="card-head">
-          <h2 class="card-title">✦ 记忆列表浏览 (按最新排序)</h2>
+          <h2 class="card-title">✦ 记忆列表浏览（按群聊 / 私聊分组）</h2>
           <div class="row">
-            <input id="memListScope" type="text" placeholder="作用域过滤 (如 global)" style="width:150px;" />
+            <select id="memGroupFilter" style="width:105px;">
+              <option value="all">全部来源</option>
+              <option value="private">仅私聊</option>
+              <option value="group">仅群聊</option>
+              <option value="user">仅人物</option>
+              <option value="global">仅全局</option>
+            </select>
+            <input id="memListScope" type="text" placeholder="精确作用域 (如 group:群号)" style="width:160px;" />
             <button id="memListRefreshBtn" class="btn sm">加载列表</button>
             <button id="memListPrevBtn" class="btn sm">上一页</button>
             <span id="memListPageInfo" class="muted mono" style="font-size:12px;">-</span>
@@ -652,7 +741,7 @@
     <div id="tab-profiles" class="stack hidden">
       <div class="card">
         <div class="card-head">
-          <h2 class="card-title">✦ 群友人物档案</h2>
+          <h2 class="card-title">✦ 群友人物档案（按群聊 / 私聊分组）</h2>
           <button id="addProfileBtn" class="btn primary sm">保存档案</button>
         </div>
         <div class="grid">
@@ -666,7 +755,7 @@
 
       <div class="card">
         <div class="card-head">
-          <h2 class="card-title">✦ 隐私名单 · 不再记住</h2>
+          <h2 class="card-title">✦ 隐私名单 · 不再记住（按群聊 / 私聊分组）</h2>
           <div class="row">
             <input id="noMemQQ" type="text" placeholder="输入 QQ 号..." style="width:150px;" />
             <button id="addNoMemBtn" class="btn sm danger">加入不再记住</button>
@@ -741,6 +830,8 @@
         <div class="row" style="gap:14px;">
           <label class="check"><input id="safetyAuditEnabled" type="checkbox" /><span>启用 DeepSeek 前置语义审核</span></label>
           <label class="check"><input id="safetyAuditFailClosed" type="checkbox" /><span>审核 API 故障/超时时拦截非主人消息（严格模式）</span></label>
+          <label class="check"><input id="memoryDistillEnabled" type="checkbox" /><span>复用该 API 后台整理长期记忆（0 主模型消耗）</span></label>
+          <label class="check"><input id="smartChimeInFilter" type="checkbox" /><span>复用该 API 筛选群聊智能插话（不值得则不唤醒主模型）</span></label>
         </div>
         <div class="grid">
           <label class="field">API Base URL<input id="safetyAuditBaseUrl" type="text" placeholder="https://api.deepseek.com" /></label>
@@ -750,6 +841,42 @@
           </label>
           <label class="field">本机反代自动启动脚本（可选）
             <input id="safetyAuditAutoStartScript" type="text" placeholder="例如 /path/to/proxy.mjs（端口未启动时自动拉起）" />
+          </label>
+          <label class="field">后台记忆整理触发阈值（新消息条数）
+            <input id="memoryDistillMinMessages" type="number" min="10" max="500" placeholder="40" />
+          </label>
+          <label class="field">后台记忆整理冷却间隔（分钟）
+            <input id="memoryDistillIntervalMin" type="number" min="5" max="1440" placeholder="30" />
+          </label>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ 0 Token 轻量本地互动与播报</h2>
+          <button id="saveLocalExtrasBtn" class="btn primary sm">保存本地互动</button>
+        </div>
+        <div class="muted" style="font-size:12px;">以下功能全部在本地运行（不消耗主模型 Token）；支持指令 <code>/收图 标签</code>、<code>/天气 城市</code>、<code>/倒计时</code>、<code>/早报</code>。</div>
+        <div class="row" style="gap:14px;">
+          <label class="check"><input id="instantPokeBack" type="checkbox" /><span>秒级本地反戳 / 甩傲娇表情包</span></label>
+          <label class="check"><input id="groupWelcomeEnabled" type="checkbox" /><span>新人入群自动欢迎 + 表情包</span></label>
+          <label class="check"><input id="morningBriefEnabled" type="checkbox" /><span>每日定时早安天气 &amp; 摸鱼倒计时</span></label>
+        </div>
+        <div class="grid">
+          <label class="field">反戳冷却时间（秒，0=无冷却）
+            <input id="pokeCooldownSec" type="number" min="0" max="600" placeholder="10" />
+          </label>
+          <label class="field">反戳概率（%，其余概率甩傲娇表情）
+            <input id="pokeBackProbability" type="number" min="0" max="100" placeholder="65" />
+          </label>
+          <label class="field">入群欢迎防刷屏冷却（秒）
+            <input id="welcomeCooldownSec" type="number" min="0" max="600" placeholder="5" />
+          </label>
+          <label class="field">默认天气城市（Open-Meteo 免费接口）
+            <input id="morningWeatherCity" type="text" placeholder="北京" />
+          </label>
+          <label class="field">早安播报时间（0~23点）
+            <input id="morningBriefHour" type="number" min="0" max="23" placeholder="8" />
           </label>
         </div>
       </div>
@@ -764,13 +891,15 @@
           <div class="row">
             <input id="stickerQuery" type="text" placeholder="搜表情名 (如 满地打滚)" style="width:165px;" />
             <button id="loadStickersBtn" class="btn sm">加载表情</button>
+            <button id="listStolenTagsBtn" class="btn sm">偷图标签</button>
             <button id="saveMediaBtn" class="btn primary sm">保存概率</button>
           </div>
         </div>
         <label class="field">表情发送概率: <span id="stickerProbLabel" class="mono">20%</span>
           <input id="stickerProb" type="range" min="0" max="100" step="5" value="20" />
         </label>
-        <div class="muted">支持 <code>:表情名:</code> 与 <code>&lt;sticker:标签&gt;</code> 零图片 Token 发送，点击表情可复制暗号。</div>
+        <div class="muted">支持 <code>:表情名:</code> 与 <code>&lt;sticker:标签&gt;</code> 零图片 Token 发送，点击表情可复制暗号；QQ 内可发 <code>/偷图标签</code> 查看已收图标签。</div>
+        <div id="stolenTagsBar" class="row" style="gap:6px;flex-wrap:wrap;"></div>
         <div id="stickerGrid" class="sticker-grid"><div class="muted">点击「加载表情」预览全部内置表情包</div></div>
       </div>
     </div>
@@ -1001,37 +1130,148 @@
       return 'chip';
     }
 
+    function createAvatarEl(qq, label = '') {
+      const cleanQQ = String(qq || '').trim();
+      const ch = String(label || cleanQQ || '?').trim().slice(0, 1).toUpperCase() || '?';
+      const makeFallback = () => {
+        const sp = document.createElement('span');
+        sp.className = 'qq-avatar-fallback';
+        sp.textContent = ch;
+        return sp;
+      };
+      if (!/^\d{5,15}$/.test(cleanQQ)) return makeFallback();
+      const cachedDataUri = state?.avatars?.[cleanQQ];
+      if (!cachedDataUri) return makeFallback();
+      const img = document.createElement('img');
+      img.className = 'qq-avatar';
+      img.src = cachedDataUri;
+      img.alt = label || cleanQQ;
+      img.onerror = () => {
+        img.replaceWith(makeFallback());
+      };
+      return img;
+    }
+
+    function createGroupAvatarEl(gid, label = '') {
+      const cleanGid = String(gid || '').trim();
+      const ch = String(label || cleanGid || '群').trim().slice(0, 1).toUpperCase() || '群';
+      const makeFallback = () => {
+        const sp = document.createElement('span');
+        sp.className = 'qq-avatar-fallback';
+        sp.textContent = ch;
+        return sp;
+      };
+      const uri = state?.groupMeta?.[cleanGid]?.avatar;
+      if (!uri) return makeFallback();
+      const img = document.createElement('img');
+      img.className = 'qq-avatar';
+      img.src = uri;
+      img.alt = label || cleanGid;
+      img.onerror = () => img.replaceWith(makeFallback());
+      return img;
+    }
+
+    function formatGroupLabel(gid) {
+      const cleanGid = String(gid || '').trim();
+      const gName = state?.groupMeta?.[cleanGid]?.name || '';
+      return gName ? `${gName} (${cleanGid})` : `群聊 · ${cleanGid}`;
+    }
+
+    function renderFoldTitle(summaryEl, { title, countText, gid = '', qq = '', fallbackLabel = '' }) {
+      const left = document.createElement('span');
+      left.className = 'row';
+      left.style.gap = '7px';
+      if (gid) {
+        left.appendChild(createGroupAvatarEl(gid, fallbackLabel || title));
+      } else if (qq) {
+        left.appendChild(createAvatarEl(qq, fallbackLabel || title));
+      }
+      const txt = document.createElement('span');
+      txt.textContent = title;
+      left.appendChild(txt);
+      const right = document.createElement('span');
+      right.className = 'muted mono';
+      right.style.fontSize = '11px';
+      right.textContent = countText;
+      summaryEl.appendChild(left);
+      summaryEl.appendChild(right);
+    }
+
+    function groupMemoriesByPerson(items, profMap, scopeKey = '') {
+      const buckets = new Map();
+      const privQQ = scopeKey.startsWith('private:') ? scopeKey.slice(8) : (scopeKey.startsWith('user:') ? scopeKey.slice(5) : '');
+      for (const m of items) {
+        const qq = String(m.about_qq || privQQ || '').trim();
+        const prof = qq ? profMap.get(qq) : null;
+        const name = String(m.about_name || prof?.nickname || m.subject || '').trim();
+        const key = qq ? `qq:${qq}` : (name ? `name:${name}` : 'general');
+        if (!buckets.has(key)) {
+          buckets.set(key, {
+            key,
+            qq,
+            name: name || (qq ? `QQ ${qq}` : '群公共 / 未指定人物'),
+            sub: prof ? [prof.relationship, prof.impression].filter(Boolean).join(' · ') : '',
+            items: [],
+          });
+        }
+        buckets.get(key).items.push(m);
+      }
+      return [...buckets.values()].sort((a, b) => {
+        if (a.key === 'general') return 1;
+        if (b.key === 'general') return -1;
+        return b.items.length - a.items.length || a.name.localeCompare(b.name, 'zh-CN');
+      });
+    }
+
     function renderGroupedMemories(memories, profiles, ownerQQ) {
       const container = $('memGroups');
       if (!container) return;
       container.innerHTML = '';
       const filter = ($('memQuery')?.value || '').trim().toLowerCase();
       const tierFilter = $('memTierFilter')?.value || 'all';
+      const scopeKindFilter = $('memTopScopeFilter')?.value || 'all';
       const profMap = new Map();
       for (const p of (profiles || [])) if (p?.user_id) profMap.set(String(p.user_id), p);
 
       const groups = new Map();
       function metaOf(scope, aboutQQ, aboutName) {
         const s = String(scope || 'global').trim();
-        const mUser = s.match(/^(?:user|private):(.+)$/);
-        const uid = mUser ? mUser[1] : (aboutQQ || '');
-        if (uid) {
+        const mPriv = s.match(/^private:(.+)$/);
+        if (mPriv) {
+          const uid = mPriv[1];
           const prof = profMap.get(String(uid));
           const isOwner = ownerQQ && String(uid) === String(ownerQQ);
           const nick = prof?.nickname || aboutName || '';
-          const title = nick ? `👤 ${nick} (${uid})${isOwner ? ' · 老大' : ''}` : `👤 QQ ${uid}${isOwner ? ' · 老大' : ''}`;
+          const title = isOwner
+            ? `👑 主人私聊 · ${nick ? `${nick} (${uid})` : uid}`
+            : `💬 私聊 · ${nick ? `${nick} (${uid})` : uid}`;
           const sub = prof ? [prof.relationship, prof.impression].filter(Boolean).join(' · ') : '';
-          return { key: `person:${uid}`, title, sub, order: isOwner ? 0 : 1 };
+          return { key: `private:${uid}`, kind: 'private', title, sub, order: isOwner ? 0 : 1 };
         }
         const mGroup = s.match(/^group:(.+)$/);
-        if (mGroup) return { key: `group:${mGroup[1]}`, title: `👥 群 ${mGroup[1]}`, sub: '', order: 2 };
-        return { key: 'global', title: '🌐 全局记忆', sub: '', order: 3 };
+        if (mGroup) {
+          const gid = mGroup[1];
+          const gName = state?.groupMeta?.[gid]?.name || '';
+          return { key: `group:${gid}`, kind: 'group', gid, title: formatGroupLabel(gid), fallbackLabel: gName || gid, sub: '', order: 2 };
+        }
+        const mUser = s.match(/^user:(.+)$/);
+        if (mUser) {
+          const uid = mUser[1];
+          const prof = profMap.get(String(uid));
+          const isOwner = ownerQQ && String(uid) === String(ownerQQ);
+          const nick = prof?.nickname || aboutName || '';
+          const title = `👤 人物 · ${nick ? `${nick} (${uid})` : uid}${isOwner ? ' · 老大' : ''}`;
+          const sub = prof ? [prof.relationship, prof.impression].filter(Boolean).join(' · ') : '';
+          return { key: `user:${uid}`, kind: 'user', title, sub, order: 3 };
+        }
+        return { key: 'global', kind: 'global', title: '🌐 全局记忆', sub: '', order: 4 };
       }
 
       for (const m of (memories || [])) {
         if (tierFilter !== 'all' && String(m.tier) !== tierFilter) continue;
         const meta = metaOf(m.scope, m.about_qq, m.about_name);
-        const hay = `${meta.title} ${meta.sub} ${m.scope} ${m.subject || ''} ${m.content || ''} ${m.tierLabel || ''}`.toLowerCase();
+        if (scopeKindFilter !== 'all' && meta.kind !== scopeKindFilter) continue;
+        const hay = `${meta.title} ${meta.sub} ${m.scope} ${m.about_name || ''} ${m.about_qq || ''} ${m.subject || ''} ${m.content || ''} ${m.tierLabel || ''}`.toLowerCase();
         if (filter && !hay.includes(filter)) continue;
         if (!groups.has(meta.key)) groups.set(meta.key, { ...meta, items: [] });
         groups.get(meta.key).items.push(m);
@@ -1046,78 +1286,103 @@
         return;
       }
 
-      for (const g of sorted) {
-        const box = document.createElement('div');
-        box.className = 'mem-group';
-        const head = document.createElement('div');
-        head.className = 'between';
-        const t = document.createElement('strong');
-        t.textContent = `${g.title} · ${g.items.length} 条`;
-        head.appendChild(t);
-        if (g.sub) {
-          const s = document.createElement('span');
-          s.className = 'muted';
-          s.textContent = g.sub;
-          head.appendChild(s);
-        }
-        box.appendChild(head);
+      for (let gi = 0; gi < sorted.length; gi++) {
+        const g = sorted[gi];
+        const details = document.createElement('details');
+        details.className = 'fold-group';
+        if (gi === 0 || Boolean(filter)) details.open = true;
 
-        for (const m of g.items) {
-          const item = document.createElement('div');
-          item.className = 'mem-item';
-          const left = document.createElement('div');
-          left.style.flex = '1';
-          const retPct = Math.round((m.retention ?? 1) * 100);
-          const topLine = document.createElement('div');
-          topLine.className = 'row';
-          topLine.style.marginBottom = '4px';
-          const tierSpan = document.createElement('span');
-          tierSpan.className = tierChipClass(m.tier);
-          tierSpan.textContent = m.tierLabel || '一般';
-          topLine.appendChild(tierSpan);
-          if (m.scope?.startsWith('private:')) {
-            const pChip = document.createElement('span'); pChip.className = 'chip'; pChip.textContent = '私聊'; topLine.appendChild(pChip);
-          }
-          if (m.subject) {
-            const subSpan = document.createElement('span'); subSpan.className = 'muted'; subSpan.textContent = m.subject; topLine.appendChild(subSpan);
-          }
-          const retSpan = document.createElement('span');
-          retSpan.className = 'muted mono';
-          retSpan.innerHTML = `<span class="ret-bar"><span class="ret-fill" style="width:${retPct}%"></span></span> ${retPct}%`;
-          topLine.appendChild(retSpan);
+        const summary = document.createElement('summary');
+        summary.className = 'fold-summary';
+        const privQQ = g.kind === 'private' ? g.key.slice(8) : (g.kind === 'user' ? g.key.slice(5) : '');
+        renderFoldTitle(summary, {
+          title: g.title,
+          countText: `${g.items.length} 条`,
+          gid: g.gid || '',
+          qq: privQQ,
+          fallbackLabel: g.fallbackLabel || g.title,
+        });
+        details.appendChild(summary);
 
-          const body = document.createElement('div');
-          body.textContent = m.content;
-          left.appendChild(topLine);
-          left.appendChild(body);
+        const bodyWrap = document.createElement('div');
+        bodyWrap.className = 'fold-body';
 
-          const actions = document.createElement('div');
-          actions.className = 'row';
-          if (m.tier !== 0) {
-            const permBtn = document.createElement('button');
-            permBtn.className = 'btn sm';
-            permBtn.textContent = '升永久';
-            permBtn.addEventListener('click', async () => {
-              await callTool('qq_memory_promote', { id: m.id, tier: 0 });
+        const personGroups = groupMemoriesByPerson(g.items, profMap, g.key);
+        for (const pg of personGroups) {
+          const pBlock = document.createElement('div');
+          pBlock.className = 'person-block';
+
+          const pHead = document.createElement('div');
+          pHead.className = 'person-head';
+          pHead.appendChild(createAvatarEl(pg.qq, pg.name));
+          const pName = document.createElement('strong');
+          pName.style.fontSize = '12.5px';
+          pName.textContent = pg.qq && !pg.name.includes(pg.qq) ? `${pg.name} (${pg.qq})` : pg.name;
+          pHead.appendChild(pName);
+          const pCnt = document.createElement('span');
+          pCnt.className = 'muted mono';
+          pCnt.style.fontSize = '11px';
+          pCnt.style.marginLeft = 'auto';
+          pCnt.textContent = `${pg.items.length} 条`;
+          pHead.appendChild(pCnt);
+          pBlock.appendChild(pHead);
+
+          for (const m of pg.items) {
+            const item = document.createElement('div');
+            item.className = 'mem-item';
+            const left = document.createElement('div');
+            left.style.flex = '1';
+            const retPct = Math.round((m.retention ?? 1) * 100);
+            const topLine = document.createElement('div');
+            topLine.className = 'row';
+            topLine.style.marginBottom = '4px';
+            const tierSpan = document.createElement('span');
+            tierSpan.className = tierChipClass(m.tier);
+            tierSpan.textContent = m.tierLabel || '一般';
+            topLine.appendChild(tierSpan);
+            if (m.subject && m.subject !== pg.name) {
+              const subSpan = document.createElement('span'); subSpan.className = 'muted'; subSpan.textContent = m.subject; topLine.appendChild(subSpan);
+            }
+            const retSpan = document.createElement('span');
+            retSpan.className = 'muted mono';
+            retSpan.innerHTML = `<span class="ret-bar"><span class="ret-fill" style="width:${retPct}%"></span></span> ${retPct}%`;
+            topLine.appendChild(retSpan);
+
+            const body = document.createElement('div');
+            body.textContent = m.content;
+            left.appendChild(topLine);
+            left.appendChild(body);
+
+            const actions = document.createElement('div');
+            actions.className = 'row';
+            if (m.tier !== 0) {
+              const permBtn = document.createElement('button');
+              permBtn.className = 'btn sm';
+              permBtn.textContent = '升永久';
+              permBtn.addEventListener('click', async () => {
+                await callTool('qq_memory_promote', { id: m.id, tier: 0 });
+                await refreshStatus();
+                toast('已设为永久记忆');
+              });
+              actions.appendChild(permBtn);
+            }
+            const delBtn = document.createElement('button');
+            delBtn.className = 'btn sm danger';
+            delBtn.textContent = '过时';
+            delBtn.addEventListener('click', async () => {
+              await callTool('qq_memory_supersede', { id: m.id });
               await refreshStatus();
-              toast('已设为永久记忆');
+              toast('已标为过时');
             });
-            actions.appendChild(permBtn);
+            actions.appendChild(delBtn);
+            item.appendChild(left);
+            item.appendChild(actions);
+            pBlock.appendChild(item);
           }
-          const delBtn = document.createElement('button');
-          delBtn.className = 'btn sm danger';
-          delBtn.textContent = '过时';
-          delBtn.addEventListener('click', async () => {
-            await callTool('qq_memory_supersede', { id: m.id });
-            await refreshStatus();
-            toast('已标为过时');
-          });
-          actions.appendChild(delBtn);
-          item.appendChild(left);
-          item.appendChild(actions);
-          box.appendChild(item);
+          bodyWrap.appendChild(pBlock);
         }
-        container.appendChild(box);
+        details.appendChild(bodyWrap);
+        container.appendChild(details);
       }
     }
 
@@ -1143,67 +1408,171 @@
         if (memListPage > totalPages) memListPage = totalPages;
         if (pageInfo) pageInfo.textContent = `${memListPage}/${totalPages} (共${total}条)`;
         container.innerHTML = '';
-        if (rows.length === 0) {
-          container.innerHTML = '<div class="muted">暂无记忆记录</div>';
+        const filterKind = $('memGroupFilter')?.value || 'all';
+        const filteredRows = rows.filter((m) => {
+          const sc = String(m.scope || 'global');
+          if (filterKind === 'private') return sc.startsWith('private:');
+          if (filterKind === 'group') return sc.startsWith('group:');
+          if (filterKind === 'user') return sc.startsWith('user:');
+          if (filterKind === 'global') return sc === 'global';
+          return true;
+        });
+        if (filteredRows.length === 0) {
+          container.innerHTML = '<div class="muted">暂无匹配的记忆记录</div>';
           return;
         }
-        for (const m of rows) {
-          const item = document.createElement('div');
-          item.className = 'mem-item';
-          const left = document.createElement('div');
-          left.style.flex = '1';
-          const topLine = document.createElement('div');
-          topLine.className = 'row';
-          topLine.style.marginBottom = '3px';
-          const idSpan = document.createElement('span');
-          idSpan.className = 'muted mono';
-          idSpan.textContent = `#${m.id}`;
-          topLine.appendChild(idSpan);
-          const tierSpan = document.createElement('span');
-          tierSpan.className = tierChipClass(m.tier);
-          tierSpan.textContent = `T${m.tier ?? 2}`;
-          topLine.appendChild(tierSpan);
-          const scopeSpan = document.createElement('span');
-          scopeSpan.className = 'chip';
-          scopeSpan.textContent = m.scope || 'global';
-          topLine.appendChild(scopeSpan);
-          if (m.subject) {
-            const subSpan = document.createElement('span');
-            subSpan.className = 'muted';
-            subSpan.textContent = m.subject;
-            topLine.appendChild(subSpan);
-          }
-          const body = document.createElement('div');
-          body.textContent = m.content || '';
-          left.appendChild(topLine);
-          left.appendChild(body);
 
-          const actions = document.createElement('div');
-          actions.className = 'row';
-          if (m.tier !== 0) {
-            const permBtn = document.createElement('button');
-            permBtn.className = 'btn sm';
-            permBtn.textContent = '升永久';
-            permBtn.addEventListener('click', async () => {
-              await callTool('qq_memory_promote', { id: m.id, tier: 0 });
-              await loadMemoryList(memListPage);
-              toast('已设为永久记忆');
-            });
-            actions.appendChild(permBtn);
+        const ownerQQ = String(state?.config?.ownerQQ || '');
+        const profileMap = new Map((state?.profiles || []).map((p) => [String(p.user_id), p]));
+        const tierLabelMap = { 0: '永久', 1: '琐碎', 2: '一般', 3: '重要', 4: '短暂', 5: '小事' };
+        const sourceLabelMap = { 'deepseek-distill': 'DeepSeek整理', inline: '内联记事', command: '指令记住', tool: '工具写入' };
+
+        const scopeRank = (sc) => {
+          if (sc.startsWith('private:')) return 0;
+          if (sc.startsWith('group:')) return 1;
+          if (sc.startsWith('user:')) return 2;
+          return 3;
+        };
+        const scopeTitle = (sc, list) => {
+          if (sc.startsWith('private:')) {
+            const qq = sc.slice(8);
+            const prof = profileMap.get(qq);
+            const name = prof?.nickname || list.find((x) => x.about_name)?.about_name || '';
+            if (ownerQQ && qq === ownerQQ) return `👑 主人私聊 · ${name ? `${name} (${qq})` : qq}`;
+            return `💬 私聊 · ${name ? `${name} (${qq})` : qq}`;
           }
-          const delBtn = document.createElement('button');
-          delBtn.className = 'btn sm danger';
-          delBtn.textContent = '过时';
-          delBtn.addEventListener('click', async () => {
-            await callTool('qq_memory_supersede', { id: m.id });
-            await loadMemoryList(memListPage);
-            toast('已标为过时');
+          if (sc.startsWith('group:')) {
+            return formatGroupLabel(sc.slice(6));
+          }
+          if (sc.startsWith('user:')) {
+            const qq = sc.slice(5);
+            const prof = profileMap.get(qq);
+            const name = prof?.nickname || list.find((x) => x.about_name)?.about_name || '';
+            return `👤 人物 · ${name ? `${name} (${qq})` : qq}`;
+          }
+          return '🌐 全局记忆';
+        };
+
+        const groups = new Map();
+        for (const m of filteredRows) {
+          const sc = String(m.scope || 'global');
+          if (!groups.has(sc)) groups.set(sc, []);
+          groups.get(sc).push(m);
+        }
+        const sortedKeys = [...groups.keys()].sort((a, b) => scopeRank(a) - scopeRank(b) || a.localeCompare(b));
+
+        for (let si = 0; si < sortedKeys.length; si++) {
+          const sc = sortedKeys[si];
+          const list = groups.get(sc);
+          const details = document.createElement('details');
+          details.className = 'fold-group';
+          if (si === 0 || filterKind !== 'all' || Boolean(scope)) details.open = true;
+
+          const summary = document.createElement('summary');
+          summary.className = 'fold-summary';
+          const gid = sc.startsWith('group:') ? sc.slice(6) : '';
+          const pqq = sc.startsWith('private:') ? sc.slice(8) : (sc.startsWith('user:') ? sc.slice(5) : '');
+          renderFoldTitle(summary, {
+            title: scopeTitle(sc, list),
+            countText: `${list.length} 条`,
+            gid,
+            qq: pqq,
           });
-          actions.appendChild(delBtn);
+          details.appendChild(summary);
 
-          item.appendChild(left);
-          item.appendChild(actions);
-          container.appendChild(item);
+          const bodyWrap = document.createElement('div');
+          bodyWrap.className = 'fold-body';
+
+          const personGroups = groupMemoriesByPerson(list, profileMap, sc);
+          for (const pg of personGroups) {
+            const pBlock = document.createElement('div');
+            pBlock.className = 'person-block';
+
+            const pHead = document.createElement('div');
+            pHead.className = 'person-head';
+            pHead.appendChild(createAvatarEl(pg.qq, pg.name));
+            const pName = document.createElement('strong');
+            pName.style.fontSize = '12.5px';
+            pName.textContent = pg.qq && !pg.name.includes(pg.qq) ? `${pg.name} (${pg.qq})` : pg.name;
+            pHead.appendChild(pName);
+            const pCnt = document.createElement('span');
+            pCnt.className = 'muted mono';
+            pCnt.style.fontSize = '11px';
+            pCnt.style.marginLeft = 'auto';
+            pCnt.textContent = `${pg.items.length} 条`;
+            pHead.appendChild(pCnt);
+            pBlock.appendChild(pHead);
+
+            for (const m of pg.items) {
+              const item = document.createElement('div');
+              item.className = 'mem-item';
+              const left = document.createElement('div');
+              left.style.flex = '1';
+              const topLine = document.createElement('div');
+              topLine.className = 'row';
+              topLine.style.marginBottom = '3px';
+              topLine.style.gap = '6px';
+
+              const idSpan = document.createElement('span');
+              idSpan.className = 'muted mono';
+              idSpan.textContent = `#${m.id}`;
+              topLine.appendChild(idSpan);
+
+              const tierSpan = document.createElement('span');
+              tierSpan.className = tierChipClass(m.tier);
+              tierSpan.textContent = tierLabelMap[m.tier] || `T${m.tier ?? 2}`;
+              topLine.appendChild(tierSpan);
+
+              if (m.subject && m.subject !== pg.name) {
+                const subSpan = document.createElement('span');
+                subSpan.className = 'muted';
+                subSpan.textContent = m.subject;
+                topLine.appendChild(subSpan);
+              }
+              if (m.source && sourceLabelMap[m.source]) {
+                const srcSpan = document.createElement('span');
+                srcSpan.className = 'muted';
+                srcSpan.style.fontSize = '11px';
+                srcSpan.textContent = `· ${sourceLabelMap[m.source]}`;
+                topLine.appendChild(srcSpan);
+              }
+
+              const body = document.createElement('div');
+              body.textContent = m.content || '';
+              left.appendChild(topLine);
+              left.appendChild(body);
+
+              const actions = document.createElement('div');
+              actions.className = 'row';
+              if (m.tier !== 0) {
+                const permBtn = document.createElement('button');
+                permBtn.className = 'btn sm';
+                permBtn.textContent = '升永久';
+                permBtn.addEventListener('click', async () => {
+                  await callTool('qq_memory_promote', { id: m.id, tier: 0 });
+                  await loadMemoryList(memListPage);
+                  toast('已设为永久记忆');
+                });
+                actions.appendChild(permBtn);
+              }
+              const delBtn = document.createElement('button');
+              delBtn.className = 'btn sm danger';
+              delBtn.textContent = '过时';
+              delBtn.addEventListener('click', async () => {
+                await callTool('qq_memory_supersede', { id: m.id });
+                await loadMemoryList(memListPage);
+                toast('已标为过时');
+              });
+              actions.appendChild(delBtn);
+
+              item.appendChild(left);
+              item.appendChild(actions);
+              pBlock.appendChild(item);
+            }
+            bodyWrap.appendChild(pBlock);
+          }
+          details.appendChild(bodyWrap);
+          container.appendChild(details);
         }
       } catch (err) {
         container.innerHTML = `<div class="muted">加载失败: ${err?.message || err}</div>`;
@@ -1211,6 +1580,7 @@
     }
 
     $('memListRefreshBtn')?.addEventListener('click', () => loadMemoryList(1));
+    $('memGroupFilter')?.addEventListener('change', () => loadMemoryList(memListPage));
     $('memListPrevBtn')?.addEventListener('click', () => { if (memListPage > 1) loadMemoryList(memListPage - 1); });
     $('memListNextBtn')?.addEventListener('click', () => loadMemoryList(memListPage + 1));
 
@@ -1223,13 +1593,17 @@
       const dryRun = Boolean(cfg.dryRun);
       const connected = Boolean(data.onebotConnected);
 
-      $('botTitle').textContent = cfg.botName ? `${cfg.botName} · Hepcat Bot` : 'Hepcat Bot';
+      if ($('botTitle')) $('botTitle').textContent = cfg.botName ? `${cfg.botName} · Hepcat Bot` : 'Hepcat Bot';
       const badge = $('botBadge');
-      badge.className = 'badge ' + (paused ? 'warn' : (connected ? 'ok' : 'err'));
-      badge.innerHTML = `<span class="dot"></span><span>${paused ? '已暂停' : (connected ? '在线运行' : '网关未连接')}</span>`;
-      $('loginSub').textContent = data.login?.user_id
-        ? `QQ ${data.login.user_id} (${data.login.nickname || ''}) · 模型 ${cfg.resolvedModelId || ''}`
-        : 'SnowLuma 未连接或未登录';
+      if (badge) {
+        badge.className = 'badge ' + (paused ? 'warn' : (connected ? 'ok' : 'err'));
+        badge.innerHTML = `<span class="dot"></span><span>${paused ? '已暂停' : (connected ? '在线运行' : '网关未连接')}</span>`;
+      }
+      if ($('loginSub')) {
+        $('loginSub').textContent = data.login?.user_id
+          ? `QQ ${data.login.user_id} (${data.login.nickname || ''}) · 模型 ${cfg.resolvedModelId || ''}`
+          : 'SnowLuma 未连接或未登录';
+      }
 
       $('kpiModel').textContent = cfg.resolvedModelId || `${cfg.modelFamily}-${cfg.thinkingLevel}`;
       $('kpiPersona').textContent = data.activePersona?.name || cfg.activePersona || '--';
@@ -1249,45 +1623,146 @@
       renderGroupedMemories(data.memories || [], data.profiles || [], cfg.ownerQQ || '');
       renderSessionsList(data.sessions || []);
 
-      // Profiles
+      // Helper: group users by their active group chats / private chat
+      const ownerQQStr = String(cfg.ownerQQ || '');
+      function pickUserGroupBucket(uid, chatKeys = []) {
+        const list = Array.isArray(chatKeys) ? chatKeys : [];
+        const groups = list.filter((k) => k.startsWith('group:'));
+        if (groups.length > 0) {
+          const gid = groups[0].slice(6);
+          return { key: groups[0], gid, title: formatGroupLabel(gid), order: 1, extraGroups: groups.slice(1) };
+        }
+        if (ownerQQStr && String(uid) === ownerQQStr) {
+          return { key: `private:${uid}`, qq: uid, title: `👑 主人私聊 · ${uid}`, order: 0, extraGroups: [] };
+        }
+        const priv = list.find((k) => k.startsWith('private:'));
+        if (priv) {
+          return { key: 'private:all', title: '💬 私聊联系人', order: 2, extraGroups: [] };
+        }
+        return { key: 'ungrouped', title: '📂 未关联群聊', order: 3, extraGroups: [] };
+      }
+
+      // Profiles grouped by chat
       const profList = $('profileList');
       profList.innerHTML = '';
       const profiles = data.profiles || [];
       if (profiles.length === 0) {
         profList.innerHTML = '<li class="muted">暂无人物档案</li>';
       } else {
+        const pBuckets = new Map();
         for (const p of profiles) {
-          const li = document.createElement('li');
-          const l = document.createElement('span');
-          l.textContent = `${p.nickname || p.user_id} (${p.user_id})`;
-          const r = document.createElement('span');
-          r.className = 'muted';
-          r.textContent = [p.relationship, p.impression].filter(Boolean).join(' · ') || '--';
-          li.appendChild(l); li.appendChild(r); profList.appendChild(li);
+          const b = pickUserGroupBucket(p.user_id, p.chatKeys);
+          if (!pBuckets.has(b.key)) pBuckets.set(b.key, { ...b, items: [] });
+          pBuckets.get(b.key).items.push({ ...p, extraGroups: b.extraGroups });
+        }
+        const sortedPBuckets = [...pBuckets.values()].sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
+        for (let pi = 0; pi < sortedPBuckets.length; pi++) {
+          const grp = sortedPBuckets[pi];
+          const details = document.createElement('details');
+          details.className = 'fold-group';
+          details.style.width = '100%';
+          if (pi === 0) details.open = true;
+
+          const summary = document.createElement('summary');
+          summary.className = 'fold-summary';
+          renderFoldTitle(summary, {
+            title: grp.title,
+            countText: `${grp.items.length} 人`,
+            gid: grp.gid || '',
+            qq: grp.qq || '',
+          });
+          details.appendChild(summary);
+
+          const ul = document.createElement('ul');
+          ul.className = 'list';
+          ul.style.padding = '6px 10px';
+          for (const p of grp.items) {
+            const li = document.createElement('li');
+            li.style.cursor = 'pointer';
+            li.title = '点击填入上方编辑框';
+            li.addEventListener('click', () => {
+              if ($('profUserId')) $('profUserId').value = p.user_id || '';
+              if ($('profNick')) $('profNick').value = p.nickname || '';
+              if ($('profRel')) $('profRel').value = p.relationship || '';
+              if ($('profImp')) $('profImp').value = p.impression || '';
+            });
+            const l = document.createElement('span');
+            l.className = 'row';
+            l.style.gap = '8px';
+            l.appendChild(createAvatarEl(p.user_id, p.nickname || p.user_id));
+            const nameText = document.createElement('span');
+            const extraTag = p.extraGroups?.length ? ` [也见于 ${p.extraGroups.map((g) => g.slice(6)).join(', ')}]` : '';
+            nameText.textContent = `${p.nickname || p.user_id} (${p.user_id})${extraTag}`;
+            l.appendChild(nameText);
+            const r = document.createElement('span');
+            r.className = 'muted';
+            r.textContent = [p.relationship, p.impression].filter(Boolean).join(' · ') || '--';
+            li.appendChild(l);
+            li.appendChild(r);
+            ul.appendChild(li);
+          }
+          details.appendChild(ul);
+          profList.appendChild(details);
         }
       }
 
-      // No-memory list
+      // No-memory list grouped by chat (collapsible)
       const noList = $('noMemList');
       noList.innerHTML = '';
       const noUsers = data.noMemoryUsers || [];
       if (noUsers.length === 0) {
         noList.innerHTML = '<li class="muted">暂无屏蔽用户</li>';
       } else {
+        const nBuckets = new Map();
         for (const u of noUsers) {
-          const li = document.createElement('li');
-          const l = document.createElement('span');
-          l.className = 'mono';
-          l.textContent = `QQ ${u.user_id}`;
-          const btn = document.createElement('button');
-          btn.className = 'btn sm';
-          btn.textContent = '恢复记住';
-          btn.addEventListener('click', async () => {
-            await callTool('qq_memory_no_memory', { userId: u.user_id, enabled: false });
-            await refreshStatus();
-            toast(`已恢复记住 ${u.user_id}`);
+          const b = pickUserGroupBucket(u.user_id, u.chatKeys);
+          if (!nBuckets.has(b.key)) nBuckets.set(b.key, { ...b, items: [] });
+          nBuckets.get(b.key).items.push(u);
+        }
+        const sortedNBuckets = [...nBuckets.values()].sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
+        for (let ni = 0; ni < sortedNBuckets.length; ni++) {
+          const grp = sortedNBuckets[ni];
+          const details = document.createElement('details');
+          details.className = 'fold-group';
+          details.style.width = '100%';
+          if (ni === 0) details.open = true;
+
+          const summary = document.createElement('summary');
+          summary.className = 'fold-summary';
+          renderFoldTitle(summary, {
+            title: grp.title,
+            countText: `${grp.items.length} 人`,
+            gid: grp.gid || '',
+            qq: grp.qq || '',
           });
-          li.appendChild(l); li.appendChild(btn); noList.appendChild(li);
+          details.appendChild(summary);
+
+          const ul = document.createElement('ul');
+          ul.className = 'list';
+          ul.style.padding = '6px 10px';
+          for (const u of grp.items) {
+            const li = document.createElement('li');
+            const l = document.createElement('span');
+            l.className = 'row mono';
+            l.style.gap = '8px';
+            l.appendChild(createAvatarEl(u.user_id, u.nickname || u.user_id));
+            const nameText = document.createElement('span');
+            nameText.textContent = u.nickname ? `${u.nickname} (${u.user_id})` : `QQ ${u.user_id}`;
+            l.appendChild(nameText);
+            const btn = document.createElement('button');
+            btn.className = 'btn sm';
+            btn.textContent = '恢复记住';
+            btn.addEventListener('click', async () => {
+              await callTool('qq_memory_no_memory', { userId: u.user_id, enabled: false });
+              await refreshStatus();
+              toast(`已恢复记住 ${u.user_id}`);
+            });
+            li.appendChild(l);
+            li.appendChild(btn);
+            ul.appendChild(li);
+          }
+          details.appendChild(ul);
+          noList.appendChild(details);
         }
       }
 
@@ -1336,6 +1811,18 @@
       $('quietEnd').value = cfg.proactiveQuietEnd ?? 8;
       if ($('safetyAuditEnabled')) $('safetyAuditEnabled').checked = Boolean(cfg.safetyAuditEnabled);
       if ($('safetyAuditFailClosed')) $('safetyAuditFailClosed').checked = Boolean(cfg.safetyAuditFailClosed);
+      if ($('memoryDistillEnabled')) $('memoryDistillEnabled').checked = cfg.memoryDistillEnabled !== false;
+      if ($('memoryDistillMinMessages')) $('memoryDistillMinMessages').value = cfg.memoryDistillMinMessages ?? 40;
+      if ($('memoryDistillIntervalMin')) $('memoryDistillIntervalMin').value = cfg.memoryDistillIntervalMin ?? 30;
+      if ($('smartChimeInFilter')) $('smartChimeInFilter').checked = cfg.smartChimeInFilter !== false;
+      if ($('instantPokeBack')) $('instantPokeBack').checked = cfg.instantPokeBack !== false;
+      if ($('pokeCooldownSec')) $('pokeCooldownSec').value = cfg.pokeCooldownSec ?? 10;
+      if ($('pokeBackProbability')) $('pokeBackProbability').value = cfg.pokeBackProbability ?? 65;
+      if ($('groupWelcomeEnabled')) $('groupWelcomeEnabled').checked = cfg.groupWelcomeEnabled !== false;
+      if ($('welcomeCooldownSec')) $('welcomeCooldownSec').value = cfg.welcomeCooldownSec ?? 5;
+      if ($('morningBriefEnabled')) $('morningBriefEnabled').checked = Boolean(cfg.morningBriefEnabled);
+      if ($('morningWeatherCity')) $('morningWeatherCity').value = cfg.morningWeatherCity || '北京';
+      if ($('morningBriefHour')) $('morningBriefHour').value = cfg.morningBriefHour ?? 8;
       if ($('safetyAuditBaseUrl')) $('safetyAuditBaseUrl').value = cfg.safetyAuditBaseUrl || 'https://api.deepseek.com';
       if ($('safetyAuditModel')) $('safetyAuditModel').value = cfg.safetyAuditModel || 'deepseek-chat';
       if ($('safetyAuditAutoStartScript')) $('safetyAuditAutoStartScript').value = cfg.safetyAuditAutoStartScript || '';
@@ -1364,9 +1851,21 @@
       // Hero banner, 4-card service pipeline & sidebar health card
       const webuiOk = Boolean(sl.webuiAlive);
       const obOk = Boolean(data.connected || data.onebotConnected || sl.onebotConnected);
-      const activeQQ = data.config?.botQQ || sl.login?.user_id || '--';
+      const activeQQ = data.login?.user_id || data.config?.botQQ || sl.login?.user_id || '--';
       const botDispName = cfg.botName || 'Hepcat';
-      if ($('heroAvatar')) $('heroAvatar').textContent = botDispName.slice(0, 1);
+      const heroAvatarEl = $('heroAvatar');
+      if (heroAvatarEl) {
+        const botAvatarUri = data.avatars?.[String(activeQQ)] || data.avatars?.[String(cfg.botQQ || '')];
+        if (botAvatarUri) {
+          heroAvatarEl.innerHTML = '';
+          const img = document.createElement('img');
+          img.src = botAvatarUri;
+          img.alt = botDispName;
+          heroAvatarEl.appendChild(img);
+        } else {
+          heroAvatarEl.textContent = botDispName.slice(0, 1);
+        }
+      }
       if ($('heroName')) $('heroName').textContent = botDispName;
       if ($('heroStatus')) {
         $('heroStatus').className = 'hero-status ' + (paused ? 'warn' : (obOk ? 'ok' : 'err'));
@@ -1519,6 +2018,9 @@
     $('memTierFilter').addEventListener('change', () => {
       if (state) renderGroupedMemories(state.memories || [], state.profiles || [], state.config?.ownerQQ || '');
     });
+    $('memTopScopeFilter')?.addEventListener('change', () => {
+      if (state) renderGroupedMemories(state.memories || [], state.profiles || [], state.config?.ownerQQ || '');
+    });
     $('memRefreshBtn').addEventListener('click', refreshStatus);
     $('addMemBtn').addEventListener('click', async () => {
       const content = $('newMemContent').value.trim();
@@ -1596,6 +2098,10 @@
       const payload = {
         safetyAuditEnabled: $('safetyAuditEnabled').checked,
         safetyAuditFailClosed: $('safetyAuditFailClosed').checked,
+        memoryDistillEnabled: $('memoryDistillEnabled') ? $('memoryDistillEnabled').checked : true,
+        memoryDistillMinMessages: Number($('memoryDistillMinMessages')?.value) || 40,
+        memoryDistillIntervalMin: Number($('memoryDistillIntervalMin')?.value) || 30,
+        smartChimeInFilter: $('smartChimeInFilter') ? $('smartChimeInFilter').checked : true,
         safetyAuditBaseUrl: $('safetyAuditBaseUrl').value.trim() || 'https://api.deepseek.com',
         safetyAuditModel: $('safetyAuditModel').value.trim() || 'deepseek-chat',
         safetyAuditAutoStartScript: $('safetyAuditAutoStartScript')?.value.trim() || '',
@@ -1606,6 +2112,21 @@
       $('safetyAuditApiKey').value = '';
       await refreshStatus();
       toast('安全审核设置已保存');
+    });
+
+    $('saveLocalExtrasBtn')?.addEventListener('click', async () => {
+      await callTool('qq_config_update', {
+        instantPokeBack: $('instantPokeBack') ? $('instantPokeBack').checked : true,
+        pokeCooldownSec: Number($('pokeCooldownSec')?.value ?? 10),
+        pokeBackProbability: Number($('pokeBackProbability')?.value ?? 65),
+        groupWelcomeEnabled: $('groupWelcomeEnabled') ? $('groupWelcomeEnabled').checked : true,
+        welcomeCooldownSec: Number($('welcomeCooldownSec')?.value ?? 5),
+        morningBriefEnabled: $('morningBriefEnabled') ? $('morningBriefEnabled').checked : false,
+        morningWeatherCity: $('morningWeatherCity')?.value.trim() || '北京',
+        morningBriefHour: Number($('morningBriefHour')?.value ?? 8),
+      });
+      await refreshStatus();
+      toast('本地互动与播报设置已保存');
     });
 
     $('stickerProb').addEventListener('input', () => {
@@ -1641,7 +2162,36 @@
         grid.appendChild(item);
       }
     }
+    function renderStolenTags(summary) {
+      const bar = $('stolenTagsBar');
+      if (!bar) return;
+      bar.innerHTML = '';
+      if (!summary || !summary.total) {
+        bar.innerHTML = '<span class="muted" style="font-size:12px;">暂无偷图记录（QQ 内引用图片发 /收图 标签 即可收录）</span>';
+        return;
+      }
+      const head = document.createElement('span');
+      head.className = 'muted';
+      head.style.fontSize = '12px';
+      head.textContent = `已收图 ${summary.total} 张：`;
+      bar.appendChild(head);
+      for (const item of (summary.tags || [])) {
+        const chip = document.createElement('button');
+        chip.className = 'chip';
+        chip.style.cursor = 'pointer';
+        chip.textContent = `${item.tag} (${item.count})`;
+        chip.addEventListener('click', () => {
+          if ($('stickerQuery')) $('stickerQuery').value = item.tag;
+          renderStickers();
+        });
+        bar.appendChild(chip);
+      }
+    }
     $('loadStickersBtn').addEventListener('click', renderStickers);
+    $('listStolenTagsBtn')?.addEventListener('click', async () => {
+      const res = await callTool('qq_sticker_list', { query: '', limit: 1 });
+      renderStolenTags(res?.customTagSummary);
+    });
     $('stickerQuery').addEventListener('keydown', (e) => { if (e.key === 'Enter') renderStickers(); });
 
     $('slStartBtn').addEventListener('click', async () => {

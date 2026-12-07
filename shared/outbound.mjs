@@ -1,8 +1,52 @@
 // Shared outbound QQ message sender used by both gateway (direct-reply mode) and MCP qq_send_message.
 import { loadConfig, resolveOneBotConnection } from "./config.mjs";
 import { mdToPlain, splitForQQ } from "./md-to-plain.mjs";
+import { saveMemory } from "./memory.mjs";
 import { buildImageSegment, buildMessageSegments, sendGroupMsg, sendPrivateMsg } from "./onebot.mjs";
 import { hasExactStickerCodeword, pickStickerByTag } from "./stickers.mjs";
+
+const INLINE_MEM_TIER_MAP = {
+  "永久": { tier: 0, importance: 5 },
+  "核心": { tier: 0, importance: 5 },
+  "重要": { tier: 3, importance: 4 },
+  "一般": { tier: 2, importance: 3 },
+  "小事": { tier: 5, importance: 2 },
+  "琐碎": { tier: 1, importance: 1 },
+  "短暂": { tier: 4, importance: 1 },
+};
+
+export function stripInlineMemoryTags(rawText) {
+  const memories = [];
+  const cleaned = String(rawText || "").replace(/<mem:([^>]+)>/gi, (_, inner) => {
+    const raw = String(inner || "").trim();
+    if (!raw) return "";
+    const segs = raw.split("|").map((s) => s.trim()).filter(Boolean);
+    let tier = 2;
+    let importance = 3;
+    let subject = "";
+    let content = "";
+
+    if (segs.length >= 3 && INLINE_MEM_TIER_MAP[segs[0]]) {
+      ({ tier, importance } = INLINE_MEM_TIER_MAP[segs[0]]);
+      subject = segs[1];
+      content = segs.slice(2).join(" | ");
+    } else if (segs.length >= 2 && INLINE_MEM_TIER_MAP[segs[0]]) {
+      ({ tier, importance } = INLINE_MEM_TIER_MAP[segs[0]]);
+      content = segs.slice(1).join(" | ");
+    } else if (segs.length >= 2) {
+      subject = segs[0];
+      content = segs.slice(1).join(" | ");
+    } else {
+      content = raw;
+    }
+
+    if (content && content.length >= 3 && content.length <= 240) {
+      memories.push({ tier, importance, subject: subject.slice(0, 32), content });
+    }
+    return "";
+  }).trim();
+  return { cleaned, memories };
+}
 
 export function checkTargetAllowed(cfg, targetType, targetId) {
   if (targetType === "group") {
@@ -58,10 +102,12 @@ export async function sendFormattedQQMessage({
   replyToMessageId,
   atUserId,
   batchItems = [],
+  isOwner = false,
 }) {
   const cleanType = String(targetType || "").trim();
   const cleanId = String(targetId || "").trim();
-  const rawText = String(text || "").trim();
+  const { cleaned: strippedText, memories: inlineMemories } = stripInlineMemoryTags(text);
+  const rawText = strippedText.trim();
   if (!cleanId) throw new Error("targetId is required");
   if (!rawText) throw new Error("text is required");
   if (rawText === "NO_REPLY" || /^NO_REPLY\b/.test(rawText)) {
@@ -71,6 +117,28 @@ export async function sendFormattedQQMessage({
   const cfg = loadConfig();
   const gate = checkTargetAllowed(cfg, cleanType, cleanId);
   if (!gate.ok) return { ok: false, blocked: true, reason: gate.reason };
+
+  // Persist inline <mem:...> tags silently (0 extra LLM tool-call roundtrip)
+  let savedInlineMemories = 0;
+  if (inlineMemories.length > 0) {
+    const scope = cleanType === "private" ? `private:${cleanId}` : `group:${cleanId}`;
+    const aboutQQ = cleanType === "private" ? cleanId : "";
+    for (const mem of inlineMemories.slice(0, 3)) {
+      try {
+        const r = saveMemory({
+          scope,
+          subject: mem.subject || (cleanType === "private" && isOwner ? "老大" : ""),
+          content: mem.content,
+          importance: mem.importance,
+          tier: mem.tier,
+          aboutQQ,
+          source: "inline",
+          isOwner: Boolean(isOwner),
+        });
+        if (r && !r.blocked) savedInlineMemories += 1;
+      } catch {}
+    }
+  }
 
   const parts = cfg.splitReplies !== false
     ? rawText.split("|||").map((p) => p.trim()).filter((p) => p && p !== "NO_REPLY")
@@ -151,7 +219,7 @@ export async function sendFormattedQQMessage({
   }
 
   if (cfg.dryRun) {
-    return { ok: true, dryRun: true, wouldSend: { targetType: cleanType, targetId: cleanId, actions } };
+    return { ok: true, dryRun: true, savedInlineMemories, wouldSend: { targetType: cleanType, targetId: cleanId, actions } };
   }
 
   const results = [];
@@ -159,5 +227,5 @@ export async function sendFormattedQQMessage({
     if (i > 0) await new Promise((r) => setTimeout(r, 420));
     results.push(await sendSegmentsToTarget(conn, cleanType, cleanId, actions[i].segments));
   }
-  return { ok: true, dryRun: false, targetType: cleanType, targetId: cleanId, sentCount: results.length, results };
+  return { ok: true, dryRun: false, targetType: cleanType, targetId: cleanId, sentCount: results.length, savedInlineMemories, results };
 }

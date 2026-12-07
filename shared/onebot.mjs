@@ -136,6 +136,48 @@ export function extractStickersFromEvent(evt) {
   return out;
 }
 
+export function extractAnyImagesFromEvent(evt) {
+  const out = [];
+  const segs = Array.isArray(evt?.message) ? evt.message : [];
+  for (const seg of segs) {
+    if (!seg || typeof seg !== "object") continue;
+    if (seg.type === "image" || seg.type === "mface") {
+      const d = seg.data && typeof seg.data === "object" ? seg.data : {};
+      const url = String(d.url || "").trim();
+      const file = String(d.file || "").trim();
+      const pathStr = String(d.path || "").trim();
+      if (url || pathStr || file) {
+        out.push({
+          url: url || ( /^https?:\/\/|^file:\/\//i.test(file) ? file : "" ),
+          file,
+          path: pathStr,
+          note: String(d.summary || ""),
+        });
+      }
+    }
+  }
+  if (out.length === 0) {
+    const raw = typeof evt?.message === "string" ? evt.message : String(evt?.raw_message || "");
+    const cqRe = /\[CQ:(?:image|mface),([^\]]+)\]/gi;
+    let m;
+    while ((m = cqRe.exec(raw)) !== null) {
+      const body = m[1] || "";
+      const urlMatch = body.match(/(?:^|,)url=([^,\]]+)/i);
+      const fileMatch = body.match(/(?:^|,)file=([^,\]]+)/i);
+      const url = urlMatch ? urlMatch[1].replace(/&amp;/g, "&").trim() : "";
+      const file = fileMatch ? fileMatch[1].replace(/&amp;/g, "&").trim() : "";
+      if (url || file) {
+        out.push({ url, file, path: "", note: "" });
+      }
+    }
+  }
+  return out;
+}
+
+export async function getImageInfo(conn, file) {
+  return callOneBotApi(conn, "get_image", { file: String(file || "") });
+}
+
 export function extractEventTextAndMentions(evt, selfId) {
   const rawSegments = Array.isArray(evt?.message) ? evt.message : null;
   let text = "";

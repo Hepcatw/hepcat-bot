@@ -154,7 +154,16 @@ export function saveSticker({ url, tags = "", note = "", sourceChat = "" }) {
   const hash = crypto.createHash("md5").update(cleanUrl).digest("hex");
   const db = getDb();
   const existing = db.prepare("SELECT * FROM stickers WHERE hash = ?").get(hash);
-  if (existing) return existing;
+  if (existing) {
+    const cleanNewTags = String(tags || "").trim();
+    if (cleanNewTags) {
+      const merged = [...new Set(`${existing.tags || ""} ${cleanNewTags}`.split(/\s+/).filter(Boolean))].join(" ");
+      db.prepare("UPDATE stickers SET tags = ?, note = COALESCE(NULLIF(?, ''), note) WHERE id = ?")
+        .run(merged, String(note || ""), existing.id);
+      return db.prepare("SELECT * FROM stickers WHERE id = ?").get(existing.id);
+    }
+    return existing;
+  }
 
   const now = Date.now();
   const res = db.prepare(
@@ -163,26 +172,160 @@ export function saveSticker({ url, tags = "", note = "", sourceChat = "" }) {
   return db.prepare("SELECT * FROM stickers WHERE id = ?").get(Number(res.lastInsertRowid));
 }
 
+function guessImageExt(contentType = "", rawUrl = "") {
+  const ct = String(contentType || "").toLowerCase();
+  if (ct.includes("gif")) return ".gif";
+  if (ct.includes("webp")) return ".webp";
+  if (ct.includes("png")) return ".png";
+  if (ct.includes("jpeg") || ct.includes("jpg")) return ".jpg";
+  const m = String(rawUrl || "").match(/\.(png|jpe?g|gif|webp)(?:[?#]|$)/i);
+  return m ? `.${m[1].toLowerCase().replace("jpeg", "jpg")}` : ".png";
+}
+
+export async function stealStickerFromUrl({ url, tags = "", note = "", sourceChat = "" }) {
+  const cleanUrl = String(url || "").trim();
+  if (!cleanUrl) throw new Error("Sticker url is required");
+  const cleanTags = sanitizeSingleLine(String(tags || "").trim(), 120);
+  let buf;
+  let ext = ".png";
+
+  if (/^file:\/\//i.test(cleanUrl)) {
+    const localPath = fileURLToPath(cleanUrl);
+    buf = fs.readFileSync(localPath);
+    ext = guessImageExt("", localPath);
+  } else if (!/^https?:\/\//i.test(cleanUrl) && fs.existsSync(cleanUrl)) {
+    buf = fs.readFileSync(cleanUrl);
+    ext = guessImageExt("", cleanUrl);
+  } else {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15000);
+    try {
+      const res = await fetch(cleanUrl, { signal: ctrl.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      ext = guessImageExt(res.headers.get("content-type") || "", cleanUrl);
+      const arrBuf = await res.arrayBuffer();
+      if (arrBuf.byteLength === 0) throw new Error("Empty image response");
+      if (arrBuf.byteLength > 8 * 1024 * 1024) throw new Error("Image too large (>8MB)");
+      buf = Buffer.from(arrBuf);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const hash = crypto.createHash("md5").update(buf).digest("hex");
+  const dir = getStickersDir();
+  const filePath = path.join(dir, `${hash}${ext}`);
+  if (!fs.existsSync(filePath)) {
+    fs.writeFileSync(filePath, buf);
+  }
+  const fileUrl = pathToFileURL(filePath).href;
+  const db = getDb();
+  const existing = db.prepare("SELECT * FROM stickers WHERE hash = ?").get(hash);
+  if (existing) {
+    const merged = [...new Set(`${existing.tags || ""} ${cleanTags}`.split(/\s+/).filter(Boolean))].join(" ");
+    db.prepare("UPDATE stickers SET url = ?, tags = ?, note = COALESCE(NULLIF(?, ''), note) WHERE id = ?")
+      .run(fileUrl, merged, String(note || ""), existing.id);
+    return { ...db.prepare("SELECT * FROM stickers WHERE id = ?").get(existing.id), existed: true, filePath };
+  }
+  const now = Date.now();
+  const res = db.prepare(
+    "INSERT INTO stickers (hash, url, tags, note, source_chat, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+  ).run(hash, fileUrl, cleanTags, String(note || `自定义表情 ${cleanTags}`), String(sourceChat || ""), now);
+  return { ...db.prepare("SELECT * FROM stickers WHERE id = ?").get(Number(res.lastInsertRowid)), existed: false, filePath };
+}
+
+export function listCustomStickers(tagQuery = "", limit = 80) {
+  const db = getDb();
+  const safeLimit = Math.max(1, Math.min(200, Number(limit) || 80));
+  const clean = String(tagQuery || "").trim().toLowerCase();
+  const rows = db.prepare("SELECT id, hash, url, tags, note, source_chat, created_at FROM stickers ORDER BY id DESC LIMIT 300").all();
+  const filtered = rows
+    .filter((r) => {
+      if (!r.url) return false;
+      if (r.url.startsWith("file://")) {
+        try {
+          if (!fs.existsSync(fileURLToPath(r.url))) return false;
+        } catch {}
+      }
+      if (!clean) return true;
+      return String(r.tags || "").toLowerCase().includes(clean) || String(r.note || "").toLowerCase().includes(clean);
+    })
+    .map((r) => ({
+      id: `custom:${r.id}`,
+      name: String(r.tags || "").split(/\s+/)[0] || `custom_${r.id}`,
+      emoji: "",
+      pack: "custom",
+      tags: String(r.tags || ""),
+      note: String(r.note || ""),
+      url: r.url,
+      source: "custom",
+    }));
+  return filtered.slice(0, safeLimit);
+}
+
+export function summarizeCustomStickerTags() {
+  const customs = listCustomStickers("", 300);
+  const counts = new Map();
+  for (const s of customs) {
+    const tokens = String(s.tags || "").split(/[\s,，、]+/).map((t) => t.trim()).filter(Boolean);
+    for (const tok of tokens) {
+      counts.set(tok, (counts.get(tok) || 0) + 1);
+    }
+  }
+  const tags = [...counts.entries()]
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, "zh-CN"));
+  return { total: customs.length, tags };
+}
+
+export function listAvailableStickerTags() {
+  const builtinTags = Object.keys(SEMANTIC_ALIASES);
+  const { tags: customTags } = summarizeCustomStickerTags();
+  const extraCustom = customTags
+    .map((t) => t.tag)
+    .filter((t) => !SEMANTIC_ALIASES[t]);
+  return { builtinTags, extraCustom };
+}
+
 export function listStickers(tagQuery = "", limit = 80) {
   const safeLimit = Math.max(1, Math.min(200, Number(limit) || 80));
   const clean = String(tagQuery || "").trim().toLowerCase();
 
+  const customs = listCustomStickers(clean, safeLimit);
   const builtins = loadBuiltinStickers().filter((b) => {
     if (!clean) return true;
     return b.name.toLowerCase().includes(clean) || b.tags.toLowerCase().includes(clean);
   });
 
-  return builtins.slice(0, safeLimit);
+  return [...customs, ...builtins].slice(0, safeLimit);
 }
 
 export function pickStickerByTag(rawTag) {
   const tag = String(rawTag || "").trim();
   if (!tag) return null;
 
+  const customMatches = listCustomStickers(tag, 50);
   const builtins = loadBuiltinStickers();
-  // 1. Exact built-in codeword match (e.g. "满地打滚")
-  const exact = builtins.find((b) => b.name === tag);
-  if (exact) return exact;
+
+  // 1. Exact built-in codeword match + matching custom stickers (equal probability)
+  const exactBuiltins = builtins.filter((b) => b.name === tag);
+  if (exactBuiltins.length > 0 || customMatches.length > 0) {
+    // Also include semantic alias built-in targets when exact tag is an alias key
+    const aliasTargets = SEMANTIC_ALIASES[tag];
+    const aliasBuiltins = Array.isArray(aliasTargets) && aliasTargets.length > 0
+      ? builtins.filter((b) => aliasTargets.includes(b.name))
+      : [];
+    const pool = [...customMatches, ...exactBuiltins, ...aliasBuiltins];
+    const seen = new Set();
+    const dedup = pool.filter((item) => {
+      if (!item?.url || seen.has(item.url)) return false;
+      seen.add(item.url);
+      return true;
+    });
+    if (dedup.length > 0) {
+      return dedup[Math.floor(Math.random() * dedup.length)];
+    }
+  }
 
   // 2. Semantic alias match (e.g. "开心", "委屈", "傲娇")
   const aliasTargets = SEMANTIC_ALIASES[tag];
@@ -193,8 +336,8 @@ export function pickStickerByTag(rawTag) {
     }
   }
 
-  // 3. Substring match on built-in name/keywords/category
-  const list = listStickers(tag, 30);
+  // 3. Substring match on custom + built-in name/keywords/category (equal probability)
+  const list = listStickers(tag, 50);
   if (list.length > 0) {
     return list[Math.floor(Math.random() * list.length)];
   }
