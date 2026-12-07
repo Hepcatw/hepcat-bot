@@ -742,6 +742,19 @@
         </div>
         <ul id="noMemList" class="list"><li class="muted">暂无屏蔽用户</li></ul>
       </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ 静默黑名单 · 彻底忽略消息</h2>
+          <div class="row">
+            <input id="blockQQInput" type="text" placeholder="输入 QQ 号..." style="width:140px;" />
+            <input id="blockReasonInput" type="text" placeholder="备注（可选）" style="width:130px;" />
+            <button id="addBlockUserBtn" class="btn sm danger">加入黑名单</button>
+          </div>
+        </div>
+        <div class="muted" style="font-size:12px;">黑名单用户的消息会被直接静默丢弃（不回复、不记聊天日志、不进记忆、不反戳，0 Token）；QQ 内也支持引用消息直接发 <code>/拉黑</code> 或 <code>/解封 QQ号</code>。</div>
+        <ul id="blockedUserList" class="list"><li class="muted">当前黑名单为空</li></ul>
+      </div>
     </div>
 
     <!-- Tab 4: Persona -->
@@ -1701,6 +1714,18 @@
               toast(`已删除 ${p.nickname || p.user_id} 的档案`);
             });
             rWrap.appendChild(r);
+            if (!ownerQQStr || String(p.user_id) !== ownerQQStr) {
+              const banBtn = document.createElement('button');
+              banBtn.className = 'btn sm';
+              banBtn.textContent = '拉黑';
+              banBtn.addEventListener('click', async (ev) => {
+                ev.stopPropagation();
+                await callTool('qq_config_update', { blockUserId: String(p.user_id), blockReason: '面板手动拉黑' });
+                await refreshStatus();
+                toast(`已将 ${p.nickname || p.user_id} 加入静默黑名单`);
+              });
+              rWrap.appendChild(banBtn);
+            }
             rWrap.appendChild(delBtn);
             li.appendChild(l);
             li.appendChild(rWrap);
@@ -1768,6 +1793,49 @@
           }
           details.appendChild(ul);
           noList.appendChild(details);
+        }
+      }
+
+      // Blocked users list (silent blacklist)
+      const blkList = $('blockedUserList');
+      if (blkList) {
+        blkList.innerHTML = '';
+        const blocked = data.blockedUsers || [];
+        if (blocked.length === 0) {
+          blkList.innerHTML = '<li class="muted">当前黑名单为空</li>';
+        } else {
+          for (const b of blocked) {
+            const li = document.createElement('li');
+            const l = document.createElement('span');
+            l.className = 'row';
+            l.style.gap = '8px';
+            l.appendChild(createAvatarEl(b.userId, b.nickname || b.userId));
+            const nameText = document.createElement('span');
+            nameText.className = 'mono';
+            nameText.textContent = b.nickname ? `${b.nickname} (${b.userId})` : `QQ ${b.userId}`;
+            l.appendChild(nameText);
+
+            const rWrap = document.createElement('span');
+            rWrap.className = 'row';
+            rWrap.style.gap = '8px';
+            const r = document.createElement('span');
+            r.className = 'muted';
+            r.style.fontSize = '12px';
+            r.textContent = `[${b.category === 'manual' ? '手动' : (b.category || '安全')}] ${b.reason || ''}`.trim();
+            const unbanBtn = document.createElement('button');
+            unbanBtn.className = 'btn sm';
+            unbanBtn.textContent = '解除拉黑';
+            unbanBtn.addEventListener('click', async () => {
+              await callTool('qq_config_update', { unblockUserId: String(b.userId) });
+              await refreshStatus();
+              toast(`已解除 ${b.nickname || b.userId} 的拉黑`);
+            });
+            rWrap.appendChild(r);
+            rWrap.appendChild(unbanBtn);
+            li.appendChild(l);
+            li.appendChild(rWrap);
+            blkList.appendChild(li);
+          }
         }
       }
 
@@ -2061,6 +2129,17 @@
       $('noMemQQ').value = '';
       await refreshStatus();
       toast(`已将 ${userId} 加入不再记住名单`);
+    });
+    $('addBlockUserBtn')?.addEventListener('click', async () => {
+      const uid = ($('blockQQInput')?.value || '').trim();
+      if (!/^\d{5,15}$/.test(uid)) return toast('请填写正确的 QQ 号', true);
+      const reason = ($('blockReasonInput')?.value || '').trim() || '面板手动拉黑';
+      const r = await callTool('qq_config_update', { blockUserId: uid, blockReason: reason });
+      if (r?.ok === false) return toast(r.error || '拉黑失败', true);
+      if ($('blockQQInput')) $('blockQQInput').value = '';
+      if ($('blockReasonInput')) $('blockReasonInput').value = '';
+      await refreshStatus();
+      toast(`已将 ${uid} 加入静默黑名单`);
     });
 
     $('savePersonaBtn').addEventListener('click', async () => {

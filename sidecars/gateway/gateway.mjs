@@ -800,19 +800,55 @@ async function handleOwnerSlashCommand(evt, text, cfg, { replyToId = null, image
     }
     return true;
   }
-  if (cmd === "/blacklist") {
+  if (cmd === "/blacklist" || cmd === "/黑名单") {
     const list = listBlockedUsers();
     if (list.length === 0) {
-      await replyCommandOutput(evt, "当前安全黑名单为空。");
+      await replyCommandOutput(evt, "当前黑名单为空。");
     } else {
-      const lines = list.slice(0, 20).map((u) => `- ${u.userId} [${u.category}] (${u.hits || 1}次)`);
-      await replyCommandOutput(evt, `安全黑名单（共 ${list.length} 人，解封请用 /unban <QQ>）：\n${lines.join("\n")}`);
+      const lines = list.slice(0, 20).map((u) => `- ${u.userId} [${u.category === "manual" ? "手动" : u.category}]${u.reason ? ` ${u.reason}` : ""}`);
+      await replyCommandOutput(evt, `黑名单（共 ${list.length} 人，解封请用 /解封 <QQ>）：\n${lines.join("\n")}`);
     }
     return true;
   }
-  if (cmd === "/unban" && arg) {
-    const ok = unblockUser(arg);
-    await replyCommandOutput(evt, ok ? `已解除 ${arg} 的黑名单限制。` : `黑名单里没有找到 ${arg}。`);
+  if (cmd === "/ban" || cmd === "/拉黑") {
+    let targetQQ = (arg.match(/\d{5,15}/) || [])[0] || "";
+    if (!targetQQ && replyToId) {
+      try {
+        const conn = resolveOneBotConnection(cfg);
+        const orig = await getMsg(conn, replyToId);
+        const uid = String(orig?.sender?.user_id || orig?.user_id || "").trim();
+        if (/^\d{5,15}$/.test(uid)) targetQQ = uid;
+      } catch {}
+    }
+    if (!targetQQ) {
+      await replyCommandOutput(evt, "请发送 `/拉黑 <QQ号>`，或直接引用对方消息回复 `/拉黑`。");
+      return true;
+    }
+    if ((cfg.ownerQQ && targetQQ === String(cfg.ownerQQ)) || (selfId && targetQQ === String(selfId))) {
+      await replyCommandOutput(evt, "不能拉黑主人或机器人自己喵~");
+      return true;
+    }
+    const reasonText = arg.replace(targetQQ, "").replace(/^[@\s]+/, "").trim() || "主人手动拉黑";
+    blockUser(targetQQ, { category: "manual", reason: reasonText });
+    await replyCommandOutput(evt, `已将 ${targetQQ} 加入静默黑名单（以后不再看、不记、不回他的消息）。解封请用 /解封 ${targetQQ}`);
+    return true;
+  }
+  if (cmd === "/unban" || cmd === "/解封" || cmd === "/解除拉黑") {
+    let targetQQ = (arg.match(/\d{5,15}/) || [])[0] || "";
+    if (!targetQQ && replyToId) {
+      try {
+        const conn = resolveOneBotConnection(cfg);
+        const orig = await getMsg(conn, replyToId);
+        const uid = String(orig?.sender?.user_id || orig?.user_id || "").trim();
+        if (/^\d{5,15}$/.test(uid)) targetQQ = uid;
+      } catch {}
+    }
+    if (!targetQQ) {
+      await replyCommandOutput(evt, "请发送 `/解封 <QQ号>`，或引用对方消息回复 `/解封`。");
+      return true;
+    }
+    const ok = unblockUser(targetQQ);
+    await replyCommandOutput(evt, ok ? `已解除 ${targetQQ} 的黑名单限制。` : `黑名单里没有找到 ${targetQQ}。`);
     return true;
   }
   if (cmd === "/model" && arg) {

@@ -9,6 +9,7 @@ import {
   FACT_TIERS,
   deleteUserProfile,
   getRecentChatLog,
+  getUserChatMembershipMap,
   getUserProfile,
   listAllMemories,
   listChatSessions,
@@ -38,6 +39,7 @@ import {
 import { getPersona, listPersonas, saveUserPersona } from "../shared/personas.mjs";
 import { autoConfigureSnowLuma, inspectSnowLuma, startSnowLuma, stopSnowLuma } from "../shared/snowluma.mjs";
 import { hasExactStickerCodeword, listStickers, pickStickerByTag, summarizeCustomStickerTags } from "../shared/stickers.mjs";
+import { blockUser, listBlockedUsers, unblockUser } from "../shared/safety-guard.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(__dirname, "..", "app");
@@ -368,6 +370,9 @@ const TOOLS = [
         morningBriefHour: { type: "integer" },
         morningWeatherCity: { type: "string" },
         smartChimeInFilter: { type: "boolean" },
+        blockUserId: { type: "string" },
+        blockReason: { type: "string" },
+        unblockUserId: { type: "string" },
       },
     },
     _meta: APP_CALLABLE_META,
@@ -576,12 +581,24 @@ async function collectStatusSnapshot() {
   const profiles = listUserProfiles(50);
   const memories = listAllMemories(200);
   const noMemoryUsers = listNoMemoryUsers();
+  const rawBlocked = listBlockedUsers();
+  const blockedMemberships = getUserChatMembershipMap(rawBlocked.map((u) => u.userId));
+  const blockedUsers = rawBlocked.map((u) => {
+    const m = blockedMemberships.get(String(u.userId)) || { chatKeys: [], nickname: "" };
+    return { ...u, nickname: m.nickname || "", chatKeys: m.chatKeys };
+  });
   const qqSet = [];
   const groupSet = [];
   if (cfg.ownerQQ) qqSet.push(cfg.ownerQQ);
   if (cfg.botQQ) qqSet.push(cfg.botQQ);
   if (login?.user_id) qqSet.push(login.user_id);
   for (const gid of (cfg.allowedGroups || [])) groupSet.push(gid);
+  for (const b of blockedUsers) {
+    if (b?.userId) qqSet.push(b.userId);
+    for (const ck of (b?.chatKeys || [])) {
+      if (String(ck).startsWith("group:")) groupSet.push(String(ck).slice(6));
+    }
+  }
   for (const p of profiles) {
     if (p?.user_id) qqSet.push(p.user_id);
     for (const ck of (p?.chatKeys || [])) {
@@ -663,6 +680,7 @@ async function collectStatusSnapshot() {
     profiles,
     memories,
     noMemoryUsers,
+    blockedUsers,
     avatars,
     groupMeta,
     factTiers: FACT_TIERS,
@@ -908,6 +926,21 @@ async function handleToolCall(name, args = {}) {
 
   if (name === "qq_config_update") {
     const current = loadConfig();
+    if (typeof args.blockUserId === "string" && /^\d{5,15}$/.test(args.blockUserId.trim())) {
+      const uid = args.blockUserId.trim();
+      if (current.ownerQQ && uid === String(current.ownerQQ)) {
+        return { ok: false, error: "不能拉黑主人自己" };
+      }
+      const rec = blockUser(uid, {
+        category: "manual",
+        reason: String(args.blockReason || "面板手动拉黑").trim(),
+      });
+      return { ok: true, blocked: rec };
+    }
+    if (typeof args.unblockUserId === "string" && args.unblockUserId.trim()) {
+      const ok = unblockUser(args.unblockUserId.trim());
+      return { ok: true, unblocked: ok, userId: args.unblockUserId.trim() };
+    }
     const patch = {};
     for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "safetyAuditEnabled", "safetyAuditFailClosed", "memoryDistillEnabled", "instantPokeBack", "groupWelcomeEnabled", "morningBriefEnabled", "smartChimeInFilter"]) {
       if (typeof args[k] === "boolean") patch[k] = args[k];
