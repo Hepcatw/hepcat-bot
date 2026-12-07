@@ -38,6 +38,16 @@ export async function getMsg(conn, messageId) {
   return callOneBotApi(conn, "get_msg", { message_id: Number.isFinite(numId) ? numId : String(messageId || "") });
 }
 
+export async function getForwardMsg(conn, id) {
+  const cleanId = String(id || "").trim();
+  if (!cleanId) return null;
+  try {
+    return await callOneBotApi(conn, "get_forward_msg", { id: cleanId, message_id: cleanId });
+  } catch {
+    return await callOneBotApi(conn, "get_forward_msg", { message_id: cleanId });
+  }
+}
+
 export async function sendPrivateMsg(conn, userId, messageSegments) {
   return callOneBotApi(conn, "send_private_msg", {
     user_id: Number(userId) || String(userId),
@@ -245,9 +255,15 @@ export function extractEventTextAndMentions(evt, selfId) {
   }
 
   const images = [];
+  const forwardIds = [];
   if (rawSegments) {
     for (const seg of rawSegments) {
       if (!seg || typeof seg !== "object") continue;
+      if (seg.type === "forward") {
+        const fid = String(seg.data?.id || seg.data?.resid || seg.data?.res_id || "").trim();
+        if (fid) forwardIds.push(fid);
+        continue;
+      }
       if (seg.type === "image" || seg.type === "mface") {
         const d = seg.data && typeof seg.data === "object" ? seg.data : {};
         const url = String(d.url || "").trim();
@@ -264,5 +280,5 @@ export function extractEventTextAndMentions(evt, selfId) {
     }
   }
 
-  return { text, mentionedSelf, replyToId, images };
+  return { text, mentionedSelf, replyToId, images, forwardIds };
 }

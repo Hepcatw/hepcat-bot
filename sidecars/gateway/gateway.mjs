@@ -29,6 +29,7 @@ import {
   buildMessageSegments,
   extractAnyImagesFromEvent,
   extractEventTextAndMentions,
+  getForwardMsg,
   getImageInfo,
   getLoginInfo,
   getMsg,
@@ -434,18 +435,62 @@ function registerRestrictedSession(convId) {
   } catch {}
 }
 
+async function extractForwardLines(conn, forwardId, maxNodes = 12, maxChars = 800) {
+  try {
+    const res = await getForwardMsg(conn, forwardId);
+    const rawNodes = Array.isArray(res?.messages)
+      ? res.messages
+      : (Array.isArray(res?.message) ? res.message : (Array.isArray(res) ? res : []));
+    if (rawNodes.length === 0) return [];
+    const lines = [];
+    let totalChars = 0;
+    for (let i = 0; i < rawNodes.length && lines.length < maxNodes; i++) {
+      const node = rawNodes[i];
+      const nd = node?.data && typeof node.data === "object" ? node.data : node;
+      const senderName = String(nd?.sender?.nickname || nd?.nickname || nd?.name || nd?.sender?.user_id || nd?.user_id || nd?.uin || "群友").trim();
+      const fakeEvt = Array.isArray(nd?.content)
+        ? { message: nd.content }
+        : (Array.isArray(nd?.message) ? { message: nd.message } : { raw_message: String(nd?.content || nd?.raw_message || "") });
+      const parsed = extractEventTextAndMentions(fakeEvt, selfId);
+      const lineText = String(parsed.text || "").replace(/\s+/g, " ").trim();
+      if (!lineText) continue;
+      // Extra safeguard: never expand our own DeepSeek safety audit alerts
+      if (i === 0 && /^⚠️\s*DeepSeek\s*外审拦截/.test(lineText)) return [];
+      const row = `  · ${senderName}: ${safeTruncate(lineText, 140)}`;
+      if (totalChars + row.length > maxChars) break;
+      lines.push(row);
+      totalChars += row.length;
+    }
+    return lines;
+  } catch {
+    return [];
+  }
+}
+
 async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
   const blocks = [];
   const conn = resolveOneBotConnection(cfg);
   const allImages = [];
   const quotedLines = [];
+  const forwardLines = [];
   const seenReplyIds = new Set();
+  const seenForwardIds = new Set();
 
   for (const it of items) {
-    const allowImagesForItem = !isGroup || Boolean(it.mentionedSelf);
-    if (allowImagesForItem) {
+    const allowRichForItem = !isGroup || Boolean(it.mentionedSelf);
+    if (allowRichForItem) {
       for (const img of it.images || []) {
         allImages.push(img);
+      }
+      // Expand forward messages sent by others (never expand bot's own forwards)
+      const isFromBot = selfId && String(it.senderId || "") === String(selfId);
+      if (!isFromBot) {
+        for (const fid of (it.forwardIds || []).slice(0, 1)) {
+          if (!fid || seenForwardIds.has(fid)) continue;
+          seenForwardIds.add(fid);
+          const flines = await extractForwardLines(conn, fid);
+          if (flines.length > 0) forwardLines.push(...flines);
+        }
       }
     }
     if (it.replyToId && !seenReplyIds.has(it.replyToId)) {
@@ -467,9 +512,19 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
               const qWho = qUid ? `${qName}(${qUid})` : qName;
               quotedLines.push(`- ${qWho}: ${safeTruncate(qText, 300)}`);
             }
-            if (allowImagesForItem) {
+            if (allowRichForItem) {
               for (const qImg of parsedQuoted.images || []) {
                 allImages.push(qImg);
+              }
+              // Only expand quoted forward if it was NOT sent by the bot itself
+              const isBotQuoted = Boolean(selfId && qUid && qUid === String(selfId));
+              if (!isBotQuoted) {
+                for (const fid of (parsedQuoted.forwardIds || []).slice(0, 1)) {
+                  if (!fid || seenForwardIds.has(fid)) continue;
+                  seenForwardIds.add(fid);
+                  const flines = await extractForwardLines(conn, fid);
+                  if (flines.length > 0) forwardLines.push(...flines);
+                }
               }
             }
           }
@@ -479,6 +534,9 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
   }
   if (quotedLines.length > 0) {
     blocks.push(`[QUOTED 被引用的原消息]\n${quotedLines.join("\n")}`);
+  }
+  if (forwardLines.length > 0) {
+    blocks.push(`[FORWARD_MSG 合并转发内容]\n${forwardLines.join("\n")}`);
   }
   if (allImages.length > 0) {
     try {
@@ -491,7 +549,7 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
   }
   return {
     extraContext: blocks.join("\n"),
-    quotedText: quotedLines.join("\n"),
+    quotedText: [...quotedLines, ...forwardLines].join("\n"),
   };
 }
 
@@ -1298,7 +1356,7 @@ async function handleOneBotEvent(evt) {
 
   const cfg = loadConfig();
   const senderName = String(evt.sender?.card || evt.sender?.nickname || senderId);
-  const { text, mentionedSelf, replyToId, images } = extractEventTextAndMentions(evt, selfId);
+  const { text, mentionedSelf, replyToId, images, forwardIds } = extractEventTextAndMentions(evt, selfId);
   const isOwner = Boolean(cfg.ownerQQ && senderId === cfg.ownerQQ);
   if (isOwner) lastOwnerActivityAt = Date.now();
 
@@ -1456,6 +1514,7 @@ async function handleOneBotEvent(evt) {
         mentionedSelf: true,
         replyToId,
         images,
+        forwardIds,
       };
       const { extraContext, quotedText } = await resolveExtraContext([privateItem], cfg, { isGroup: false });
       if (!isOwner && isSafetyAuditReady(cfg)) {
@@ -1525,6 +1584,7 @@ async function handleOneBotEvent(evt) {
       mentionedSelf,
       replyToId,
       images,
+      forwardIds,
     });
     groupBuffers.set(groupId, list);
     if (groupTimers.has(groupId)) {
