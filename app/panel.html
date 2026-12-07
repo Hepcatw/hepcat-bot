@@ -818,7 +818,7 @@
           <h2 class="card-title">✦ 前置安全审核（DeepSeek / OpenAI 兼容 API）</h2>
           <button id="saveAuditBtn" class="btn primary sm">保存审核设置</button>
         </div>
-        <div class="muted" style="font-size:12px;">在非主人消息发给 Antigravity 前，先用外部 API 语义检测 NSFW / 炼铜隐喻 / 越狱蒸馏；命中即静默丢弃、拉黑发送者并重置当前会话上下文。</div>
+        <div class="muted" style="font-size:12px;">在非主人消息发给 Antigravity 前，先用外部 API 语义检测 NSFW / 炼铜隐喻 / 越狱蒸馏；命中即静默拦截、重置当前会话并私聊通知主人，由主人决定是否 <code>/拉黑</code>。</div>
         <div class="row" style="gap:14px;">
           <label class="check"><input id="safetyAuditEnabled" type="checkbox" /><span>启用 DeepSeek 前置语义审核</span></label>
           <label class="check"><input id="safetyAuditFailClosed" type="checkbox" /><span>审核 API 故障/超时时拦截非主人消息（严格模式）</span></label>

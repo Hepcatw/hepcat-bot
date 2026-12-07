@@ -72,7 +72,46 @@ let lastMorningBriefDate = "";
 let lastDistillTickAt = 0;
 const pokeCooldowns = new Map();
 const welcomeCooldowns = new Map();
+const auditAlertCooldowns = new Map();
 const pendingStealStickers = new Map(); // `${chatKey}:${senderId}` -> { url, chatKey, expiresAt }
+
+async function notifyOwnerSafetyAuditAlert(cfg, { chatKey, suspects = [], category = "", reason = "", preview = "" }) {
+  const ownerQQ = String(cfg?.ownerQQ || "").trim();
+  if (!ownerQQ) return;
+  const uniqueSuspects = [];
+  const seen = new Set();
+  for (const s of suspects) {
+    const uid = String(s?.senderId || "").trim();
+    if (!uid || uid === ownerQQ || seen.has(uid)) continue;
+    seen.add(uid);
+    uniqueSuspects.push({ uid, name: String(s?.senderName || uid).trim() });
+  }
+  const coolKey = `${chatKey}:${uniqueSuspects.map((s) => s.uid).join(",")}:${category}`;
+  const now = Date.now();
+  if (now - (auditAlertCooldowns.get(coolKey) || 0) < 30000) return;
+  auditAlertCooldowns.set(coolKey, now);
+
+  const sourceLabel = chatKey.startsWith("group:") ? `群聊 ${chatKey.slice(6)}` : `私聊 ${chatKey.slice(8)}`;
+  const whoStr = uniqueSuspects.length > 0
+    ? uniqueSuspects.map((s) => `${s.name}(${s.uid})`).join("、")
+    : "未知发送者";
+  const banHints = uniqueSuspects.map((s) => `/拉黑 ${s.uid}`).join(" 或 ");
+  const msg = [
+    `⚠️ DeepSeek 外审拦截了一条消息（未自动拉黑）`,
+    `来源：${sourceLabel}`,
+    `发送者：${whoStr}`,
+    `判定：[${category || "unknown"}] ${reason || "触发安全策略"}`,
+    `内容：${safeTruncate(String(preview || "").replace(/\s+/g, " "), 160)}`,
+    banHints ? `如需静默拉黑请回复：${banHints}` : "",
+  ].filter(Boolean).join("\n");
+
+  try {
+    const conn = resolveOneBotConnection(cfg);
+    await sendPrivateMsg(conn, ownerQQ, buildMessageSegments({ text: msg }));
+  } catch (err) {
+    log("Failed to send DeepSeek audit alert DM to owner:", err?.message || String(err));
+  }
+}
 const groupBuffers = new Map();
 const groupTimers = new Map();
 const chatQueues = new Map();
@@ -1035,17 +1074,20 @@ async function flushGroupBuffer(groupId) {
     const audit = await auditWithDeepSeek(auditInput, cfg);
     if (audit.blocked) {
       if (audit.category !== "audit_error") {
-        for (const m of trimmedItems) {
-          if (!cfg.ownerQQ || String(m.senderId) !== String(cfg.ownerQQ)) {
-            blockUser(m.senderId, { category: audit.category, reason: audit.reason });
-          }
-        }
         // Reset active Antigravity session for this group to purge any poisoned context
         const oldSess = getChatSession(chatKey);
         if (oldSess?.conversationId) {
           cleanupOldConversation(oldSess.conversationId).catch(() => {});
           deleteChatSession(chatKey);
         }
+        const suspects = trimmedItems.filter((m) => !cfg.ownerQQ || String(m.senderId) !== String(cfg.ownerQQ));
+        notifyOwnerSafetyAuditAlert(cfg, {
+          chatKey,
+          suspects,
+          category: audit.category,
+          reason: audit.reason,
+          preview: auditInput,
+        }).catch(() => {});
       }
       log(`DeepSeek audit blocked ${chatKey} (category=${audit.category}, reason=${audit.reason})`);
       return;
@@ -1357,12 +1399,18 @@ async function handleOneBotEvent(evt) {
         const audit = await auditWithDeepSeek(auditInput, cfg);
         if (audit.blocked) {
           if (audit.category !== "audit_error") {
-            blockUser(senderId, { category: audit.category, reason: audit.reason });
             const oldSess = getChatSession(chatKey);
             if (oldSess?.conversationId) {
               cleanupOldConversation(oldSess.conversationId).catch(() => {});
               deleteChatSession(chatKey);
             }
+            notifyOwnerSafetyAuditAlert(cfg, {
+              chatKey,
+              suspects: [{ senderId, senderName }],
+              category: audit.category,
+              reason: audit.reason,
+              preview: auditInput,
+            }).catch(() => {});
           }
           log(`DeepSeek audit blocked ${chatKey} (category=${audit.category}, reason=${audit.reason})`);
           return;
