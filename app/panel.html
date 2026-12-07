@@ -714,27 +714,6 @@
         <div id="memGroups" class="stack" style="gap:10px;"><div class="muted">加载中...</div></div>
       </div>
 
-      <div class="card">
-        <div class="card-head">
-          <h2 class="card-title">✦ 记忆列表浏览（按群聊 / 私聊分组）</h2>
-          <div class="row">
-            <select id="memGroupFilter" style="width:105px;">
-              <option value="all">全部来源</option>
-              <option value="private">仅私聊</option>
-              <option value="group">仅群聊</option>
-              <option value="user">仅人物</option>
-              <option value="global">仅全局</option>
-            </select>
-            <input id="memListScope" type="text" placeholder="精确作用域 (如 group:群号)" style="width:160px;" />
-            <button id="memListRefreshBtn" class="btn sm">加载列表</button>
-            <button id="memListPrevBtn" class="btn sm">上一页</button>
-            <span id="memListPageInfo" class="muted mono" style="font-size:12px;">-</span>
-            <button id="memListNextBtn" class="btn sm">下一页</button>
-          </div>
-        </div>
-        <div id="memListContainer" class="stack" style="gap:6px;"><div class="muted">点击“加载列表”或切换分页查看全部记忆...</div></div>
-      </div>
-
     </div>
 
     <!-- Tab: Profiles & Privacy -->
@@ -1336,12 +1315,24 @@
             const topLine = document.createElement('div');
             topLine.className = 'row';
             topLine.style.marginBottom = '4px';
+            const idSpan = document.createElement('span');
+            idSpan.className = 'muted mono';
+            idSpan.textContent = `#${m.id}`;
+            topLine.appendChild(idSpan);
             const tierSpan = document.createElement('span');
             tierSpan.className = tierChipClass(m.tier);
             tierSpan.textContent = m.tierLabel || '一般';
             topLine.appendChild(tierSpan);
             if (m.subject && m.subject !== pg.name) {
               const subSpan = document.createElement('span'); subSpan.className = 'muted'; subSpan.textContent = m.subject; topLine.appendChild(subSpan);
+            }
+            const srcMap = { 'deepseek-distill': 'DeepSeek整理', inline: '内联记事', command: '指令记住', tool: '工具写入' };
+            if (m.source && srcMap[m.source]) {
+              const srcSpan = document.createElement('span');
+              srcSpan.className = 'muted';
+              srcSpan.style.fontSize = '11px';
+              srcSpan.textContent = `· ${srcMap[m.source]}`;
+              topLine.appendChild(srcSpan);
             }
             const retSpan = document.createElement('span');
             retSpan.className = 'muted mono';
