@@ -11,7 +11,7 @@
 - **OneBot v11 / SnowLuma 双向网关**：内置 Sidecar 网关，支持自动发现与配置 SnowLuma 账号，也支持手动配置任意兼容 OneBot v11 的 HTTP / WebSocket 服务端。
 - **独立交互控制台（MCP App）**：内置侧边栏 / 全局控制台面板，可实时查看连接状态、活跃会话、记忆库、表情包库，并可视化修改配置与群白名单。
 - **人设热切换与隔离工作区**：内置多套人设（`default`、`companion`、`gemini-cat`），支持自定义人设保存与即时热切换；聊天规则与安全钩子隔离在独立工作区，不污染日常开发项目。
-- **200+ 内置语义表情包**：全部优化为轻量 WebP，支持按情绪/动作标签（如 `<sticker:傲娇>`、`<sticker:吃瓜>`）模糊匹配斗图，并支持收藏自定义表情。
+- **200+ 内置语义表情包**：全部优化为轻量透明 PNG，支持按情绪/动作标签（如 `<sticker:傲娇>`、`<sticker:吃瓜>`）模糊匹配斗图，并支持收藏自定义表情。
 - **拟真聊天体验**：
   - 自动剥离 Markdown 语法（避免群聊出现机器味格式）
   - 支持 `|||` 多气泡拆分与 `<reply:msgId>` 精准引用回复
@@ -63,7 +63,7 @@ hepcat-bot/
 ├── plugin.json              # Antigravity 插件元数据
 ├── mcp_config.json          # MCP Server 配置
 ├── app/                     # MCP App 可视化控制台前端
-├── assets/                  # Logo 与轻量 WebP 内置表情包
+├── assets/                  # Logo 与轻量透明 PNG 内置表情包
 ├── hooks/                   # PreToolUse 安全拦截钩子
 ├── mcp/                     # MCP Server 入口
 ├── personas/                # 内置人设模板

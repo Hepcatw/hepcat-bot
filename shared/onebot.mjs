@@ -105,7 +105,10 @@ export function buildMessageSegments({ text, replyToMessageId, atUserId }) {
 
 export function buildImageSegment(fileOrUrl, { sticker = true } = {}) {
   const data = { file: String(fileOrUrl || "") };
-  if (sticker) data.sub_type = 1;
+  if (sticker) {
+    data.sub_type = 1;
+    data.subType = 1;
+  }
   return [{ type: "image", data }];
 }
 
