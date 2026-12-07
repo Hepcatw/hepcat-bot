@@ -103,8 +103,10 @@ export function buildMessageSegments({ text, replyToMessageId, atUserId }) {
   return segments;
 }
 
-export function buildImageSegment(fileOrUrl) {
-  return [{ type: "image", data: { file: String(fileOrUrl || "") } }];
+export function buildImageSegment(fileOrUrl, { sticker = true } = {}) {
+  const data = { file: String(fileOrUrl || "") };
+  if (sticker) data.sub_type = 1;
+  return [{ type: "image", data }];
 }
 
 export function buildRecordSegment(fileOrUri) {
