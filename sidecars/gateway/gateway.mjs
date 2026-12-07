@@ -34,6 +34,7 @@ import {
   getMsg,
   sendGroupMsg,
   sendPoke,
+  sendPrivateForwardMsg,
   sendPrivateMsg,
 } from "../../shared/onebot.mjs";
 import { sendFormattedQQMessage, stripInlineMemoryTags } from "../../shared/outbound.mjs";
@@ -97,20 +98,73 @@ async function notifyOwnerSafetyAuditAlert(cfg, { chatKey, suspects = [], catego
     ? uniqueSuspects.map((s) => `${s.name}(${s.uid})`).join("、")
     : "未知发送者";
   const banHints = uniqueSuspects.map((s) => `/拉黑 ${s.uid}`).join(" 或 ");
-  const msg = [
-    `⚠️ DeepSeek 外审拦截了一条消息（未自动拉黑）`,
+  const headerText = [
+    `⚠️ DeepSeek 外审拦截了一条消息（未自动拉黑，已从上下文清除）`,
     `来源：${sourceLabel}`,
     `发送者：${whoStr}`,
     `判定：[${category || "unknown"}] ${reason || "触发安全策略"}`,
-    `内容：${safeTruncate(String(preview || "").replace(/\s+/g, " "), 160)}`,
     banHints ? `如需静默拉黑请回复：${banHints}` : "",
   ].filter(Boolean).join("\n");
 
+  const botUin = String(selfId || cfg?.botQQ || ownerQQ);
+  const botDisplayName = String(cfg?.botName || "Hepcat Bot");
+  const forwardNodes = [
+    {
+      type: "node",
+      data: {
+        uin: botUin,
+        user_id: botUin,
+        name: botDisplayName,
+        nickname: botDisplayName,
+        content: [{ type: "text", data: { text: headerText } }],
+      },
+    },
+  ];
+  const rawItems = Array.isArray(suspects) && suspects.length > 0 ? suspects : [];
+  let addedMsgNode = false;
+  for (const s of rawItems.slice(0, 6)) {
+    const uid = String(s?.senderId || "").trim();
+    const uname = String(s?.senderName || uid || "未知").trim();
+    const body = String(s?.text || "").trim();
+    if (!uid || uid === ownerQQ || !body) continue;
+    forwardNodes.push({
+      type: "node",
+      data: {
+        uin: uid,
+        user_id: uid,
+        name: uname,
+        nickname: uname,
+        content: [{ type: "text", data: { text: safeTruncate(body, 600) } }],
+      },
+    });
+    addedMsgNode = true;
+  }
+  if (!addedMsgNode && preview) {
+    const firstSuspect = uniqueSuspects[0];
+    const uin = firstSuspect?.uid || botUin;
+    const uname = firstSuspect?.name || "拦截内容";
+    forwardNodes.push({
+      type: "node",
+      data: {
+        uin,
+        user_id: uin,
+        name: uname,
+        nickname: uname,
+        content: [{ type: "text", data: { text: safeTruncate(String(preview), 600) } }],
+      },
+    });
+  }
+
+  const conn = resolveOneBotConnection(cfg);
   try {
-    const conn = resolveOneBotConnection(cfg);
-    await sendPrivateMsg(conn, ownerQQ, buildMessageSegments({ text: msg }));
+    await sendPrivateForwardMsg(conn, ownerQQ, forwardNodes);
   } catch (err) {
-    log("Failed to send DeepSeek audit alert DM to owner:", err?.message || String(err));
+    log("send_private_forward_msg failed, falling back to safe text alert:", err?.message || String(err));
+    try {
+      await sendPrivateMsg(conn, ownerQQ, buildMessageSegments({ text: headerText }));
+    } catch (err2) {
+      log("Failed to send DeepSeek audit alert DM to owner:", err2?.message || String(err2));
+    }
   }
 }
 const groupBuffers = new Map();
@@ -1419,7 +1473,7 @@ async function handleOneBotEvent(evt) {
             } catch {}
             notifyOwnerSafetyAuditAlert(cfg, {
               chatKey,
-              suspects: [{ senderId, senderName }],
+              suspects: [{ senderId, senderName, text }],
               category: audit.category,
               reason: audit.reason,
               preview: auditInput,

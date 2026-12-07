@@ -45,6 +45,13 @@ export async function sendPrivateMsg(conn, userId, messageSegments) {
   });
 }
 
+export async function sendPrivateForwardMsg(conn, userId, nodes = []) {
+  return callOneBotApi(conn, "send_private_forward_msg", {
+    user_id: Number(userId) || String(userId),
+    messages: nodes,
+  });
+}
+
 export async function sendGroupMsg(conn, groupId, messageSegments) {
   return callOneBotApi(conn, "send_group_msg", {
     group_id: Number(groupId) || String(groupId),
