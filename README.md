@@ -4,26 +4,49 @@
 
 # Hepcat Bot
 
-**Hepcat Bot** 是一款轻量、开源的 **Antigravity** QQ 机器人插件，基于 **OneBot v11 / SnowLuma** 协议桥接，集成可视化控制台、人设热切换、200+ 语义表情包、SQLite FTS5 长期记忆与群友画像，以及非主人会话 `PreToolUse` 安全护栏。
+**Hepcat Bot** 是一款轻量、低 Token 消耗、开源的 **Antigravity** QQ 机器人插件，基于 **OneBot v11 / SnowLuma** 协议桥接。内置可视化控制台、人设热切换、200+ 透明 PNG 语义表情包与两步偷图收藏、**SQLite FTS5 + 本地 CPU ONNX 语义向量混合检索**、**DeepSeek 后台记忆整理与智能插话筛选**、多种 **0 主模型 Token 本地互动**，以及非主人会话 `PreToolUse` 安全护栏。
 
 ## 核心特性
 
-- **OneBot v11 / SnowLuma 双向网关**：内置 Sidecar 网关，支持自动发现与配置 SnowLuma 账号，也支持手动配置任意兼容 OneBot v11 的 HTTP / WebSocket 服务端。
-- **独立交互控制台（MCP App）**：内置侧边栏 / 全局控制台面板，可实时查看连接状态、活跃会话、记忆库、表情包库，并可视化修改配置与群白名单。
-- **人设热切换与隔离工作区**：内置多套人设（`default`、`companion`、`gemini-cat`），支持自定义人设保存与即时热切换；聊天规则与安全钩子隔离在独立工作区，不污染日常开发项目。
-- **200+ 内置语义表情包**：全部优化为轻量透明 PNG，支持按情绪/动作标签（如 `<sticker:傲娇>`、`<sticker:吃瓜>`）模糊匹配斗图，并支持收藏自定义表情。
-- **拟真聊天体验**：
-  - 自动剥离 Markdown 语法（避免群聊出现机器味格式）
-  - 支持 `|||` 多气泡拆分与 `<reply:msgId>` 精准引用回复
-  - 群图片自动下载与缩放，支持多模态看图回复
-- **长期记忆与群友画像**：基于 SQLite FTS5 的分层记忆库与群友印象档案，支持隐私「不再记住」名单。
-- **PreToolUse 安全护栏**：对非主人私聊及群聊会话物理拦截本地命令执行、工作区文件读写与高危群管工具，仅放行安全的聊天工具与临时图片读取。
+- **OneBot v11 / SnowLuma 双向网关**：内置 Sidecar 网关，支持自动发现与配置 SnowLuma 账号，也支持手动配置任意兼容 OneBot v11 的 HTTP / WebSocket 服务端；严格按群白名单过滤，非白名单群不记录日志、不触发记忆总结。
+- **可视化交互控制台（MCP App）**：
+  - 精简无冗余顶栏，支持 Bot 真实 QQ 头像与一键开关/刷新。
+  - **按群聊 / 私聊折叠分组展示**：记忆库、群友档案与隐私名单均支持按群聊（带群名与群头像）折叠展开，群内同一个人自动归并并显示 QQ 头像（后端本地缓存 Base64，无惧 Webview CSP 限制），支持一键升永久、标过时、点击回填编辑与删除档案。
+- **极低消耗长期记忆系统**：
+  - **6 档留存 + 艾宾浩斯遗忘曲线**：支持 `永久 / 重要 / 一般 / 小事 / 琐碎 / 短暂`，支持隐私「不再记住」名单。
+  - **本地 CPU ONNX 语义向量检索（0 Token、0 API 费）**：可选接入 `bge-small-zh-v1.5-int8` 本地 ONNX 模型，与 SQLite FTS5 混合打分，换个说法也能搜到旧记忆；无模型时自动平滑降级为 FTS5。
+  - **DeepSeek 后台异步整理（0 主模型消耗）**：复用前置安全审核的 DeepSeek / OpenAI 兼容 API（支持官方 API 与本机反代自动拉起），按配置的新消息阈值（默认 40 条）与冷却间隔（默认 30 分钟）增量提炼事实、自动淘汰过时/重复旧记忆，并**在保留旧印象的基础上合并更新群友档案**。
+  - **`<mem:...>` 内联静默记事 + 同会话去重**：回复末尾可顺手附带 `<mem:级别|内容>` 静默入库（0 额外工具往返），同一会话内已注入的 `[MEMORIES]` 不重复塞入上下文。
+- **0 主模型 Token 轻量本地互动**：
+  - **秒级本地反戳**：被戳一戳时直接本地反戳回去或甩傲娇/嫌弃表情包（冷却时间与反戳概率均可在面板自由调节）。
+  - **两步交互偷图（`/偷图` / `/收图`）**：引用图片或带图发 `/偷图`，列出所有常用情绪标签与已有自定义标签，直接回复标签即可下载入库，并与内置表情同等概率抽选；支持 `/偷图标签` 与面板一键查看已收图标签。
+  - **新人入群欢迎**：自动 @新人发送欢迎语 + 表情包（可开关、可调防刷屏冷却）。
+  - **免费天气与周末倒计时**：接入免 Key 的 Open-Meteo 天气接口，支持 `/天气 [城市]`、`/倒计时`（或 `/周末`）、`/早报` 指令，以及每日定时早安天气与周末倒计时播报。
+- **DeepSeek 群聊智能插话筛选（0 主模型消耗）**：开启群聊随机插话时，先由 DeepSeek 快速判断话题是否值得接话，不值得则直接跳过，避免主模型白跑 `NO_REPLY`。
+- **人设热切换与安全护栏**：
+  - 内置多套人设（`default`、`companion`、`gemini-cat`），支持热切换与隔离工作区。
+  - 非主人私聊及群聊会话由 `PreToolUse` 钩子物理拦截本地命令执行、工作区文件读写与高危群管工具，并可选开启 DeepSeek 前置语义安全审核。
+
+## 常用 QQ 指令
+
+| 指令 | 权限 | 说明（均为 0 主模型 Token） |
+| :--- | :--- | :--- |
+| `/偷图` 或 `/收图 [标签]` | 主人 | 引用或附带图片收录到本地表情库；不带标签时先列出可用情绪标签，再回复标签入库 |
+| `/偷图标签` / `/收图列表` | 主人 | 列出已收录自定义表情的总数与全部标签统计 |
+| `/整理记忆` / `/distill` | 主人 | 立即触发一次 DeepSeek 后台记忆整理与群友档案更新 |
+| `/记忆 [页码]` | 主人 | 按群聊/私聊分组查看当前记忆库 |
+| `/早报` | 主人 | 立即预览今日天气与周末倒计时早报 |
+| `/天气 [城市]` | 白名单会话 | 查询免费 Open-Meteo 实时天气（默认使用面板配置城市） |
+| `/倒计时` / `/周末` | 白名单会话 | 查询今日日期与距离周末倒计时 |
+| `记住：xxx` / `忘掉：xxx` / `以后别记住我` | 白名单会话 | 自然语言快捷记事、忘事与隐私免记录开关 |
+| `/status` / `/pause` / `/resume` / `/reset` | 主人 | 查看状态、暂停/恢复响应、重置当前会话上下文 |
 
 ## 环境要求
 
 - [Antigravity](https://antigravity.google/)（支持插件、Sidecar 与 MCP App）
 - **Node.js** `>= 22.5`（使用内置 `node:sqlite`，需确保 `node` 在系统 `PATH` 中）
 - 兼容 **OneBot v11** 的 QQ 协议端（如 SnowLuma、NapCat、LLOneBot 等）
+- *（可选）* 如需开启本地 ONNX 语义向量记忆：在插件目录安装 `onnxruntime-node`，并将 `bge-small-zh-v1.5` 的 `model_int8.onnx` 与 `vocab.txt` 放至数据目录 `models/` 下即可自动启用。
 
 ## 安装方式
 
@@ -38,24 +61,6 @@ git clone https://github.com/Hepcatw/hepcat-bot.git ~/.gemini/config/plugins/hep
 
 重启或重载 Antigravity 插件后，在 Customizations 页面启用 **Hepcat Bot**，即可在侧边栏打开 **Hepcat Bot** 控制台进行配置。
 
-## 快速配置
-
-1. 打开 **Hepcat Bot** 控制台（或在对话中调用 `qq_open_panel`）。
-2. 在 **网关与账号** 页面配置 SnowLuma 配置目录（或手动填写 OneBot v11 的 HTTP / WebSocket 地址与 Token）。
-3. 在 **模型与回复** 中填入主人 QQ（`ownerQQ`）、机器人昵称（`botName`），并在 **人设卡片** 中选择启用的人设。
-4. 在 **群聊与权限** 中添加允许响应的群号（默认开启 `dryRun` 安全试运行模式，确认无误后关闭即可正式回复）。
-
-## MCP 工具列表
-
-| 类别 | 工具名 | 说明 |
-| :--- | :--- | :--- |
-| 控制台与状态 | `qq_open_panel` / `qq_get_status` / `qq_config_update` | 打开面板、查看运行状态、更新配置 |
-| 消息与互动 | `qq_send_message` / `qq_poke` / `qq_chat_history` | 发送消息、戳一戳、查看近期聊天记录 |
-| 记忆与画像 | `qq_memory_save` / `qq_memory_search` / `qq_memory_list` / `qq_memory_supersede` / `qq_memory_promote` / `qq_memory_no_memory` / `qq_profile_get` / `qq_profile_save` | 长期记忆管理与群友印象档案 |
-| 人设管理 | `qq_persona_list` / `qq_persona_save` | 人设热切换与自定义保存 |
-| 表情包 | `qq_sticker_list` / `qq_sticker_send` | 表情包检索与发送 |
-| 网关与群管 | `qq_snowluma_status` / `qq_snowluma_autoconfig` / `qq_snowluma_start` / `qq_snowluma_stop` / `qq_group_admin` | SnowLuma 管理与主人专属群管 |
-
 ## 项目结构
 
 ```text
@@ -65,26 +70,22 @@ hepcat-bot/
 ├── app/                     # MCP App 可视化控制台前端
 ├── assets/                  # Logo 与轻量透明 PNG 内置表情包
 ├── hooks/                   # PreToolUse 安全拦截钩子
-├── mcp/                     # MCP Server 入口
+├── mcp/                     # MCP Server 入口（含头像/群信息本地缓存）
 ├── personas/                # 内置人设模板
 ├── rules/                   # [QQ_BRIDGE] 系统提示词规则
-├── shared/                  # 配置、记忆、人设、表情、OneBot 等共享模块
+├── shared/                  # 配置、记忆、DeepSeek整理、ONNX向量、天气/插话、表情、OneBot 等共享模块
 └── sidecars/gateway/        # OneBot v11 / SnowLuma 常驻网关 Sidecar
 ```
 
 ## 安全说明
 
-- 默认开启 `dryRun: true` 与 `allowAllGroups: false`，避免误触群聊。
-- 所有用户运行期数据（配置、Token、记忆数据库、聊天日志）均保存在 `~/.gemini/antigravity/sidecar_data/hepcat-bot/` 下，不会写入插件源码目录，请勿手动将任何 Token 或 QQ 配置提交至仓库。
+- 默认开启 `dryRun: true` 与 `allowAllGroups: false`，非白名单群不会写入聊天日志或触发记忆整理。
+- 所有用户运行期数据（配置、Token、记忆数据库、头像缓存、聊天日志、本地向量模型）均保存在 `~/.gemini/antigravity/sidecar_data/hepcat-bot/` 下，不会写入插件源码目录。
 
 ## 致谢与素材来源
 
-本仓库内置的表情包素材（`assets/stickers/`）整理并压缩自以下开源项目，特此感谢原作者：
-
-- [urlien/antigravity-meme-picker](https://github.com/urlien/antigravity-meme-picker)
-- [Aster-Sirius-gemigemi/agy-meme](https://github.com/Aster-Sirius-gemigemi/agy-meme)
-
-素材版权归原作者所有，如有任何问题请提交 Issue 联系移除。
+- 表情包素材（`assets/stickers/`）整理并压缩自 [urlien/antigravity-meme-picker](https://github.com/urlien/antigravity-meme-picker) 与 [Aster-Sirius-gemigemi/agy-meme](https://github.com/Aster-Sirius-gemigemi/agy-meme)。
+- 记忆留存规则与本地 ONNX 向量思路参考自 [aureth-labs/dsh-aurabot-qq](https://github.com/aureth-labs/dsh-aurabot-qq)。
 
 ## License
 
