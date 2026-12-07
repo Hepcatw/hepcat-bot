@@ -457,6 +457,14 @@ export function getUserProfile(userId) {
   return db.prepare("SELECT * FROM user_profiles WHERE user_id = ?").get(String(userId || "").trim()) || null;
 }
 
+export function deleteUserProfile(userId) {
+  const cleanId = String(userId || "").trim();
+  if (!cleanId) throw new Error("userId is required");
+  const db = getDb();
+  const res = db.prepare("DELETE FROM user_profiles WHERE user_id = ?").run(cleanId);
+  return { ok: true, userId: cleanId, deleted: Number(res.changes || 0) > 0 };
+}
+
 export function listUserProfiles(limit = 50) {
   const db = getDb();
   const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));

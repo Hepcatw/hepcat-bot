@@ -7,6 +7,7 @@ import { getDataDir, loadConfig, resolveModelId, saveConfig, resolveOneBotConnec
 import { syncCatWorkspace } from "../shared/workspace.mjs";
 import {
   FACT_TIERS,
+  deleteUserProfile,
   getRecentChatLog,
   getUserProfile,
   listAllMemories,
@@ -250,6 +251,7 @@ const TOOLS = [
         nickname: { type: "string" },
         impression: { type: "string" },
         relationship: { type: "string" },
+        delete: { type: "boolean" },
       },
       required: ["userId"],
     },
@@ -737,6 +739,9 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "qq_profile_save") {
+    if (args.delete) {
+      return deleteUserProfile(args.userId);
+    }
     return { ok: true, profile: saveUserProfile(args) };
   }
 

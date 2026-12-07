@@ -1685,11 +1685,25 @@
             const extraTag = p.extraGroups?.length ? ` [也见于 ${p.extraGroups.map((g) => g.slice(6)).join(', ')}]` : '';
             nameText.textContent = `${p.nickname || p.user_id} (${p.user_id})${extraTag}`;
             l.appendChild(nameText);
+            const rWrap = document.createElement('span');
+            rWrap.className = 'row';
+            rWrap.style.gap = '8px';
             const r = document.createElement('span');
             r.className = 'muted';
             r.textContent = [p.relationship, p.impression].filter(Boolean).join(' · ') || '--';
+            const delBtn = document.createElement('button');
+            delBtn.className = 'btn sm danger';
+            delBtn.textContent = '删除';
+            delBtn.addEventListener('click', async (ev) => {
+              ev.stopPropagation();
+              await callTool('qq_profile_save', { userId: p.user_id, delete: true });
+              await refreshStatus();
+              toast(`已删除 ${p.nickname || p.user_id} 的档案`);
+            });
+            rWrap.appendChild(r);
+            rWrap.appendChild(delBtn);
             li.appendChild(l);
-            li.appendChild(r);
+            li.appendChild(rWrap);
             ul.appendChild(li);
           }
           details.appendChild(ul);
