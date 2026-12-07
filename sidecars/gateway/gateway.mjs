@@ -786,11 +786,24 @@ async function buildBridgePrompt({
     lines.push(`[PROFILES] ${profiles.join("; ")}`);
   }
 
-  // Pre-fetch top relevant memories locally (zero extra LLM tool-call roundtrip, deduplicated per session)
+  // Pre-fetch top relevant memories locally (zero extra LLM tool-call roundtrip, deduplicated per session,
+  // and restricted strictly to people participating in or mentioned by the current message)
   const seenMemIds = [];
   try {
+    const activeIds = new Set([...speakerIds].map((id) => String(id)));
+    const fullTurnText = [
+      ...items.map((i) => `${i.senderName || ""} ${i.text || ""}`),
+      String(extraContext || ""),
+    ].join("\n");
+    for (const m of fullTurnText.matchAll(/@(\d{5,15})\b|\((\d{5,15})\)/g)) {
+      const mentionedUid = m[1] || m[2];
+      if (mentionedUid && (!selfId || mentionedUid !== String(selfId))) {
+        activeIds.add(mentionedUid);
+      }
+    }
+
     const memScopes = [...scopes];
-    for (const uid of speakerIds) {
+    for (const uid of activeIds) {
       const us = `user:${uid}`;
       if (!memScopes.includes(us)) memScopes.push(us);
     }
@@ -799,12 +812,23 @@ async function buildBridgePrompt({
     const rawMems = await searchMemoriesHybrid({
       query: queryText,
       allowedScopes: memScopes,
-      limit: 8,
+      limit: 16,
       strictMatch: !includePersona,
       excludeDiary: true,
     });
     const mems = rawMems
-      .filter((m) => !seenMemSet || !seenMemSet.has(m.id))
+      .filter((m) => {
+        if (seenMemSet && seenMemSet.has(m.id)) return false;
+        const scopeUidMatch = String(m.scope || "").match(/^(?:user|private):(\d{5,15})$/);
+        const targetUid = String(m.about_qq || (scopeUidMatch ? scopeUidMatch[1] : "")).trim();
+        if (targetUid) {
+          if (activeIds.has(targetUid)) return true;
+          const targetName = String(m.about_name || "").trim();
+          if (targetName.length >= 2 && fullTurnText.includes(targetName)) return true;
+          return false;
+        }
+        return true;
+      })
       .slice(0, 4);
     if (mems.length > 0) {
       for (const m of mems) seenMemIds.push(m.id);
