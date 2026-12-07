@@ -546,10 +546,12 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
   if (forwardLines.length > 0) {
     blocks.push(`[FORWARD_MSG 合并转发内容]\n${forwardLines.join("\n")}`);
   }
+  let imagePaths = [];
   if (allImages.length > 0) {
     try {
       const downloaded = await downloadInboundImages(allImages, conn, 3);
       if (downloaded.length > 0) {
+        imagePaths = downloaded.map((d) => d.path).filter(Boolean);
         const imgLines = downloaded.map((d) => `- ${d.path}${d.summary ? ` (${d.summary})` : ""}`);
         blocks.push(`[IMAGES 对方发送了图片，请调用 read_file 查看以下本地图片后再回复]\n${imgLines.join("\n")}`);
       }
@@ -558,6 +560,7 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
   return {
     extraContext: blocks.join("\n"),
     quotedText: [...quotedLines, ...forwardLines].join("\n"),
+    imagePaths,
   };
 }
 
@@ -1185,16 +1188,16 @@ async function flushGroupBuffer(groupId) {
   const lastTrigger = explicitMention
     || [...trimmedItems].reverse().find((m) => cfg.botName && m.text.includes(cfg.botName))
     || trimmedItems[trimmedItems.length - 1];
-  const { extraContext, quotedText } = await resolveExtraContext(trimmedItems, cfg, { isGroup: true });
+  const { extraContext, quotedText, imagePaths } = await resolveExtraContext(trimmedItems, cfg, { isGroup: true });
 
-  // Layer 2: Optional DeepSeek / OpenAI-compatible semantic safety audit (includes quoted text) before touching Antigravity
+  // Layer 2: Optional DeepSeek / OpenAI-compatible multimodal semantic safety audit (text + quoted + forwards + images)
   if (!isOwnerOnly && isSafetyAuditReady(cfg)) {
     const nonOwnerLines = trimmedItems
       .filter((m) => !cfg.ownerQQ || String(m.senderId) !== String(cfg.ownerQQ))
       .map((m) => `${m.senderName}(${m.senderId}): ${m.text}`)
       .join("\n");
     const auditInput = quotedText ? `${nonOwnerLines}\n[QUOTED]\n${quotedText}` : nonOwnerLines;
-    const audit = await auditWithDeepSeek(auditInput, cfg);
+    const audit = await auditWithDeepSeek(auditInput, cfg, imagePaths);
     if (audit.blocked) {
       if (audit.category !== "audit_error") {
         // Reset active Antigravity session for this group to purge any poisoned context
@@ -1524,10 +1527,10 @@ async function handleOneBotEvent(evt) {
         images,
         forwardIds,
       };
-      const { extraContext, quotedText } = await resolveExtraContext([privateItem], cfg, { isGroup: false });
+      const { extraContext, quotedText, imagePaths } = await resolveExtraContext([privateItem], cfg, { isGroup: false });
       if (!isOwner && isSafetyAuditReady(cfg)) {
         const auditInput = quotedText ? `${text}\n[QUOTED]\n${quotedText}` : text;
-        const audit = await auditWithDeepSeek(auditInput, cfg);
+        const audit = await auditWithDeepSeek(auditInput, cfg, imagePaths);
         if (audit.blocked) {
           if (audit.category !== "audit_error") {
             const oldSess = getChatSession(chatKey);
