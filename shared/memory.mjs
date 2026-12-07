@@ -265,6 +265,31 @@ export function getRecentChatLog(chatKey, limit = 20) {
     .reverse();
 }
 
+export function purgeChatLogMessages(chatKey, messageIds = [], fallbackSenderIds = []) {
+  const db = getDb();
+  const cleanKey = String(chatKey || "").trim();
+  if (!cleanKey) return 0;
+  let removed = 0;
+  const cleanMids = [...new Set((messageIds || []).map((m) => String(m || "").trim()).filter(Boolean))];
+  if (cleanMids.length > 0) {
+    const placeholders = cleanMids.map(() => "?").join(", ");
+    const res = db
+      .prepare(`DELETE FROM chat_log WHERE chat_key = ? AND message_id IN (${placeholders})`)
+      .run(cleanKey, ...cleanMids);
+    removed += Number(res.changes || 0);
+  }
+  const cleanSids = [...new Set((fallbackSenderIds || []).map((s) => String(s || "").trim()).filter(Boolean))];
+  if (removed === 0 && cleanSids.length > 0) {
+    const cutoff = Date.now() - 2 * 60 * 1000;
+    const placeholders = cleanSids.map(() => "?").join(", ");
+    const res = db
+      .prepare(`DELETE FROM chat_log WHERE chat_key = ? AND created_at >= ? AND sender_id IN (${placeholders})`)
+      .run(cleanKey, cutoff, ...cleanSids);
+    removed += Number(res.changes || 0);
+  }
+  return removed;
+}
+
 export function getDistillCursor(chatKey) {
   const db = getDb();
   const row = db

@@ -15,6 +15,7 @@ import {
   getRecentChatLog,
   getUserProfile,
   parseMemoryCommand,
+  purgeChatLogMessages,
   saveMemory,
   searchMemories,
   searchMemoriesHybrid,
@@ -402,7 +403,9 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
           const qUid = String(quoted.user_id || quoted.sender?.user_id || "");
           const isBossQuoted = Boolean(cfg.ownerQQ && qUid && qUid === String(cfg.ownerQQ));
           const qText = String(parsedQuoted.text || "").trim();
-          const unsafeQuoted = (!isBossQuoted && qUid && isBlockedUser(qUid))
+          const isAuditAlertQuoted = /^⚠️\s*DeepSeek\s*外审拦截/.test(qText);
+          const unsafeQuoted = isAuditAlertQuoted
+            || (!isBossQuoted && qUid && isBlockedUser(qUid))
             || (qText && checkInboundSafety(qText).blocked);
           if (!unsafeQuoted) {
             if (qText) {
@@ -1081,6 +1084,13 @@ async function flushGroupBuffer(groupId) {
           deleteChatSession(chatKey);
         }
         const suspects = trimmedItems.filter((m) => !cfg.ownerQQ || String(m.senderId) !== String(cfg.ownerQQ));
+        try {
+          purgeChatLogMessages(
+            chatKey,
+            suspects.map((m) => m.messageId),
+            suspects.map((m) => m.senderId),
+          );
+        } catch {}
         notifyOwnerSafetyAuditAlert(cfg, {
           chatKey,
           suspects,
@@ -1404,6 +1414,9 @@ async function handleOneBotEvent(evt) {
               cleanupOldConversation(oldSess.conversationId).catch(() => {});
               deleteChatSession(chatKey);
             }
+            try {
+              purgeChatLogMessages(chatKey, [privateItem.messageId], [senderId]);
+            } catch {}
             notifyOwnerSafetyAuditAlert(cfg, {
               chatKey,
               suspects: [{ senderId, senderName }],
