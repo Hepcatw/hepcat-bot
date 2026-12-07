@@ -435,14 +435,15 @@ function registerRestrictedSession(convId) {
   } catch {}
 }
 
-async function extractForwardLines(conn, forwardId, maxNodes = 12, maxChars = 800) {
+async function extractForwardLines(conn, forwardId, maxNodes = 12, maxChars = 800, maxImages = 3) {
   try {
     const res = await getForwardMsg(conn, forwardId);
     const rawNodes = Array.isArray(res?.messages)
       ? res.messages
       : (Array.isArray(res?.message) ? res.message : (Array.isArray(res) ? res : []));
-    if (rawNodes.length === 0) return [];
+    if (rawNodes.length === 0) return { lines: [], images: [] };
     const lines = [];
+    const images = [];
     let totalChars = 0;
     for (let i = 0; i < rawNodes.length && lines.length < maxNodes; i++) {
       const node = rawNodes[i];
@@ -453,17 +454,23 @@ async function extractForwardLines(conn, forwardId, maxNodes = 12, maxChars = 80
         : (Array.isArray(nd?.message) ? { message: nd.message } : { raw_message: String(nd?.content || nd?.raw_message || "") });
       const parsed = extractEventTextAndMentions(fakeEvt, selfId);
       const lineText = String(parsed.text || "").replace(/\s+/g, " ").trim();
-      if (!lineText) continue;
       // Extra safeguard: never expand our own DeepSeek safety audit alerts
-      if (i === 0 && /^⚠️\s*DeepSeek\s*外审拦截/.test(lineText)) return [];
+      if (i === 0 && /^⚠️\s*DeepSeek\s*外审拦截/.test(lineText)) return { lines: [], images: [] };
+      if (images.length < maxImages && Array.isArray(parsed.images)) {
+        for (const img of parsed.images) {
+          if (images.length >= maxImages) break;
+          images.push(img);
+        }
+      }
+      if (!lineText) continue;
       const row = `  · ${senderName}: ${safeTruncate(lineText, 140)}`;
       if (totalChars + row.length > maxChars) break;
       lines.push(row);
       totalChars += row.length;
     }
-    return lines;
+    return { lines, images };
   } catch {
-    return [];
+    return { lines: [], images: [] };
   }
 }
 
@@ -488,8 +495,9 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
         for (const fid of (it.forwardIds || []).slice(0, 1)) {
           if (!fid || seenForwardIds.has(fid)) continue;
           seenForwardIds.add(fid);
-          const flines = await extractForwardLines(conn, fid);
-          if (flines.length > 0) forwardLines.push(...flines);
+          const fw = await extractForwardLines(conn, fid);
+          if (fw.lines.length > 0) forwardLines.push(...fw.lines);
+          if (fw.images.length > 0) allImages.push(...fw.images);
         }
       }
     }
