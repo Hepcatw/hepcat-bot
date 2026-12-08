@@ -896,7 +896,7 @@
       </div>
     </div>
 
-    <!-- Tab 6: SnowLuma -->
+    <!-- Tab 6: SnowLuma & OneBot Connection -->
     <div id="tab-snowluma" class="stack hidden">
       <div class="card">
         <div class="card-head">
@@ -907,8 +907,41 @@
             <button id="slAutoconfigBtn" class="btn primary sm">一键自动配置</button>
           </div>
         </div>
+        <div class="row" style="margin-bottom:10px;gap:8px;align-items:flex-end">
+          <label class="field" style="flex:1;min-width:220px">SnowLuma 目录（支持填根目录如 <span class="mono">E:\SnowLuma</span> 或 <span class="mono">...\config</span>）
+            <input id="snowlumaConfigDir" class="mono" type="text" placeholder="例如 E:\SnowLuma 或 D:\Bot\SnowLuma（留空则仅用下方手动 OneBot）" />
+          </label>
+          <button id="saveSnowlumaDirBtn" class="btn primary sm" style="height:36px">保存目录并检测</button>
+        </div>
         <div id="slStatusBar" class="row" style="margin-bottom:10px;gap:8px"></div>
         <div id="slInfo" class="grid"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ 通用 OneBot v11 手动连接（NapCat / LLOneBot / Lagrange / 远程）</h2>
+          <div class="row">
+            <button id="clearOneBotBtn" class="btn sm">清空手动配置</button>
+            <button id="saveOneBotBtn" class="btn ok sm">保存并连接</button>
+          </div>
+        </div>
+        <div class="muted" style="font-size:12px;margin-bottom:10px">
+          如果不使用本地 SnowLuma，或连接其他电脑上的协议端，直接填写下方 OneBot v11 HTTP 与正向 WebSocket 地址即可。留空时自动从上方 SnowLuma 目录读取；保存后网关会在 5 秒内自动热重连。
+        </div>
+        <div class="grid" style="gap:10px">
+          <label class="field">OneBot HTTP URL
+            <input id="onebotHttpUrl" class="mono" type="text" placeholder="例如 http://127.0.0.1:3000" />
+          </label>
+          <label class="field">HTTP Access Token <span id="onebotHttpTokBadge" class="chip" style="font-size:10px;margin-left:4px">未设置</span>
+            <input id="onebotHttpToken" class="mono" type="password" placeholder="留空保持不变；输入新 Token 覆盖" />
+          </label>
+          <label class="field">OneBot WebSocket URL
+            <input id="onebotWsUrl" class="mono" type="text" placeholder="例如 ws://127.0.0.1:3001" />
+          </label>
+          <label class="field">WS Access Token <span id="onebotWsTokBadge" class="chip" style="font-size:10px;margin-left:4px">未设置</span>
+            <input id="onebotWsToken" class="mono" type="password" placeholder="留空保持不变；输入新 Token 覆盖" />
+          </label>
+        </div>
       </div>
 
       <div class="card">
@@ -1018,6 +1051,8 @@
                 <option value="20">最近 20 条</option>
                 <option value="50" selected>最近 50 条</option>
                 <option value="100">最近 100 条</option>
+                <option value="200">最近 200 条</option>
+                <option value="500">最近 500 条</option>
               </select>
               <button id="sessReloadChatBtn" class="btn sm">重新加载</button>
             </div>
@@ -1998,11 +2033,22 @@
       }
       const slBox = $('slInfo');
       slBox.innerHTML = '';
+      if ($('snowlumaConfigDir')) $('snowlumaConfigDir').value = data.config?.snowlumaConfigDir || '';
+      if ($('onebotHttpUrl')) $('onebotHttpUrl').value = data.config?.onebotHttpUrl || '';
+      if ($('onebotWsUrl')) $('onebotWsUrl').value = data.config?.onebotWsUrl || '';
+      if ($('onebotHttpTokBadge')) {
+        $('onebotHttpTokBadge').textContent = data.config?.onebotHasHttpToken ? '已设置' : '未设置';
+        $('onebotHttpTokBadge').className = data.config?.onebotHasHttpToken ? 'chip ok' : 'chip';
+      }
+      if ($('onebotWsTokBadge')) {
+        $('onebotWsTokBadge').textContent = data.config?.onebotHasWsToken ? '已设置' : '未设置';
+        $('onebotWsTokBadge').className = data.config?.onebotHasWsToken ? 'chip ok' : 'chip';
+      }
       const slPairs = [
         ['WebUI', sl.webuiAlive ? `运行中 (${sl.webuiUrl || '127.0.0.1:5099'})` : '未运行'],
         ['OneBot HTTP', data.httpUrl || '--'],
         ['OneBot WS', data.wsUrl || '--'],
-        ['安装目录', sl.rootDir || '未配置'],
+        ['SnowLuma 目录', sl.rootDir || '未配置（可手动连接 OneBot）'],
       ];
       for (const [k, v] of slPairs) {
         const d = document.createElement('div');
@@ -2294,6 +2340,42 @@
       toast(r?.ok ? 'SnowLuma 自动配置完成' : (r?.message || '配置失败'), !r?.ok);
     });
 
+    $('saveSnowlumaDirBtn')?.addEventListener('click', async () => {
+      const dir = ($('snowlumaConfigDir')?.value || '').trim();
+      await callTool('qq_config_update', { snowlumaConfigDir: dir });
+      await refreshStatus();
+      toast(dir ? 'SnowLuma 目录已保存并重新检测' : '已清空 SnowLuma 目录');
+    });
+
+    $('saveOneBotBtn')?.addEventListener('click', async () => {
+      const payload = {
+        onebotHttpUrl: ($('onebotHttpUrl')?.value || '').trim(),
+        onebotWsUrl: ($('onebotWsUrl')?.value || '').trim(),
+      };
+      const httpTok = ($('onebotHttpToken')?.value || '').trim();
+      const wsTok = ($('onebotWsToken')?.value || '').trim();
+      if (httpTok) payload.onebotHttpToken = httpTok;
+      if (wsTok) payload.onebotWsToken = wsTok;
+      await callTool('qq_config_update', payload);
+      if ($('onebotHttpToken')) $('onebotHttpToken').value = '';
+      if ($('onebotWsToken')) $('onebotWsToken').value = '';
+      await refreshStatus();
+      toast('OneBot 连接配置已保存（网关将在 5 秒内自动重连）');
+    });
+
+    $('clearOneBotBtn')?.addEventListener('click', async () => {
+      await callTool('qq_config_update', {
+        onebotHttpUrl: '',
+        onebotWsUrl: '',
+        onebotHttpToken: '__CLEAR__',
+        onebotWsToken: '__CLEAR__',
+      });
+      if ($('onebotHttpToken')) $('onebotHttpToken').value = '';
+      if ($('onebotWsToken')) $('onebotWsToken').value = '';
+      await refreshStatus();
+      toast('已清空手动 OneBot 配置，恢复从 SnowLuma 自动读取');
+    });
+
     // Hook account switcher
     $('hookAccountSelect')?.addEventListener('change', (e) => {
       if (e.target.value) $('hookAccountInput').value = e.target.value;
@@ -2428,22 +2510,88 @@
 
     // Sessions & Chat History
     let currentSessKey = '';
+    function resolveSessionMeta(key, sessObj = null) {
+      const cleanKey = String(key || '').trim();
+      if (cleanKey.startsWith('group:')) {
+        const gid = cleanKey.slice(6);
+        const name = state?.groupMeta?.[gid]?.name || '';
+        return { kind: 'group', id: gid, title: name || `群聊 ${gid}`, subId: `group:${gid}` };
+      }
+      if (cleanKey.startsWith('private:')) {
+        const qq = cleanKey.slice(8);
+        const prof = (state?.profiles || []).find((p) => String(p.user_id) === qq);
+        const isOwner = state?.config?.ownerQQ && String(state.config.ownerQQ) === qq;
+        const nick = prof?.nickname || sessObj?.last_sender_name || (isOwner ? '老大' : '');
+        return { kind: 'private', id: qq, title: nick || `私聊 ${qq}`, subId: `private:${qq}` };
+      }
+      return { kind: 'other', id: cleanKey, title: cleanKey, subId: cleanKey };
+    }
+
     function renderSessionsList(sessions) {
       const box = $('sessList');
       if (!box) return;
       const list = Array.isArray(sessions) ? sessions : [];
-      box.innerHTML = list.length ? '' : '<div class="muted">暂无活跃会话，可手动输入 chatKey 查询</div>';
+      box.innerHTML = list.length ? '' : '<div class="muted">暂无会话归档记录，可手动输入 chatKey 查询</div>';
       for (const c of list) {
         const key = c.chatKey || c.chat_key || '';
         if (!key) continue;
         const turns = c.turnCount ?? c.turn_count ?? c.turns ?? 0;
+        const totalMsgs = c.totalMessages ?? c.total_messages ?? 0;
         const lastAt = c.lastActiveAt ?? c.last_active_at ?? 0;
+        const meta = resolveSessionMeta(key, c);
+
         const el = document.createElement('div');
         el.className = 'sess-item' + (key === currentSessKey ? ' active' : '');
-        el.innerHTML = `
-          <div class="between"><span class="mono" style="font-weight:700">${key}</span><span class="chip">${turns}轮</span></div>
-          <div class="between muted" style="font-size:11px"><span>${c.personaId || c.persona_id || ''}</span><span>${fmtTime(lastAt)}</span></div>
-        `;
+
+        const topRow = document.createElement('div');
+        topRow.className = 'row';
+        topRow.style.gap = '8px';
+        topRow.style.alignItems = 'center';
+
+        const avatarEl = meta.kind === 'group'
+          ? createGroupAvatarEl(meta.id, meta.title)
+          : createAvatarEl(meta.id, meta.title);
+        avatarEl.style.width = '30px';
+        avatarEl.style.height = '30px';
+        topRow.appendChild(avatarEl);
+
+        const infoCol = document.createElement('div');
+        infoCol.style.flex = '1';
+        infoCol.style.minWidth = '0';
+
+        const titleRow = document.createElement('div');
+        titleRow.className = 'between';
+        titleRow.style.gap = '6px';
+        const titleSpan = document.createElement('span');
+        titleSpan.style.fontWeight = '700';
+        titleSpan.style.fontSize = '12.5px';
+        titleSpan.style.overflow = 'hidden';
+        titleSpan.style.textOverflow = 'ellipsis';
+        titleSpan.style.whiteSpace = 'nowrap';
+        titleSpan.textContent = meta.title;
+        titleRow.appendChild(titleSpan);
+
+        const badge = document.createElement('span');
+        badge.className = 'chip';
+        badge.style.fontSize = '10.5px';
+        badge.textContent = totalMsgs ? `${totalMsgs}条` : `${turns}轮`;
+        titleRow.appendChild(badge);
+        infoCol.appendChild(titleRow);
+
+        const subRow = document.createElement('div');
+        subRow.className = 'between muted';
+        subRow.style.fontSize = '11px';
+        const idSpan = document.createElement('span');
+        idSpan.className = 'mono';
+        idSpan.textContent = meta.subId;
+        const timeSpan = document.createElement('span');
+        timeSpan.textContent = (turns ? `当前${turns}轮 · ` : '') + fmtTime(lastAt);
+        subRow.appendChild(idSpan);
+        subRow.appendChild(timeSpan);
+        infoCol.appendChild(subRow);
+
+        topRow.appendChild(infoCol);
+        el.appendChild(topRow);
         el.addEventListener('click', () => loadSessionHistory(key));
         box.appendChild(el);
       }
@@ -2454,7 +2602,10 @@
       if (!key) return;
       currentSessKey = key;
       if ($('sessManualKey')) $('sessManualKey').value = key;
-      if ($('sessCurrentKey')) $('sessCurrentKey').textContent = key;
+      if ($('sessCurrentKey')) {
+        const meta = resolveSessionMeta(key);
+        $('sessCurrentKey').textContent = `${meta.title} (${meta.subId})`;
+      }
       if (state?.sessions) renderSessionsList(state.sessions);
 
       const limit = Number($('sessLimitSelect')?.value) || 50;
@@ -2465,6 +2616,10 @@
         msgBox.innerHTML = `<div class="muted" style="color:var(--err)">加载失败：${r?.error || '请确认已重载插件'}</div>`;
         return;
       }
+      if (r.avatars && typeof r.avatars === 'object') {
+        if (!state) state = {};
+        state.avatars = { ...(state.avatars || {}), ...r.avatars };
+      }
       const msgs = r.messages || [];
       if (!msgs.length) {
         msgBox.innerHTML = '<div class="muted">该会话暂无本地聊天归档记录。</div>';
@@ -2472,17 +2627,62 @@
       }
       msgBox.innerHTML = '';
       for (const m of msgs) {
-        const isSelf = m.role === 'assistant' || m.sender === 'bot' || m.isSelf;
+        const senderId = String(m.senderId || m.sender_id || '').trim();
+        const isSelf = Boolean(m.isSelf || m.role === 'assistant' || senderId === 'bot' || (r.botQQ && senderId === String(r.botQQ)));
+        const who = m.senderName || m.sender_name || m.nickname || senderId || '未知';
+        const ts = m.createdAt || m.created_at || m.ts || m.at || 0;
+
         const b = document.createElement('div');
         b.className = 'chat-bubble' + (isSelf ? ' self' : '');
-        const who = m.senderName || m.nickname || m.sender || m.role || '未知';
-        const ts = m.ts || m.createdAt || m.at || 0;
-        b.innerHTML = `
-          <div class="between" style="font-size:11.5px"><span style="font-weight:700;color:${isSelf ? '#c4b5fd' : 'var(--text)'}">${who}</span><span class="mono muted">${ts ? fmtTime(ts) : ''}</span></div>
-          <div style="white-space:pre-wrap;word-break:break-word;font-size:12.5px">${String(m.text || m.content || '').replace(/</g, '&lt;')}</div>
-        `;
+
+        const head = document.createElement('div');
+        head.className = 'between';
+        head.style.fontSize = '11.5px';
+        head.style.gap = '8px';
+
+        const left = document.createElement('div');
+        left.className = 'row';
+        left.style.gap = '7px';
+        left.style.minWidth = '0';
+        const avatarEl = createAvatarEl(senderId, who);
+        avatarEl.style.width = '22px';
+        avatarEl.style.height = '22px';
+        left.appendChild(avatarEl);
+
+        const nameEl = document.createElement('span');
+        nameEl.style.fontWeight = '700';
+        nameEl.style.color = isSelf ? '#c4b5fd' : 'var(--text)';
+        nameEl.textContent = who;
+        left.appendChild(nameEl);
+
+        if (senderId) {
+          const idEl = document.createElement('span');
+          idEl.className = 'mono muted';
+          idEl.style.fontSize = '10.5px';
+          idEl.textContent = `(${senderId})`;
+          left.appendChild(idEl);
+        }
+
+        const timeEl = document.createElement('span');
+        timeEl.className = 'mono muted';
+        timeEl.style.flexShrink = '0';
+        timeEl.textContent = ts ? fmtTime(ts) : '';
+
+        head.appendChild(left);
+        head.appendChild(timeEl);
+        b.appendChild(head);
+
+        const body = document.createElement('div');
+        body.style.whiteSpace = 'pre-wrap';
+        body.style.wordBreak = 'break-word';
+        body.style.fontSize = '12.5px';
+        body.style.paddingLeft = '29px';
+        body.textContent = String(m.text || m.content || '');
+        b.appendChild(body);
+
         msgBox.appendChild(b);
       }
+      msgBox.scrollTop = msgBox.scrollHeight;
     }
 
     $('sessRefreshBtn')?.addEventListener('click', refreshStatus);

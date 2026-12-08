@@ -244,9 +244,54 @@ export function deleteChatSession(chatKey) {
 
 export function listChatSessions() {
   const db = getDb();
-  return db
-    .prepare("SELECT chat_key, conversation_id, last_active_at, turn_count FROM chat_sessions ORDER BY last_active_at DESC")
+  const activeRows = db
+    .prepare("SELECT chat_key, conversation_id, last_active_at, turn_count, persona_id FROM chat_sessions")
     .all();
+  const logRows = db
+    .prepare(
+      `SELECT chat_key,
+              COUNT(*) AS total_messages,
+              MAX(created_at) AS last_log_at,
+              (SELECT sender_name FROM chat_log l2
+               WHERE l2.chat_key = chat_log.chat_key
+                 AND l2.sender_id != 'bot'
+               ORDER BY l2.id DESC LIMIT 1) AS last_sender_name
+       FROM chat_log
+       GROUP BY chat_key`,
+    )
+    .all();
+
+  const merged = new Map();
+  for (const r of activeRows) {
+    merged.set(r.chat_key, {
+      chat_key: r.chat_key,
+      conversation_id: r.conversation_id || "",
+      last_active_at: Number(r.last_active_at) || 0,
+      turn_count: Number(r.turn_count) || 0,
+      persona_id: r.persona_id || "",
+      total_messages: 0,
+      last_sender_name: "",
+    });
+  }
+  for (const l of logRows) {
+    const existing = merged.get(l.chat_key);
+    if (existing) {
+      existing.total_messages = Number(l.total_messages) || 0;
+      existing.last_active_at = Math.max(existing.last_active_at, Number(l.last_log_at) || 0);
+      if (l.last_sender_name) existing.last_sender_name = l.last_sender_name;
+    } else {
+      merged.set(l.chat_key, {
+        chat_key: l.chat_key,
+        conversation_id: "",
+        last_active_at: Number(l.last_log_at) || 0,
+        turn_count: 0,
+        persona_id: "",
+        total_messages: Number(l.total_messages) || 0,
+        last_sender_name: l.last_sender_name || "",
+      });
+    }
+  }
+  return [...merged.values()].sort((a, b) => (b.last_active_at || 0) - (a.last_active_at || 0));
 }
 
 export function appendChatLog({ chatKey, senderId, senderName, messageId = "", text }) {
@@ -256,9 +301,9 @@ export function appendChatLog({ chatKey, senderId, senderName, messageId = "", t
   ).run(String(chatKey), String(senderId), String(senderName || senderId), String(messageId || ""), String(text || ""), Date.now());
 }
 
-export function getRecentChatLog(chatKey, limit = 20) {
+export function getRecentChatLog(chatKey, limit = 50) {
   const db = getDb();
-  const safeLimit = Math.max(1, Math.min(100, Number(limit) || 20));
+  const safeLimit = Math.max(1, Math.min(1000, Number(limit) || 50));
   return db
     .prepare("SELECT id, sender_id, sender_name, message_id, text, created_at FROM chat_log WHERE chat_key = ? ORDER BY id DESC LIMIT ?")
     .all(String(chatKey), safeLimit)

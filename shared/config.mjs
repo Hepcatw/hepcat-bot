@@ -240,28 +240,41 @@ function normalizeWsPath(p) {
   return p.startsWith("/") ? p : `/${p}`;
 }
 
+export function normalizeSnowLumaConfigDir(rawDir) {
+  const cleaned = String(rawDir || "").trim().replace(/^["']+|["']+$/g, "").replace(/[\\/]+$/, "");
+  if (!cleaned) return "";
+  const base = path.basename(cleaned).toLowerCase();
+  if (base === "config") return cleaned;
+  const subConfig = path.join(cleaned, "config");
+  if (fs.existsSync(subConfig) || fs.existsSync(path.join(cleaned, "index.mjs"))) {
+    return subConfig;
+  }
+  return cleaned;
+}
+
 export function resolveOneBotConnection(cfg = loadConfig()) {
   let httpUrl = (cfg.onebotHttpUrl || "").trim().replace(/\/+$/, "");
   let httpToken = (cfg.onebotHttpToken || "").trim();
   let wsUrl = (cfg.onebotWsUrl || "").trim();
   let wsToken = (cfg.onebotWsToken || "").trim();
+  const slConfigDir = normalizeSnowLumaConfigDir(cfg.snowlumaConfigDir);
 
-  if ((!httpUrl || !wsUrl) && cfg.snowlumaConfigDir) {
+  if ((!httpUrl || !wsUrl) && slConfigDir) {
     const candidateFiles = [];
     const botQQ = String(cfg.botQQ || "").trim();
     if (botQQ && /^\d{5,15}$/.test(botQQ)) {
-      candidateFiles.push(path.join(cfg.snowlumaConfigDir, `onebot_${botQQ}.json`));
+      candidateFiles.push(path.join(slConfigDir, `onebot_${botQQ}.json`));
     }
     try {
-      if (fs.existsSync(cfg.snowlumaConfigDir)) {
-        for (const ent of fs.readdirSync(cfg.snowlumaConfigDir, { withFileTypes: true })) {
+      if (fs.existsSync(slConfigDir)) {
+        for (const ent of fs.readdirSync(slConfigDir, { withFileTypes: true })) {
           if (ent.isFile() && /^onebot_\d+\.json$/.test(ent.name)) {
-            candidateFiles.push(path.join(cfg.snowlumaConfigDir, ent.name));
+            candidateFiles.push(path.join(slConfigDir, ent.name));
           }
         }
       }
     } catch {}
-    candidateFiles.push(path.join(cfg.snowlumaConfigDir, "onebot.json"));
+    candidateFiles.push(path.join(slConfigDir, "onebot.json"));
 
     for (const onebotJsonPath of candidateFiles) {
       try {

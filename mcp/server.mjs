@@ -370,6 +370,11 @@ const TOOLS = [
         morningBriefHour: { type: "integer" },
         morningWeatherCity: { type: "string" },
         smartChimeInFilter: { type: "boolean" },
+        snowlumaConfigDir: { type: "string", description: "Custom SnowLuma root or config directory path (e.g. E:\\SnowLuma or E:\\SnowLuma\\config)." },
+        onebotHttpUrl: { type: "string", description: "Manual OneBot v11 HTTP API URL (e.g. http://127.0.0.1:3000) for NapCat/LLOneBot/Lagrange/remote SnowLuma." },
+        onebotHttpToken: { type: "string", description: "Manual OneBot v11 HTTP access token (pass '__CLEAR__' to clear)." },
+        onebotWsUrl: { type: "string", description: "Manual OneBot v11 WebSocket URL (e.g. ws://127.0.0.1:3001)." },
+        onebotWsToken: { type: "string", description: "Manual OneBot v11 WebSocket access token (pass '__CLEAR__' to clear)." },
         blockUserId: { type: "string" },
         blockReason: { type: "string" },
         unblockUserId: { type: "string" },
@@ -581,6 +586,7 @@ async function collectStatusSnapshot() {
   const profiles = listUserProfiles(50);
   const memories = listAllMemories(200);
   const noMemoryUsers = listNoMemoryUsers();
+  const sessions = listChatSessions().slice(0, 50);
   const rawBlocked = listBlockedUsers();
   const blockedMemberships = getUserChatMembershipMap(rawBlocked.map((u) => u.userId));
   const blockedUsers = rawBlocked.map((u) => {
@@ -593,6 +599,11 @@ async function collectStatusSnapshot() {
   if (cfg.botQQ) qqSet.push(cfg.botQQ);
   if (login?.user_id) qqSet.push(login.user_id);
   for (const gid of (cfg.allowedGroups || [])) groupSet.push(gid);
+  for (const s of sessions) {
+    const ck = String(s?.chat_key || "");
+    if (ck.startsWith("group:")) groupSet.push(ck.slice(6));
+    else if (ck.startsWith("private:")) qqSet.push(ck.slice(8));
+  }
   for (const b of blockedUsers) {
     if (b?.userId) qqSet.push(b.userId);
     for (const ck of (b?.chatKeys || [])) {
@@ -674,8 +685,13 @@ async function collectStatusSnapshot() {
       morningBriefHour: Number(cfg.morningBriefHour ?? 8),
       morningWeatherCity: cfg.morningWeatherCity || "北京",
       smartChimeInFilter: cfg.smartChimeInFilter !== false,
+      snowlumaConfigDir: cfg.snowlumaConfigDir || "",
+      onebotHttpUrl: cfg.onebotHttpUrl || "",
+      onebotWsUrl: cfg.onebotWsUrl || "",
+      onebotHasHttpToken: Boolean(String(cfg.onebotHttpToken || "").trim()),
+      onebotHasWsToken: Boolean(String(cfg.onebotWsToken || "").trim()),
     },
-    sessions: listChatSessions().slice(0, 20),
+    sessions,
     stickersCount: listStickers("", 100).length,
     profiles,
     memories,
@@ -849,8 +865,30 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "qq_chat_history") {
-    const rows = getRecentChatLog(args.chatKey, args.limit || 20);
-    return { ok: true, count: rows.length, messages: rows };
+    const cfg = loadConfig();
+    const rows = getRecentChatLog(args.chatKey, args.limit || 50);
+    const botQQ = String(cfg.botQQ || "").trim();
+    const qqSet = [];
+    if (botQQ) qqSet.push(botQQ);
+    for (const r of rows) {
+      if (r?.sender_id && /^\d{5,15}$/.test(String(r.sender_id))) {
+        qqSet.push(String(r.sender_id));
+      }
+    }
+    const avatars = await buildAvatarMap(qqSet);
+    const messages = rows.map((r) => {
+      const sid = String(r.sender_id || "").trim();
+      const isSelf = sid === "bot" || (Boolean(botQQ) && sid === botQQ);
+      const effectiveId = isSelf && botQQ ? botQQ : sid;
+      return {
+        ...r,
+        senderId: effectiveId,
+        senderName: r.sender_name || effectiveId || "未知",
+        createdAt: Number(r.created_at) || 0,
+        isSelf,
+      };
+    });
+    return { ok: true, chatKey: String(args.chatKey || ""), count: messages.length, botQQ, avatars, messages };
   }
 
   if (name === "qq_send_message") {
@@ -945,8 +983,15 @@ async function handleToolCall(name, args = {}) {
     for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "safetyAuditEnabled", "safetyAuditFailClosed", "memoryDistillEnabled", "instantPokeBack", "groupWelcomeEnabled", "morningBriefEnabled", "smartChimeInFilter"]) {
       if (typeof args[k] === "boolean") patch[k] = args[k];
     }
-    for (const k of ["botQQ", "ownerQQ", "botName", "modelFamily", "thinkingLevel", "activePersona", "safetyAuditBaseUrl", "safetyAuditModel", "safetyAuditAutoStartScript", "morningWeatherCity"]) {
+    for (const k of ["botQQ", "ownerQQ", "botName", "modelFamily", "thinkingLevel", "activePersona", "safetyAuditBaseUrl", "safetyAuditModel", "safetyAuditAutoStartScript", "morningWeatherCity", "snowlumaConfigDir", "onebotHttpUrl", "onebotWsUrl"]) {
       if (typeof args[k] === "string") patch[k] = args[k].trim();
+    }
+    for (const tk of ["onebotHttpToken", "onebotWsToken"]) {
+      if (typeof args[tk] === "string") {
+        const trimmedTok = args[tk].trim();
+        if (trimmedTok === "__CLEAR__") patch[tk] = "";
+        else if (trimmedTok) patch[tk] = trimmedTok;
+      }
     }
     if (typeof args.safetyAuditApiKey === "string") {
       const trimmedKey = args.safetyAuditApiKey.trim();

@@ -8,13 +8,33 @@ import { getLoginInfo } from "./onebot.mjs";
 const execFileAsync = promisify(execFile);
 
 export function resolveSnowLumaPaths(cfg = {}) {
-  const configDir = (cfg.snowlumaConfigDir || "").trim();
-  const rootDir = (cfg.snowlumaDir || "").trim() || (configDir ? path.dirname(configDir) : "");
+  const rawInput = String(cfg.snowlumaConfigDir || cfg.snowlumaDir || "")
+    .trim()
+    .replace(/^["']+|["']+$/g, "")
+    .replace(/[\\/]+$/, "");
+  let rootDir = String(cfg.snowlumaDir || "").trim().replace(/^["']+|["']+$/g, "").replace(/[\\/]+$/, "");
+  let configDir = "";
+
+  if (rawInput) {
+    const base = path.basename(rawInput).toLowerCase();
+    if (base === "config") {
+      configDir = rawInput;
+      if (!rootDir) rootDir = path.dirname(rawInput);
+    } else if (fs.existsSync(path.join(rawInput, "config")) || fs.existsSync(path.join(rawInput, "index.mjs"))) {
+      rootDir = rootDir || rawInput;
+      configDir = path.join(rawInput, "config");
+    } else {
+      // Treat as SnowLuma root dir by default if it doesn't end with 'config'
+      rootDir = rootDir || rawInput;
+      configDir = path.join(rawInput, "config");
+    }
+  }
+
   return {
     rootDir,
     configDir,
-    runtimeJsonPath: path.join(configDir, "runtime.json"),
-    onebotJsonPath: path.join(configDir, "onebot.json"),
+    runtimeJsonPath: configDir ? path.join(configDir, "runtime.json") : "",
+    onebotJsonPath: configDir ? path.join(configDir, "onebot.json") : "",
   };
 }
 
@@ -230,15 +250,20 @@ export function autoConfigureSnowLuma(cfg = {}, options = {}) {
 async function findSnowLumaPids(rootDir) {
   if (process.platform === "win32") {
     try {
+      const entryHint = rootDir ? path.join(rootDir, "index.mjs") : "";
       const { stdout } = await execFileAsync(
         "powershell.exe",
         [
           "-NoProfile",
           "-NonInteractive",
           "-Command",
-          "Get-CimInstance Win32_Process | Where-Object { $_.Name -ieq 'node.exe' -and $_.CommandLine -like '*SnowLuma*index.mjs*' } | ForEach-Object { $_.ProcessId }",
+          "Get-CimInstance Win32_Process | Where-Object { $_.Name -ieq 'node.exe' -and ($_.CommandLine -like '*SnowLuma*index.mjs*' -or ($env:SL_ENTRY_HINT -and $_.CommandLine -like ('*' + $env:SL_ENTRY_HINT + '*'))) } | ForEach-Object { $_.ProcessId }",
         ],
-        { timeout: 5000, windowsHide: true },
+        {
+          timeout: 5000,
+          windowsHide: true,
+          env: { ...process.env, SL_ENTRY_HINT: entryHint },
+        },
       );
       return String(stdout || "")
         .split(/\s+/)
@@ -253,6 +278,9 @@ async function findSnowLumaPids(rootDir) {
 
 export async function startSnowLuma(cfg = {}) {
   const paths = resolveSnowLumaPaths(cfg);
+  if (!paths.rootDir || !paths.configDir) {
+    throw new Error("未配置 SnowLuma 目录，请先在控制台「连接网关」页填写 SnowLuma 安装目录（例如 E:\\SnowLuma）。");
+  }
   const consentPath = path.join(paths.configDir, "consent.json");
   if (!fs.existsSync(consentPath)) {
     throw new Error("未检测到 SnowLuma 协议同意记录 (consent.json)，请先手动打开一次 SnowLuma 并同意协议。");

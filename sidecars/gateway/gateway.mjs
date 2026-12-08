@@ -1724,24 +1724,47 @@ async function checkMorningBriefTick() {
 
 setInterval(checkMorningBriefTick, 5 * 60 * 1000);
 
+let activeWs = null;
+let activeWsSignature = "";
+let reconnectTimer = null;
+
+function buildWsTargetUrl(conn) {
+  const wsTarget = new URL(conn.wsUrl);
+  if (conn.wsToken && !wsTarget.searchParams.has("access_token")) {
+    wsTarget.searchParams.set("access_token", conn.wsToken);
+  }
+  return wsTarget;
+}
+
 async function connectLoop() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
   const cfg = loadConfig();
   const conn = resolveOneBotConnection(cfg);
   try {
     const info = await getLoginInfo(conn);
     if (info?.user_id) selfId = String(info.user_id);
-    log(`SnowLuma HTTP OK (botQQ=${selfId || "unknown"}, nickname=${info?.nickname || ""})`);
+    log(`OneBot HTTP OK (botQQ=${selfId || "unknown"}, nickname=${info?.nickname || ""})`);
   } catch (err) {
-    log(`SnowLuma HTTP probe pending (${err?.message || String(err)})`);
+    log(`OneBot HTTP probe pending (${err?.message || String(err)})`);
   }
 
-  const wsTarget = new URL(conn.wsUrl);
-  if (conn.wsToken && !wsTarget.searchParams.has("access_token")) {
-    wsTarget.searchParams.set("access_token", conn.wsToken);
+  let wsTarget;
+  try {
+    wsTarget = buildWsTargetUrl(conn);
+  } catch (err) {
+    log(`Invalid OneBot WS URL (${conn.wsUrl}): ${err?.message || String(err)}. Retrying in ${reconnectDelayMs}ms...`);
+    reconnectTimer = setTimeout(connectLoop, reconnectDelayMs);
+    reconnectDelayMs = Math.min(30000, reconnectDelayMs * 2);
+    return;
   }
 
+  activeWsSignature = wsTarget.toString();
   log(`Connecting OneBot WS: ${wsTarget.origin}${wsTarget.pathname}`);
-  const ws = new WebSocket(wsTarget.toString());
+  const ws = new WebSocket(activeWsSignature);
+  activeWs = ws;
 
   ws.addEventListener("open", () => {
     reconnectDelayMs = 2000;
@@ -1758,8 +1781,10 @@ async function connectLoop() {
   });
 
   const scheduleReconnect = (reason) => {
+    if (activeWs === ws) activeWs = null;
+    if (reconnectTimer) return;
     log(`OneBot WS disconnected (${reason}). Reconnecting in ${reconnectDelayMs}ms...`);
-    setTimeout(connectLoop, reconnectDelayMs);
+    reconnectTimer = setTimeout(connectLoop, reconnectDelayMs);
     reconnectDelayMs = Math.min(30000, reconnectDelayMs * 2);
   };
 
@@ -1768,6 +1793,24 @@ async function connectLoop() {
     try { ws.close(); } catch {}
   });
 }
+
+// Hot-reload OneBot WS connection when user updates SnowLuma dir or manual OneBot URL/Token in panel
+setInterval(() => {
+  try {
+    const conn = resolveOneBotConnection(loadConfig());
+    const nextSig = buildWsTargetUrl(conn).toString();
+    if (nextSig && activeWsSignature && nextSig !== activeWsSignature) {
+      log(`OneBot WS config changed, reconnecting to ${conn.wsUrl}...`);
+      reconnectDelayMs = 500;
+      activeWsSignature = nextSig;
+      if (activeWs) {
+        try { activeWs.close(); } catch {}
+      } else {
+        connectLoop();
+      }
+    }
+  } catch {}
+}, 5000);
 
 ensureLocalAuditProxy(loadConfig()).then((ok) => {
   if (ok) log("Local safety audit proxy is ready.");
