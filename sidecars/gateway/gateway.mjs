@@ -63,7 +63,10 @@ import { getCatWorkspaceDir, syncCatWorkspace } from "../../shared/workspace.mjs
 const execFileAsync = promisify(execFile);
 
 const MAX_SESSION_TURNS = 45;
+const LAZY_ROTATE_TURNS = 15;
+const LAZY_ROTATE_IDLE_MS = 5 * 60 * 1000;
 const MAX_SESSION_IDLE_MS = 24 * 3600 * 1000;
+const MAX_RECENT_CONTEXT_LINES = 8;
 const MAX_GROUP_BATCH_ITEMS = 8;
 const MAX_MSG_CHARS = 180;
 
@@ -195,7 +198,7 @@ function getSeenMemSet(convId) {
   return set;
 }
 
-function collectRecentContextLines(chatKey, items, convId, ownerQQ = "", maxHistory = 10) {
+function collectRecentContextLines(chatKey, items, convId, ownerQQ = "", maxHistory = MAX_RECENT_CONTEXT_LINES) {
   try {
     const recent = getRecentChatLog(chatKey, 30);
     if (!recent || recent.length === 0) return { lines: [], logIds: [] };
@@ -576,9 +579,11 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     const existing = getChatSession(chatKey);
 
     const personaChanged = Boolean(existing?.personaId && existing.personaId !== personaStamp);
+    const idleMs = existing?.lastActiveAt ? (Date.now() - existing.lastActiveAt) : 0;
     const shouldRotate = !existing?.conversationId
       || existing.turnCount >= MAX_SESSION_TURNS
-      || (Date.now() - existing.lastActiveAt) > MAX_SESSION_IDLE_MS;
+      || idleMs > MAX_SESSION_IDLE_MS
+      || (existing.turnCount >= LAZY_ROTATE_TURNS && idleMs > LAZY_ROTATE_IDLE_MS);
 
     let convId = null;
     let prevMaxStep = -1;
@@ -753,8 +758,8 @@ async function buildBridgePrompt({
     ...personaBlock,
   ];
 
-  // Inject up to 10 preceding chat messages (deduplicated against current batch and earlier turns)
-  const { lines: recentLines, logIds: seenLogIds } = collectRecentContextLines(chatKey, items, convId, ownerQQ, 10);
+  // Inject up to 8 preceding chat messages (deduplicated against current batch and earlier turns)
+  const { lines: recentLines, logIds: seenLogIds } = collectRecentContextLines(chatKey, items, convId, ownerQQ, MAX_RECENT_CONTEXT_LINES);
   if (recentLines.length > 0) {
     lines.push("[RECENT_CONTEXT 触发前最近消息]", ...recentLines);
   }
