@@ -14,6 +14,7 @@ import {
   getChatSession,
   getRecentChatLog,
   getUserProfile,
+  isSelfMemoryCandidate,
   parseMemoryCommand,
   purgeChatLogMessages,
   saveMemory,
@@ -821,9 +822,11 @@ async function buildBridgePrompt({
       strictMatch: !includePersona,
       excludeDiary: true,
     });
+    const currentCfg = loadConfig();
     const mems = rawMems
       .filter((m) => {
         if (seenMemSet && seenMemSet.has(m.id)) return false;
+        if (isSelfMemoryCandidate(m, { selfId, cfg: currentCfg })) return false;
         const scopeUidMatch = String(m.scope || "").match(/^(?:user|private):(\d{5,15})$/);
         const targetUid = String(m.about_qq || (scopeUidMatch ? scopeUidMatch[1] : "")).trim();
         if (targetUid) {

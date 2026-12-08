@@ -4,7 +4,7 @@
 
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { getDataDir } from "./config.mjs";
+import { getDataDir, loadConfig } from "./config.mjs";
 import {
   bufferToFloat32,
   cosineSimilarity,
@@ -561,6 +561,48 @@ function enrichMemoryRow(r, now = Date.now()) {
   };
 }
 
+export function isSelfMemoryCandidate(item = {}, opts = {}) {
+  const cfg = opts.cfg || loadConfig();
+  const botQQs = new Set(
+    [opts.selfId, cfg?.botQQ, "bot"]
+      .map((x) => String(x || "").trim())
+      .filter(Boolean),
+  );
+  const botName = String(cfg?.botName || "").trim().toLowerCase();
+  const cleanScope = String(item?.scope || "").trim();
+  const mScope = cleanScope.match(/^(?:user|private):(.+)$/);
+  const targetQQ = String(item?.aboutQQ || item?.about_qq || (mScope ? mScope[1] : "")).trim();
+
+  if (targetQQ && botQQs.has(targetQQ)) {
+    return true;
+  }
+  // If explicitly about another real user QQ (not the bot), allow it even if names collide
+  if (targetQQ && /^\d{5,15}$/.test(targetQQ) && !botQQs.has(targetQQ)) {
+    return false;
+  }
+
+  const selfLabels = new Set(["本喵", "本大小姐", "我", "[我]", "自己", "机器人", "bot"]);
+  if (botName && botName.length >= 2) selfLabels.add(botName);
+
+  const normSubj = String(item?.subject || "").trim().toLowerCase();
+  const normAbout = String(item?.aboutName || item?.about_name || "").trim().toLowerCase();
+  if ((normSubj && selfLabels.has(normSubj)) || (normAbout && selfLabels.has(normAbout))) {
+    return true;
+  }
+
+  const cleanContent = String(item?.content || "").trim();
+  if (cleanContent) {
+    const lowContent = cleanContent.toLowerCase();
+    if (botName && botName.length >= 2 && (lowContent.startsWith(botName) || lowContent.startsWith(`机器人${botName}`))) {
+      return true;
+    }
+    if (/^(?:本喵|本大小姐|\[我\]|机器人|我(?:自称|是|喜欢|讨厌|不愿|设定|人设))/.test(cleanContent)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function saveMemory({
   scope = "global",
   subject = "",
@@ -579,6 +621,9 @@ export function saveMemory({
   }
   if (!isOwner && looksLikeRuleMemory(cleanContent)) {
     return { ok: false, blocked: true, reason: "规则或指令类内容不会写入长期记忆" };
+  }
+  if (isSelfMemoryCandidate({ scope, subject, content: cleanContent, aboutQQ, aboutName })) {
+    return { ok: false, blocked: true, reason: "不会为机器人自身写入长期记忆" };
   }
   const cleanScope = String(scope || "global").trim();
   const mScope = cleanScope.match(/^(?:user|private):(.+)$/);
