@@ -6,14 +6,16 @@
   <title>Hepcat Bot · 控制台</title>
   <style>
     :root {
-      --bg: var(--color-background-primary, #0c0d16);
-      --panel: var(--color-background-secondary, #131524);
-      --panel-2: rgba(255, 255, 255, 0.03);
-      --panel-3: rgba(139, 92, 246, 0.07);
-      --text: var(--color-text-primary, #eef0fb);
-      --muted: var(--color-text-secondary, #9aa0bd);
-      --border: var(--color-border-primary, rgba(165, 180, 252, 0.14));
-      --border-hi: rgba(167, 139, 250, 0.42);
+      color-scheme: dark;
+      --bg: #0b0d17;
+      --panel: #131626;
+      --panel-2: rgba(255, 255, 255, 0.032);
+      --panel-3: rgba(139, 92, 246, 0.08);
+      --input-bg: rgba(8, 10, 20, 0.62);
+      --text: #eef0fb;
+      --muted: #98a0be;
+      --border: rgba(148, 163, 220, 0.14);
+      --border-hi: rgba(167, 139, 250, 0.48);
       --accent: #8b5cf6;
       --accent-2: #ec4899;
       --gold: #f5b942;
@@ -24,7 +26,12 @@
       --radius-sm: 10px;
       --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     }
-    * { box-sizing: border-box; }
+    * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: rgba(139, 92, 246, 0.35) transparent; }
+    *::-webkit-scrollbar { width: 6px; height: 6px; }
+    *::-webkit-scrollbar-track { background: transparent; }
+    *::-webkit-scrollbar-thumb { background: rgba(148, 163, 220, 0.22); border-radius: 999px; }
+    *::-webkit-scrollbar-thumb:hover { background: rgba(167, 139, 250, 0.48); }
+    *::-webkit-scrollbar-corner { background: transparent; }
     html, body { margin: 0; padding: 0; height: auto; overflow-x: hidden; overflow-y: auto; background: var(--bg); color: var(--text); font-family: var(--font); font-size: 13px; line-height: 1.5; }
     body {
       padding: 28px 16px 28px 16px;
@@ -33,16 +40,21 @@
         radial-gradient(480px 220px at 92% -8%, rgba(236, 72, 153, 0.10), transparent 70%);
     }
     .input, select.input {
-      background: rgba(255, 255, 255, 0.05);
+      background: var(--input-bg);
       color: var(--text);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: 9px;
       padding: 6px 10px;
       font-size: 12px;
       outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
     }
-    .input:focus, select.input:focus { border-color: var(--border-hi); }
-    select.input option { background: #131524; color: #eef0fb; }
+    .input:focus, select.input:focus {
+      border-color: var(--border-hi);
+      box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.16);
+      background: rgba(10, 12, 24, 0.82);
+    }
+    select option, select optgroup { background: #141728; color: #eef0fb; }
     .app { max-width: 1120px; margin: 0 auto; padding-top: 6px; display: flex; flex-direction: column; gap: 14px; }
     .shell { display: grid; grid-template-columns: 204px minmax(0, 1fr); gap: 16px; align-items: start; }
     .sidebar {
@@ -335,14 +347,66 @@
 
     /* Controls */
     .field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
-    input[type="text"], input[type="number"], input[type="time"], select, textarea {
-      width: 100%; background: rgba(0, 0, 0, 0.28); color: var(--text);
-      border: 1px solid var(--border); border-radius: 9px; padding: 7px 10px;
-      font-family: inherit; font-size: 12.5px; outline: none; transition: border-color 0.15s;
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]),
+    select,
+    textarea {
+      width: 100%;
+      background: var(--input-bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 7px 10px;
+      font-family: inherit;
+      font-size: 12.5px;
+      outline: none;
+      appearance: none;
+      -webkit-appearance: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
     }
-    input:focus, select:focus, textarea:focus { border-color: var(--border-hi); }
+    select {
+      padding-right: 28px;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2398a0be' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 9px center;
+      cursor: pointer;
+    }
+    input::placeholder, textarea::placeholder { color: rgba(152, 160, 190, 0.52); }
+    input:focus, select:focus, textarea:focus {
+      border-color: var(--border-hi);
+      box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.16);
+      background-color: rgba(10, 12, 24, 0.84);
+    }
+    input:-webkit-autofill,
+    input:-webkit-autofill:hover,
+    input:-webkit-autofill:focus {
+      -webkit-text-fill-color: var(--text);
+      -webkit-box-shadow: 0 0 0 1000px #0d1020 inset;
+      transition: background-color 5000s ease-in-out 0s;
+    }
     textarea { min-height: 92px; resize: vertical; line-height: 1.55; }
-    input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(148, 163, 220, 0.18);
+      outline: none;
+      cursor: pointer;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #a78bfa, #ec4899);
+      border: 2px solid #131626;
+      box-shadow: 0 0 10px rgba(139, 92, 246, 0.55);
+      cursor: pointer;
+      transition: transform 0.14s ease;
+    }
+    input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
     .check { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text); cursor: pointer; user-select: none; }
     .check input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
 
