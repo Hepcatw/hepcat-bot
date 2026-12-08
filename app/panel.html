@@ -1283,7 +1283,7 @@
             <button id="hookAccountApplyBtn" class="btn primary sm">切换并同步配置</button>
           </div>
         </div>
-        <div class="muted" style="font-size:12px">自动扫描 SnowLuma 配置目录下的 <span class="mono">onebot_&lt;QQ&gt;.json</span> 账号，切换后会自动更新 <span class="mono">botQQ</span> 并同步 OneBot Token/端口。</div>
+        <div class="muted" style="font-size:12px">自动扫描 SnowLuma 配置目录下的 <span class="mono">onebot_&lt;QQ&gt;.json</span> 账号。切换后会开启<b>独占 Hook</b>：锁定 <span class="mono">botQQ</span>、自动关闭其他 QQ 的 OneBot 端口（带备份），且网关会硬拦截非目标 QQ 的所有事件。</div>
       </div>
 
     </div>
@@ -2277,11 +2277,16 @@
       if (slBar) {
         const webuiOk = Boolean(sl.webuiAlive);
         const obOk = Boolean(data.connected || data.onebotConnected || sl.onebotConnected);
+        const mismatch = Boolean(data.accountMismatch);
         const loginLabel = sl.login?.user_id ? `${sl.login.nickname || ''} (${sl.login.user_id})` : '';
+        const mismatchPill = mismatch
+          ? `<span class="pill" style="background:rgba(251,113,133,0.18);border:1px solid rgba(251,113,133,0.55);color:#fda4af">⚠ 端口账号不匹配（在线 ${data.login?.user_id} ≠ 目标 ${cfg.botQQ}），已拦截响应 · 请重启 SnowLuma</span>`
+          : '';
         slBar.innerHTML = `
           <span class="pill" style="background:${webuiOk ? 'rgba(52,211,153,0.12)' : 'rgba(251,113,133,0.12)'};border:1px solid ${webuiOk ? 'rgba(52,211,153,0.35)' : 'rgba(251,113,133,0.35)'};color:${webuiOk ? '#34d399' : '#fb7185'}">● SnowLuma WebUI: ${webuiOk ? '运行中' : '未运行'}</span>
           <span class="pill" style="background:${obOk ? 'rgba(52,211,153,0.12)' : 'rgba(251,191,36,0.12)'};border:1px solid ${obOk ? 'rgba(52,211,153,0.35)' : 'rgba(251,191,36,0.35)'};color:${obOk ? '#34d399' : '#fbbf24'}">● OneBot 网关: ${obOk ? ('已连接 ' + loginLabel) : '未连接/待检测'}</span>
-          <span class="pill" style="background:rgba(139,92,246,0.12);border:1px solid rgba(139,92,246,0.35);color:#c4b5fd">当前 Hook: ${data.config?.botQQ || sl.login?.user_id || '未设置'}</span>
+          <span class="pill" style="background:rgba(139,92,246,0.12);border:1px solid rgba(139,92,246,0.35);color:#c4b5fd">独占 Hook: ${data.config?.botQQ || sl.login?.user_id || '未设置'}</span>
+          ${mismatchPill}
         `;
       }
       if ($('ovChain') && slBar) $('ovChain').innerHTML = slBar.innerHTML;
@@ -2777,7 +2782,9 @@
       if ($('groupListBox')) $('groupListBox').innerHTML = '<div class="muted" style="padding:8px">已切换账号，点击「刷新群列表」拉取新账号的群聊。</div>';
       if ($('groupListMeta')) $('groupListMeta').textContent = `已切换到账号 ${qq}，点击「刷新群列表」拉取该账号已加群聊。`;
       await refreshStatus();
-      toast((cfgRes?.ok || slRes?.ok) ? `已切换到账号 ${qq}（群白名单与权限已自动隔离）` : (slRes?.message || '切换失败'), !(cfgRes?.ok || slRes?.ok));
+      const disabledCount = Array.isArray(slRes?.disabledOthers) ? slRes.disabledOthers.length : 0;
+      const extraHint = disabledCount > 0 ? `，已关闭其他 ${disabledCount} 个账号的 OneBot 端口（如 SnowLuma 在运行请重启生效）` : '';
+      toast((cfgRes?.ok || slRes?.ok) ? `已独占 Hook 账号 ${qq}${extraHint}` : (slRes?.message || '切换失败'), !(cfgRes?.ok || slRes?.ok));
     });
 
     // Joined groups & whitelist manager

@@ -636,9 +636,14 @@ async function collectStatusSnapshot() {
     buildGroupMetaMap(conn, groupSet),
   ]);
 
+  const accountMismatch = Boolean(
+    cfg.botQQ && login?.user_id && String(login.user_id).trim() !== String(cfg.botQQ).trim(),
+  );
+
   return {
     ok: true,
     onebotConnected: Boolean(login),
+    accountMismatch,
     login,
     onebotError,
     httpUrl: conn.httpUrl,

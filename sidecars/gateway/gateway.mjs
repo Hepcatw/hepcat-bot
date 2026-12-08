@@ -72,6 +72,7 @@ const MAX_GROUP_BATCH_ITEMS = 8;
 const MAX_MSG_CHARS = 180;
 
 let selfId = "";
+let lastMismatchLogAt = 0;
 let reconnectDelayMs = 2000;
 let lastOwnerActivityAt = Date.now();
 let lastProactiveAt = 0;
@@ -1292,8 +1293,21 @@ async function flushGroupBuffer(groupId) {
 
 async function handleOneBotEvent(evt) {
   if (!evt || typeof evt !== "object") return;
-  if (evt.self_id && !selfId) {
-    selfId = String(evt.self_id);
+  const evtSelfId = evt.self_id ? String(evt.self_id).trim() : "";
+  const guardCfg = loadConfig();
+  const expectedBotQQ = String(guardCfg?.botQQ || "").trim();
+  if (expectedBotQQ && /^\d{5,15}$/.test(expectedBotQQ)) {
+    if (evtSelfId && evtSelfId !== expectedBotQQ) {
+      const now = Date.now();
+      if (now - lastMismatchLogAt > 30000) {
+        lastMismatchLogAt = now;
+        log(`[Account Guard] Ignored event from QQ ${evtSelfId} (expected botQQ=${expectedBotQQ}).`);
+      }
+      return;
+    }
+    selfId = expectedBotQQ;
+  } else if (evtSelfId && !selfId) {
+    selfId = evtSelfId;
   }
 
   if (evt.post_type === "notice" && evt.notice_type === "group_increase") {
@@ -1748,8 +1762,15 @@ async function connectLoop() {
   const conn = resolveOneBotConnection(cfg);
   try {
     const info = await getLoginInfo(conn);
-    if (info?.user_id) selfId = String(info.user_id);
-    log(`OneBot HTTP OK (botQQ=${selfId || "unknown"}, nickname=${info?.nickname || ""})`);
+    const expectedBotQQ = String(cfg?.botQQ || "").trim();
+    const onlineQQ = info?.user_id ? String(info.user_id).trim() : "";
+    if (expectedBotQQ && onlineQQ && onlineQQ !== expectedBotQQ) {
+      log(`[Account Guard] WARNING: OneBot HTTP returned QQ ${onlineQQ}, but botQQ is locked to ${expectedBotQQ}. All events from ${onlineQQ} will be ignored.`);
+      selfId = expectedBotQQ;
+    } else {
+      if (onlineQQ) selfId = onlineQQ;
+      log(`OneBot HTTP OK (botQQ=${selfId || "unknown"}, nickname=${info?.nickname || ""})`);
+    }
   } catch (err) {
     log(`OneBot HTTP probe pending (${err?.message || String(err)})`);
   }

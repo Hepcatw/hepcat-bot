@@ -263,18 +263,24 @@ export function resolveOneBotConnection(cfg = loadConfig()) {
     const candidateFiles = [];
     const botQQ = String(cfg.botQQ || "").trim();
     if (botQQ && /^\d{5,15}$/.test(botQQ)) {
-      candidateFiles.push(path.join(slConfigDir, `onebot_${botQQ}.json`));
-    }
-    try {
-      if (fs.existsSync(slConfigDir)) {
-        for (const ent of fs.readdirSync(slConfigDir, { withFileTypes: true })) {
-          if (ent.isFile() && /^onebot_\d+\.json$/.test(ent.name)) {
-            candidateFiles.push(path.join(slConfigDir, ent.name));
+      const dedicated = path.join(slConfigDir, `onebot_${botQQ}.json`);
+      candidateFiles.push(dedicated);
+      // Only fall back to base onebot.json if dedicated file doesn't exist; never hijack another QQ's config
+      if (!fs.existsSync(dedicated)) {
+        candidateFiles.push(path.join(slConfigDir, "onebot.json"));
+      }
+    } else {
+      try {
+        if (fs.existsSync(slConfigDir)) {
+          for (const ent of fs.readdirSync(slConfigDir, { withFileTypes: true })) {
+            if (ent.isFile() && /^onebot_\d+\.json$/.test(ent.name)) {
+              candidateFiles.push(path.join(slConfigDir, ent.name));
+            }
           }
         }
-      }
-    } catch {}
-    candidateFiles.push(path.join(slConfigDir, "onebot.json"));
+      } catch {}
+      candidateFiles.push(path.join(slConfigDir, "onebot.json"));
+    }
 
     for (const onebotJsonPath of candidateFiles) {
       try {

@@ -238,10 +238,48 @@ export function autoConfigureSnowLuma(cfg = {}, options = {}) {
   fs.writeFileSync(tmpPath, `${JSON.stringify(updated, null, 2)}\n`, "utf8");
   fs.renameSync(tmpPath, targetPath);
 
+  // Exclusive Hook mode: when a specific botQQ is selected, disable OneBot servers
+  // on all other onebot_<otherQQ>.json (and base onebot.json) so other logged-in QQ accounts
+  // can never hijack the same OneBot port.
+  const disabledOthers = [];
+  if (targetQQ && /^\d{5,15}$/.test(targetQQ) && options.exclusive !== false) {
+    const otherFiles = [
+      ...listSnowLumaAccountConfigs(paths.configDir).filter((a) => a.qq !== targetQQ).map((a) => a.path),
+    ];
+    if (fs.existsSync(paths.onebotJsonPath) && path.resolve(paths.onebotJsonPath) !== path.resolve(targetPath)) {
+      otherFiles.push(paths.onebotJsonPath);
+    }
+    for (const otherPath of otherFiles) {
+      try {
+        const obj = readJsonOrNull(otherPath);
+        if (!obj || typeof obj !== "object") continue;
+        const hasServers = (Array.isArray(obj?.networks?.httpServers) && obj.networks.httpServers.length > 0)
+          || (Array.isArray(obj?.networks?.wsServers) && obj.networks.wsServers.length > 0);
+        if (!hasServers) continue;
+        const bak = `${otherPath}.bak-exclusive-${Date.now()}`;
+        fs.copyFileSync(otherPath, bak);
+        const cleared = {
+          ...obj,
+          networks: {
+            ...(obj.networks || {}),
+            httpServers: [],
+            wsServers: [],
+          },
+        };
+        const t = `${otherPath}.tmp.${process.pid}`;
+        fs.writeFileSync(t, `${JSON.stringify(cleared, null, 2)}\n`, "utf8");
+        fs.renameSync(t, otherPath);
+        disabledOthers.push(path.basename(otherPath));
+      } catch {}
+    }
+  }
+
   const endpoints = extractEndpointsFromOneBotJson(updated);
   return {
     ok: true,
     targetPath,
+    targetQQ: targetQQ || null,
+    disabledOthers,
     httpUrl: endpoints.http?.url || null,
     wsUrl: endpoints.ws?.url || null,
   };
