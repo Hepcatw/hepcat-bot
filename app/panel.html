@@ -503,7 +503,7 @@
     }
     .persona-card:hover { border-color: var(--border-hi); }
     .persona-card.active { border-color: var(--accent); background: rgba(139, 92, 246, 0.13); }
-    .sticker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; max-height: 300px; overflow-y: auto; padding-right: 4px; }
+    .sticker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; max-height: 440px; overflow-y: auto; padding-right: 4px; }
     .sticker-item {
       border: 1px solid var(--border); border-radius: 10px; padding: 6px;
       background: var(--panel-2); text-align: center; cursor: pointer; transition: border-color 0.15s;
@@ -2331,13 +2331,20 @@
       await refreshStatus();
       toast('表情发送概率已保存');
     });
-    async function renderStickers() {
+    let stickerOffset = 0;
+    async function renderStickers(append = false) {
       const q = ($('stickerQuery')?.value || '').trim();
-      const res = await callTool('qq_sticker_list', { query: q, limit: 80 });
       const grid = $('stickerGrid');
-      grid.innerHTML = '';
+      if (!append) {
+        stickerOffset = 0;
+        grid.innerHTML = '<div class="muted">正在加载表情包预览…</div>';
+      } else {
+        grid.querySelector('.sticker-load-more')?.remove();
+      }
+      const res = await callTool('qq_sticker_list', { query: q, limit: 36, offset: stickerOffset, includePreview: true });
+      if (!append) grid.innerHTML = '';
       const list = res?.stickers || [];
-      if (list.length === 0) {
+      if (!append && list.length === 0) {
         grid.innerHTML = '<div class="muted">没有匹配的表情包</div>';
         return;
       }
@@ -2346,7 +2353,11 @@
         item.className = 'sticker-item';
         item.title = `点击复制 :${s.name}:`;
         if (s.previewDataUri) {
-          const img = document.createElement('img'); img.src = s.previewDataUri; img.alt = s.name; item.appendChild(img);
+          const img = document.createElement('img');
+          img.src = s.previewDataUri;
+          img.alt = s.name;
+          img.loading = 'lazy';
+          item.appendChild(img);
         }
         const nm = document.createElement('div'); nm.className = 'sticker-name'; nm.textContent = s.name; item.appendChild(nm);
         item.addEventListener('click', () => {
@@ -2354,6 +2365,16 @@
           toast(`已复制 :${s.name}:`);
         });
         grid.appendChild(item);
+      }
+      stickerOffset += list.length;
+      if (res?.hasMore) {
+        const more = document.createElement('button');
+        more.className = 'btn sm sticker-load-more';
+        more.style.gridColumn = '1 / -1';
+        more.style.justifyContent = 'center';
+        more.textContent = `加载更多（已显示 ${stickerOffset} / ${res.total || '?'}）`;
+        more.addEventListener('click', () => renderStickers(true));
+        grid.appendChild(more);
       }
     }
     function renderStolenTags(summary) {
@@ -2381,12 +2402,12 @@
         bar.appendChild(chip);
       }
     }
-    $('loadStickersBtn').addEventListener('click', renderStickers);
+    $('loadStickersBtn').addEventListener('click', () => renderStickers(false));
     $('listStolenTagsBtn')?.addEventListener('click', async () => {
-      const res = await callTool('qq_sticker_list', { query: '', limit: 1 });
+      const res = await callTool('qq_sticker_list', { query: '', limit: 1, includePreview: false });
       renderStolenTags(res?.customTagSummary);
     });
-    $('stickerQuery').addEventListener('keydown', (e) => { if (e.key === 'Enter') renderStickers(); });
+    $('stickerQuery').addEventListener('keydown', (e) => { if (e.key === 'Enter') renderStickers(false); });
 
     $('slStartBtn').addEventListener('click', async () => {
       const r = await callTool('qq_snowluma_start', {});

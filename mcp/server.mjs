@@ -267,6 +267,8 @@ const TOOLS = [
       properties: {
         query: { type: "string" },
         limit: { type: "integer" },
+        offset: { type: "integer" },
+        includePreview: { type: "boolean" },
       },
     },
     _meta: APP_CALLABLE_META,
@@ -816,8 +818,43 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "qq_sticker_list") {
-    const list = listStickers(args.query || "", args.limit || 30);
-    return { ok: true, count: list.length, stickers: list, customTagSummary: summarizeCustomStickerTags() };
+    const query = String(args.query || "").trim();
+    const limit = Math.max(1, Math.min(80, Number(args.limit) || 36));
+    const offset = Math.max(0, Number(args.offset) || 0);
+    const all = listStickers(query, 200);
+    const slice = all.slice(offset, offset + limit);
+    const includePreview = args.includePreview !== false;
+    const stickers = slice.map((s) => {
+      if (!includePreview) return s;
+      let previewDataUri = "";
+      try {
+        let fp = s.filePath || "";
+        if (!fp && typeof s.url === "string" && s.url.startsWith("file://")) {
+          fp = fileURLToPath(s.url);
+        }
+        if (fp && fs.existsSync(fp)) {
+          const st = fs.statSync(fp);
+          if (st.size > 0 && st.size <= 512 * 1024) {
+            const ext = path.extname(fp).toLowerCase();
+            const mime = ext === ".gif" ? "image/gif"
+              : ext === ".webp" ? "image/webp"
+              : (ext === ".jpg" || ext === ".jpeg") ? "image/jpeg"
+              : "image/png";
+            previewDataUri = `data:${mime};base64,${fs.readFileSync(fp).toString("base64")}`;
+          }
+        }
+      } catch {}
+      return { ...s, previewDataUri };
+    });
+    return {
+      ok: true,
+      total: all.length,
+      offset,
+      count: stickers.length,
+      hasMore: offset + stickers.length < all.length,
+      stickers,
+      customTagSummary: summarizeCustomStickerTags(),
+    };
   }
 
   if (name === "qq_sticker_send") {
