@@ -2607,7 +2607,7 @@
       } else {
         grid.querySelector('.sticker-load-more')?.remove();
       }
-      const res = await callTool('qq_sticker_list', { query: q, limit: 36, offset: stickerOffset, includePreview: true });
+      const res = await callTool('qq_sticker_list', { query: q, limit: 24, offset: stickerOffset, includePreview: true });
       if (!append) grid.innerHTML = '';
       const list = res?.stickers || [];
       if (!append && list.length === 0) {
@@ -2665,7 +2665,7 @@
         });
         grid.appendChild(item);
       }
-      stickerOffset += list.length;
+      stickerOffset = Number.isFinite(Number(res?.nextOffset)) ? Number(res.nextOffset) : (stickerOffset + list.length);
       if (res?.hasMore) {
         const more = document.createElement('button');
         more.className = 'btn sm sticker-load-more';

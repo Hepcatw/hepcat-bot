@@ -819,13 +819,20 @@ async function handleToolCall(name, args = {}) {
 
   if (name === "qq_sticker_list") {
     const query = String(args.query || "").trim();
-    const limit = Math.max(1, Math.min(80, Number(args.limit) || 36));
+    const limit = Math.max(1, Math.min(48, Number(args.limit) || 24));
     const offset = Math.max(0, Number(args.offset) || 0);
     const all = listStickers(query, 500);
-    const slice = all.slice(offset, offset + limit);
     const includePreview = args.includePreview !== false;
-    const stickers = slice.map((s) => {
-      if (!includePreview) return s;
+    const MAX_PREVIEW_CHARS_PER_PAGE = 1_200_000; // Keep JSON-RPC frame well under host line-length limit
+    let previewCharsUsed = 0;
+    const stickers = [];
+
+    for (let i = offset; i < all.length && stickers.length < limit; i++) {
+      const s = all[i];
+      if (!includePreview) {
+        stickers.push(s);
+        continue;
+      }
       let previewDataUri = "";
       try {
         let fp = s.filePath || "";
@@ -834,24 +841,32 @@ async function handleToolCall(name, args = {}) {
         }
         if (fp && fs.existsSync(fp)) {
           const st = fs.statSync(fp);
-          if (st.size > 0 && st.size <= 4 * 1024 * 1024) {
+          if (st.size > 0 && st.size <= 1.2 * 1024 * 1024) {
+            const estChars = Math.ceil(st.size * 1.37) + 40;
+            if (stickers.length > 0 && previewCharsUsed + estChars > MAX_PREVIEW_CHARS_PER_PAGE) {
+              break;
+            }
             const ext = path.extname(fp).toLowerCase();
             const mime = ext === ".gif" ? "image/gif"
               : ext === ".webp" ? "image/webp"
               : (ext === ".jpg" || ext === ".jpeg") ? "image/jpeg"
               : "image/png";
             previewDataUri = `data:${mime};base64,${fs.readFileSync(fp).toString("base64")}`;
+            previewCharsUsed += previewDataUri.length;
           }
         }
       } catch {}
-      return { ...s, previewDataUri };
-    });
+      stickers.push({ ...s, previewDataUri });
+    }
+
+    const nextOffset = offset + stickers.length;
     return {
       ok: true,
       total: all.length,
       offset,
+      nextOffset,
       count: stickers.length,
-      hasMore: offset + stickers.length < all.length,
+      hasMore: nextOffset < all.length,
       stickers,
       customTagSummary: summarizeCustomStickerTags(),
     };
@@ -1086,6 +1101,18 @@ async function handleToolCall(name, args = {}) {
   throw new Error(`Unknown tool: ${name}`);
 }
 
+function stripHeavyFieldsForText(value) {
+  if (!value || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(stripHeavyFieldsForText);
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (k === "previewDataUri" || k === "avatars") continue;
+    if (k === "avatar" && typeof v === "string" && v.startsWith("data:")) continue;
+    out[k] = stripHeavyFieldsForText(v);
+  }
+  return out;
+}
+
 function sendResponse(id, result) {
   process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
 }
@@ -1151,8 +1178,9 @@ rl.on("line", async (line) => {
       });
     } else if (method === "tools/call") {
       const out = await handleToolCall(params?.name, params?.arguments || {});
+      const lightText = JSON.stringify(stripHeavyFieldsForText(out));
       sendResponse(id, {
-        content: [{ type: "text", text: JSON.stringify(out, null, 2) }],
+        content: [{ type: "text", text: lightText }],
         structuredContent: out,
       });
     } else {
