@@ -821,7 +821,7 @@ async function handleToolCall(name, args = {}) {
     const query = String(args.query || "").trim();
     const limit = Math.max(1, Math.min(80, Number(args.limit) || 36));
     const offset = Math.max(0, Number(args.offset) || 0);
-    const all = listStickers(query, 200);
+    const all = listStickers(query, 500);
     const slice = all.slice(offset, offset + limit);
     const includePreview = args.includePreview !== false;
     const stickers = slice.map((s) => {
@@ -834,7 +834,7 @@ async function handleToolCall(name, args = {}) {
         }
         if (fp && fs.existsSync(fp)) {
           const st = fs.statSync(fp);
-          if (st.size > 0 && st.size <= 512 * 1024) {
+          if (st.size > 0 && st.size <= 4 * 1024 * 1024) {
             const ext = path.extname(fp).toLowerCase();
             const mime = ext === ".gif" ? "image/gif"
               : ext === ".webp" ? "image/webp"
