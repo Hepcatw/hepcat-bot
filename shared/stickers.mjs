@@ -76,6 +76,30 @@ const SEMANTIC_ALIASES = {
 };
 
 let cachedBuiltin = null;
+let cachedReverseAliasMap = null;
+
+function getReverseAliasMap() {
+  if (cachedReverseAliasMap) return cachedReverseAliasMap;
+  const map = new Map();
+  for (const [alias, targets] of Object.entries(SEMANTIC_ALIASES)) {
+    if (!Array.isArray(targets)) continue;
+    for (const target of targets) {
+      if (!map.has(target)) map.set(target, []);
+      map.get(target).push(alias);
+    }
+  }
+  cachedReverseAliasMap = map;
+  return map;
+}
+
+export function getStickerSemanticTags(sticker) {
+  if (!sticker) return [];
+  if (sticker.source === "custom") {
+    return [...new Set(String(sticker.tags || "").split(/[\s,，、]+/).map((t) => t.trim()).filter(Boolean))];
+  }
+  const rev = getReverseAliasMap();
+  return [...(rev.get(sticker.name) || [])];
+}
 
 function loadStickerIndexMeta() {
   const indexPath = path.join(BUILTIN_STICKERS_DIR, "stickers_index.json");
@@ -297,11 +321,21 @@ export function listStickers(tagQuery = "", limit = 80) {
   const safeLimit = Math.max(1, Math.min(500, Number(limit) || 80));
   const clean = String(tagQuery || "").trim().toLowerCase();
 
-  const customs = listCustomStickers(clean, safeLimit);
-  const builtins = loadBuiltinStickers().filter((b) => {
-    if (!clean) return true;
-    return b.name.toLowerCase().includes(clean) || b.tags.toLowerCase().includes(clean);
-  });
+  const customs = listCustomStickers(clean, safeLimit).map((c) => ({
+    ...c,
+    matchedTags: getStickerSemanticTags(c),
+  }));
+  const builtins = loadBuiltinStickers()
+    .map((b) => ({
+      ...b,
+      matchedTags: getStickerSemanticTags(b),
+    }))
+    .filter((b) => {
+      if (!clean) return true;
+      return b.name.toLowerCase().includes(clean)
+        || b.tags.toLowerCase().includes(clean)
+        || b.matchedTags.some((t) => t.toLowerCase().includes(clean));
+    });
 
   return [...customs, ...builtins].slice(0, safeLimit);
 }
