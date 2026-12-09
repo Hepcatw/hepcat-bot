@@ -1072,7 +1072,7 @@
           <label class="field">QQ 号<input id="profUserId" type="text" /></label>
           <label class="field">昵称<input id="profNick" type="text" /></label>
           <label class="field">关系<input id="profRel" type="text" /></label>
-          <label class="field">印象备注<input id="profImp" type="text" /></label>
+          <label class="field" style="grid-column:1 / -1;">印象备注<textarea id="profImp" style="min-height:56px;"></textarea></label>
         </div>
         <ul id="profileList" class="list"><li class="muted">暂无人物档案</li></ul>
       </div>
@@ -1619,6 +1619,13 @@
       });
     }
 
+    function fillProfileForm(p) {
+      if ($('profUserId')) $('profUserId').value = p.user_id || '';
+      if ($('profNick')) $('profNick').value = p.nickname || '';
+      if ($('profRel')) $('profRel').value = p.relationship || '';
+      if ($('profImp')) $('profImp').value = p.impression || '';
+    }
+
     function renderGroupedMemories(memories, profiles, ownerQQ) {
       const container = $('memGroups');
       if (!container) return;
@@ -2132,10 +2139,7 @@
             li.style.cursor = 'pointer';
             li.title = '点击填入上方编辑框';
             li.addEventListener('click', () => {
-              if ($('profUserId')) $('profUserId').value = p.user_id || '';
-              if ($('profNick')) $('profNick').value = p.nickname || '';
-              if ($('profRel')) $('profRel').value = p.relationship || '';
-              if ($('profImp')) $('profImp').value = p.impression || '';
+              fillProfileForm(p);
             });
             const l = document.createElement('span');
             l.className = 'row';
@@ -2161,6 +2165,74 @@
               toast(`已删除 ${p.nickname || p.user_id} 的档案`);
             });
             rWrap.appendChild(r);
+            const editorWrap = document.createElement('div');
+            editorWrap.style.cssText = 'display:none; width:100%; margin-top:6px;';
+            const editBtn = document.createElement('button');
+            editBtn.className = 'btn sm';
+            editBtn.textContent = '编辑';
+            editBtn.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              if (editorWrap.style.display !== 'none') return;
+              editorWrap.innerHTML = '';
+              const nickIn = document.createElement('input');
+              nickIn.type = 'text';
+              nickIn.value = p.nickname || '';
+              nickIn.placeholder = '昵称';
+              const relIn = document.createElement('input');
+              relIn.type = 'text';
+              relIn.value = p.relationship || '';
+              relIn.placeholder = '关系';
+              relIn.style.marginTop = '5px';
+              const impIn = document.createElement('textarea');
+              impIn.value = p.impression || '';
+              impIn.placeholder = '印象备注';
+              impIn.style.cssText = 'margin-top:5px; min-height:56px; resize:vertical;';
+              const btns = document.createElement('div');
+              btns.className = 'row';
+              btns.style.marginTop = '6px';
+              const saveBtn = document.createElement('button');
+              saveBtn.className = 'btn sm';
+              saveBtn.textContent = '保存';
+              const cancelBtn = document.createElement('button');
+              cancelBtn.className = 'btn sm';
+              cancelBtn.textContent = '取消';
+              const closeEditor = () => {
+                editorWrap.style.display = 'none';
+                editorWrap.innerHTML = '';
+                l.style.display = '';
+                rWrap.style.display = '';
+                li.style.flexWrap = '';
+              };
+              cancelBtn.addEventListener('click', (e2) => {
+                e2.stopPropagation();
+                closeEditor();
+              });
+              saveBtn.addEventListener('click', async (e2) => {
+                e2.stopPropagation();
+                saveBtn.disabled = true;
+                await callTool('qq_profile_save', {
+                  userId: p.user_id,
+                  nickname: nickIn.value.trim(),
+                  relationship: relIn.value.trim(),
+                  impression: impIn.value.trim(),
+                  overwrite: true,
+                });
+                toast(`已更新 ${nickIn.value.trim() || p.user_id} 的档案`);
+                await refreshStatus();
+              });
+              btns.appendChild(saveBtn);
+              btns.appendChild(cancelBtn);
+              editorWrap.appendChild(nickIn);
+              editorWrap.appendChild(relIn);
+              editorWrap.appendChild(impIn);
+              editorWrap.appendChild(btns);
+              l.style.display = 'none';
+              rWrap.style.display = 'none';
+              li.style.flexWrap = 'wrap';
+              editorWrap.style.display = 'block';
+              impIn.focus();
+            });
+            rWrap.appendChild(editBtn);
             if (!ownerQQStr || String(p.user_id) !== ownerQQStr) {
               const banBtn = document.createElement('button');
               banBtn.className = 'btn sm';
@@ -2176,6 +2248,7 @@
             rWrap.appendChild(delBtn);
             li.appendChild(l);
             li.appendChild(rWrap);
+            li.appendChild(editorWrap);
             ul.appendChild(li);
           }
           details.appendChild(ul);

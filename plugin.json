@@ -1,7 +1,7 @@
 ﻿{
   "name": "hepcat-bot",
   "displayName": "Hepcat Bot",
-  "version": "1.4.4",
+  "version": "1.4.5",
   "description": "Lightweight Antigravity QQ Bot plugin (OneBot v11 / SnowLuma) with collapsible group/person memory & avatar UI, DeepSeek low-cost background memory distillation & smart chime-in filter, local CPU ONNX semantic vector search, two-step sticker stealing, instant poke-back, group welcome, free Open-Meteo weather/weekend countdown, and PreToolUse safety guardrails.",
   "logo": "assets/logo.png",
   "suggestedPrompts": [

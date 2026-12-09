@@ -505,20 +505,32 @@ export function listNoMemoryUsers() {
   });
 }
 
-export function saveUserProfile({ userId, nickname = "", impression = "", relationship = "" }) {
+export function saveUserProfile({ userId, nickname = "", impression = "", relationship = "", overwrite = false }) {
   const cleanId = String(userId || "").trim();
   if (!cleanId) throw new Error("userId is required");
   const db = getDb();
   const now = Date.now();
-  db.prepare(
-    `INSERT INTO user_profiles (user_id, nickname, impression, relationship, updated_at)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(user_id) DO UPDATE SET
-       nickname = CASE WHEN excluded.nickname != '' THEN excluded.nickname ELSE user_profiles.nickname END,
-       impression = CASE WHEN excluded.impression != '' THEN excluded.impression ELSE user_profiles.impression END,
-       relationship = CASE WHEN excluded.relationship != '' THEN excluded.relationship ELSE user_profiles.relationship END,
-       updated_at = excluded.updated_at`,
-  ).run(cleanId, String(nickname || ""), String(impression || ""), String(relationship || ""), now);
+  if (overwrite) {
+    db.prepare(
+      `INSERT INTO user_profiles (user_id, nickname, impression, relationship, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         nickname = excluded.nickname,
+         impression = excluded.impression,
+         relationship = excluded.relationship,
+         updated_at = excluded.updated_at`,
+    ).run(cleanId, String(nickname || ""), String(impression || ""), String(relationship || ""), now);
+  } else {
+    db.prepare(
+      `INSERT INTO user_profiles (user_id, nickname, impression, relationship, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         nickname = CASE WHEN excluded.nickname != '' THEN excluded.nickname ELSE user_profiles.nickname END,
+         impression = CASE WHEN excluded.impression != '' THEN excluded.impression ELSE user_profiles.impression END,
+         relationship = CASE WHEN excluded.relationship != '' THEN excluded.relationship ELSE user_profiles.relationship END,
+         updated_at = excluded.updated_at`,
+    ).run(cleanId, String(nickname || ""), String(impression || ""), String(relationship || ""), now);
+  }
   return db.prepare("SELECT * FROM user_profiles WHERE user_id = ?").get(cleanId);
 }
 

@@ -271,7 +271,7 @@ const TOOLS = [
   },
   {
     name: "qq_profile_save",
-    description: "Create or update a user's mini-dossier profile (impression, relationship).",
+    description: "Create or update a user's mini-dossier profile (impression, relationship). Set overwrite=true to also clear fields with empty strings.",
     inputSchema: {
       type: "object",
       properties: {
@@ -279,6 +279,7 @@ const TOOLS = [
         nickname: { type: "string" },
         impression: { type: "string" },
         relationship: { type: "string" },
+        overwrite: { type: "boolean" },
         delete: { type: "boolean" },
       },
       required: ["userId"],
