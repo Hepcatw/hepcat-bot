@@ -1761,28 +1761,7 @@
             left.appendChild(topLine);
             left.appendChild(body);
 
-            const actions = document.createElement('div');
-            actions.className = 'row';
-            if (m.tier !== 0) {
-              const permBtn = document.createElement('button');
-              permBtn.className = 'btn sm';
-              permBtn.textContent = '升永久';
-              permBtn.addEventListener('click', async () => {
-                await callTool('qq_memory_promote', { id: m.id, tier: 0 });
-                await refreshStatus();
-                toast('已设为永久记忆');
-              });
-              actions.appendChild(permBtn);
-            }
-            const delBtn = document.createElement('button');
-            delBtn.className = 'btn sm danger';
-            delBtn.textContent = '过时';
-            delBtn.addEventListener('click', async () => {
-              await callTool('qq_memory_supersede', { id: m.id });
-              await refreshStatus();
-              toast('已标为过时');
-            });
-            actions.appendChild(delBtn);
+            const actions = buildMemoryActions(m, body, async () => { await refreshStatus(); });
             item.appendChild(left);
             item.appendChild(actions);
             pBlock.appendChild(item);
@@ -1950,28 +1929,7 @@
               left.appendChild(topLine);
               left.appendChild(body);
 
-              const actions = document.createElement('div');
-              actions.className = 'row';
-              if (m.tier !== 0) {
-                const permBtn = document.createElement('button');
-                permBtn.className = 'btn sm';
-                permBtn.textContent = '升永久';
-                permBtn.addEventListener('click', async () => {
-                  await callTool('qq_memory_promote', { id: m.id, tier: 0 });
-                  await loadMemoryList(memListPage);
-                  toast('已设为永久记忆');
-                });
-                actions.appendChild(permBtn);
-              }
-              const delBtn = document.createElement('button');
-              delBtn.className = 'btn sm danger';
-              delBtn.textContent = '过时';
-              delBtn.addEventListener('click', async () => {
-                await callTool('qq_memory_supersede', { id: m.id });
-                await loadMemoryList(memListPage);
-                toast('已标为过时');
-              });
-              actions.appendChild(delBtn);
+              const actions = buildMemoryActions(m, body, async () => { await loadMemoryList(memListPage); });
 
               item.appendChild(left);
               item.appendChild(actions);
@@ -1991,6 +1949,91 @@
     $('memGroupFilter')?.addEventListener('change', () => loadMemoryList(memListPage));
     $('memListPrevBtn')?.addEventListener('click', () => { if (memListPage > 1) loadMemoryList(memListPage - 1); });
     $('memListNextBtn')?.addEventListener('click', () => loadMemoryList(memListPage + 1));
+
+    function buildMemoryActions(m, bodyEl, onChanged) {
+      const actions = document.createElement('div');
+      actions.className = 'row';
+
+      const showActions = () => {
+        actions.innerHTML = '';
+        const editBtn = document.createElement('button');
+        editBtn.className = 'btn sm';
+        editBtn.textContent = '编辑';
+        editBtn.addEventListener('click', () => startEdit());
+        actions.appendChild(editBtn);
+        if (m.tier !== 0) {
+          const permBtn = document.createElement('button');
+          permBtn.className = 'btn sm';
+          permBtn.textContent = '升永久';
+          permBtn.addEventListener('click', async () => {
+            await callTool('qq_memory_promote', { id: m.id, tier: 0 });
+            toast('已设为永久记忆');
+            await onChanged();
+          });
+          actions.appendChild(permBtn);
+        }
+        const delBtn = document.createElement('button');
+        delBtn.className = 'btn sm danger';
+        delBtn.textContent = '过时';
+        delBtn.addEventListener('click', async () => {
+          await callTool('qq_memory_supersede', { id: m.id });
+          toast('已标为过时');
+          await onChanged();
+        });
+        actions.appendChild(delBtn);
+      };
+
+      const startEdit = () => {
+        const ta = document.createElement('textarea');
+        ta.value = m.content || '';
+        ta.spellcheck = false;
+        ta.style.cssText = 'width:100%; min-height:64px; resize:vertical; font:inherit; margin-top:4px;';
+        bodyEl.style.display = 'none';
+        bodyEl.parentNode.insertBefore(ta, bodyEl.nextSibling);
+        ta.focus();
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+        actions.innerHTML = '';
+        const saveBtn = document.createElement('button');
+        saveBtn.className = 'btn sm';
+        saveBtn.textContent = '保存';
+        const cancelBtn = document.createElement('button');
+        cancelBtn.className = 'btn sm';
+        cancelBtn.textContent = '取消';
+        const exitEdit = () => {
+          ta.remove();
+          bodyEl.style.display = '';
+          showActions();
+        };
+        cancelBtn.addEventListener('click', exitEdit);
+        saveBtn.addEventListener('click', async () => {
+          const text = ta.value.trim();
+          if (!text) return toast('记忆内容不能为空', true);
+          saveBtn.disabled = true;
+          let res;
+          try {
+            res = await callTool('qq_memory_update', { id: m.id, content: text });
+          } catch (err) {
+            saveBtn.disabled = false;
+            return toast(`保存失败：${err?.message || err}`, true);
+          }
+          if (res?.ok === false) {
+            saveBtn.disabled = false;
+            return toast(res.error || '保存失败', true);
+          }
+          if (res?.raw && res.ok !== true) {
+            saveBtn.disabled = false;
+            return toast(String(res.raw), true);
+          }
+          toast('记忆已更新');
+          await onChanged();
+        });
+        actions.appendChild(saveBtn);
+        actions.appendChild(cancelBtn);
+      };
+
+      showActions();
+      return actions;
+    }
 
     function render(data) {
       if (!data || typeof data !== 'object') return;

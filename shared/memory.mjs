@@ -814,6 +814,23 @@ export function promoteMemoryTier(id, nextTier = 0) {
   return row ? enrichMemoryRow(row) : { ok: false };
 }
 
+export function updateMemoryContent(id, content) {
+  const cleanContent = String(content || "").trim();
+  if (!cleanContent) throw new Error("Memory content cannot be empty");
+  const db = getDb();
+  const numId = Number(id);
+  if (!Number.isInteger(numId) || numId <= 0) throw new Error("Valid memory id is required");
+  const row = db.prepare("SELECT id FROM memories WHERE id = ?").get(numId);
+  if (!row) return { ok: false, id: numId, error: `Memory not found: ${numId}` };
+  db.prepare("UPDATE memories SET content = ?, embedding = NULL, last_accessed_at = ? WHERE id = ?")
+    .run(cleanContent, Date.now(), numId);
+  queueMicrotask(() => {
+    embedMemoryRowById(numId).catch(() => {});
+  });
+  const updated = db.prepare("SELECT * FROM memories WHERE id = ?").get(numId);
+  return { ok: true, ...enrichMemoryRow(updated) };
+}
+
 export function forgetMemoriesByQuery(query, userId = "") {
   const clean = String(query || "").trim();
   if (!clean) return { ok: false, count: 0 };

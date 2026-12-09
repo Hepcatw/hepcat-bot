@@ -22,6 +22,7 @@ import {
   listMemories,
   setNoMemoryUser,
   supersedeMemory,
+  updateMemoryContent,
 } from "../shared/memory.mjs";
 import {
   buildImageSegment,
@@ -126,6 +127,19 @@ const TOOLS = [
         id: { type: "string" },
       },
       required: ["id"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_update",
+    description: "Edit the text of an existing memory by ID and re-embed it for semantic search.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "integer" },
+        content: { type: "string" },
+      },
+      required: ["id", "content"],
     },
     _meta: APP_CALLABLE_META,
   },
@@ -842,6 +856,10 @@ async function handleToolCall(name, args = {}) {
 
   if (name === "qq_memory_promote") {
     return { ok: true, memory: promoteMemoryTier(args.id, args.tier ?? 0) };
+  }
+
+  if (name === "qq_memory_update") {
+    return updateMemoryContent(args.id, args.content);
   }
 
   if (name === "qq_memory_no_memory") {
