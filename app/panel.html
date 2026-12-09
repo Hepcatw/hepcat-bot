@@ -498,6 +498,7 @@
     /* Persona & sticker grids */
     .persona-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 10px; }
     .persona-card {
+      position: relative;
       border: 1px solid var(--border); border-radius: 12px; padding: 11px;
       background: var(--panel-2); cursor: pointer; transition: all 0.15s;
     }
@@ -510,6 +511,13 @@
     .persona-card.add-card:hover { border-color: var(--accent); color: var(--text); background: rgba(139, 92, 246, 0.07); }
     .persona-card .persona-src { font-size: 10.5px; opacity: 0.65; margin-top: 4px; }
     .persona-card.drafting { border-color: var(--accent); border-style: dashed; background: rgba(139, 92, 246, 0.07); }
+    .persona-del {
+      position: absolute; top: 7px; right: 8px; font-size: 11px; line-height: 1;
+      padding: 3px 5px; border-radius: 6px; color: var(--muted); opacity: 0; transition: all 0.15s;
+    }
+    .persona-card:hover .persona-del { opacity: 0.75; }
+    .persona-del:hover { color: #f87171; background: rgba(248, 113, 113, 0.12); opacity: 1 !important; }
+    .persona-del.armed { opacity: 1; color: #f87171; background: rgba(248, 113, 113, 0.16); }
     .sticker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 10px; max-height: 480px; overflow-y: auto; padding: 2px 4px 4px 2px; }
     .sticker-item {
       border: 1px solid var(--border); border-radius: 10px; padding: 8px 6px 7px;
@@ -2244,12 +2252,59 @@
         const card = document.createElement('div');
         card.className = 'persona-card' + (p.id === cfg.activePersona ? ' active' : '');
         card.dataset.personaId = p.id;
-        card.innerHTML = `<div style="font-weight:700;">${p.name}</div><div class="muted">${(p.tags || []).join(' · ') || p.id}</div><div class="persona-src">${p.source === 'user' ? '自定义' : '内置'} · ${p.id}</div>`;
+        card.innerHTML = `<div style="font-weight:700; padding-right:26px;">${p.name}</div><div class="muted">${(p.tags || []).join(' · ') || p.id}</div><div class="persona-src">${p.source === 'user' ? '自定义' : '内置'} · ${p.id}</div>`;
         card.addEventListener('click', () => {
           pGrid.querySelectorAll('.persona-card').forEach((c) => c.classList.remove('active', 'drafting'));
           card.classList.add('active');
           fillPersonaEditor(p);
         });
+        const del = document.createElement('div');
+        del.className = 'persona-del';
+        del.textContent = '×';
+        del.title = '删除该人设卡';
+        del.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          if (!del.classList.contains('armed')) {
+            del.classList.add('armed');
+            del.textContent = '确认删除';
+            setTimeout(() => {
+              if (document.body.contains(del)) {
+                del.classList.remove('armed');
+                del.textContent = '×';
+              }
+            }, 3000);
+            return;
+          }
+          del.textContent = '…';
+          let r;
+          try {
+            r = await callTool('qq_persona_delete', { id: p.id });
+          } catch (err) {
+            del.textContent = '×';
+            del.classList.remove('armed');
+            return toast(`删除失败：${err?.message || err}`, true);
+          }
+          if (r?.ok === false) {
+            del.textContent = '×';
+            del.classList.remove('armed');
+            return toast(r.error || '删除失败', true);
+          }
+          if (r?.raw && r.ok !== true) {
+            del.textContent = '×';
+            del.classList.remove('armed');
+            return toast(String(r.raw), true);
+          }
+          if ($('personaId').value === p.id) {
+            personaDrafting = false;
+            $('personaId').value = '';
+            $('personaName').value = '';
+            $('personaTags').value = '';
+            $('personaBody').value = '';
+          }
+          toast(`已删除人设卡：${p.id}`);
+          await refreshStatus();
+        });
+        card.appendChild(del);
         pGrid.appendChild(card);
       }
       const addCard = document.createElement('div');

@@ -78,6 +78,16 @@ export function getPersona(id = "default") {
   return all.find((p) => p.id === cleanId) || all.find((p) => p.id === "default") || all[0] || null;
 }
 
+export function deleteUserPersona(rawId) {
+  const cleanId = sanitizePersonaId(rawId);
+  const filePath = path.join(getUserPersonasDir(), `${cleanId}.md`);
+  if (!fs.existsSync(filePath)) {
+    return { ok: false, id: cleanId, error: `Persona not found: ${cleanId}` };
+  }
+  fs.unlinkSync(filePath);
+  return { ok: true, id: cleanId };
+}
+
 export function saveUserPersona({ id, name, tags = [], body }) {
   const cleanId = sanitizePersonaId(id);
   const cleanName = String(name || cleanId).trim() || cleanId;

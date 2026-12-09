@@ -24,6 +24,7 @@
         "qq_config_update": { "eager": false },
         "qq_persona_list": { "eager": false },
         "qq_persona_save": { "eager": false },
+        "qq_persona_delete": { "eager": false },
         "qq_snowluma_status": { "eager": false },
         "qq_snowluma_autoconfig": { "eager": false },
         "qq_snowluma_start": { "eager": false },

@@ -36,7 +36,7 @@ import {
   setGroupKick,
   setGroupSpecialTitle,
 } from "../shared/onebot.mjs";
-import { getPersona, listPersonas, saveUserPersona } from "../shared/personas.mjs";
+import { deleteUserPersona, getPersona, listPersonas, saveUserPersona, sanitizePersonaId } from "../shared/personas.mjs";
 import { autoConfigureSnowLuma, inspectSnowLuma, startSnowLuma, stopSnowLuma } from "../shared/snowluma.mjs";
 import { hasExactStickerCodeword, listStickers, pickStickerByTag, summarizeCustomStickerTags } from "../shared/stickers.mjs";
 import { blockUser, listBlockedUsers, unblockUser } from "../shared/safety-guard.mjs";
@@ -114,6 +114,18 @@ const TOOLS = [
         activate: { type: "boolean" },
       },
       required: ["id", "body"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_persona_delete",
+    description: "Delete a user persona card. If it was the active persona, another card (or an empty persona) becomes active.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+      },
+      required: ["id"],
     },
     _meta: APP_CALLABLE_META,
   },
@@ -727,6 +739,20 @@ async function handleToolCall(name, args = {}) {
     }
     try { syncCatWorkspace(); } catch {}
     return { ok: true, persona: saved, activated: Boolean(args.activate) };
+  }
+
+  if (name === "qq_persona_delete") {
+    const removed = deleteUserPersona(args.id);
+    if (!removed.ok) return removed;
+    const cfg = loadConfig();
+    let activePersona = cfg.activePersona || "";
+    if (activePersona && sanitizePersonaId(activePersona) === removed.id) {
+      const remaining = listPersonas();
+      activePersona = remaining.find((p) => p.id === "default")?.id || remaining[0]?.id || "";
+      saveConfig({ ...cfg, activePersona });
+    }
+    try { syncCatWorkspace(); } catch {}
+    return { ok: true, deleted: removed.id, activePersona, personas: listPersonas() };
   }
 
   if (name === "qq_snowluma_status") {
