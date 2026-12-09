@@ -85,12 +85,6 @@ hepcat-bot/
 └── sidecars/gateway/        # OneBot v11 / SnowLuma 常驻网关 Sidecar
 ```
 
-## 安全说明
-
-- 默认开启 `dryRun: true` 与 `allowAllGroups: false`，非白名单群不会写入聊天日志或触发记忆整理。
-- 所有用户运行期数据（配置、Token、记忆数据库、头像缓存、聊天日志、本地向量模型）均保存在 `~/.gemini/antigravity/sidecar_data/hepcat-bot/` 下，不会写入插件源码目录。
-- `rules/AGENTS.md` 由插件在运行时按当前启用的人设生成，属于运行期产物（已加入 `.gitignore`），不应随仓库分发。
-
 ## 致谢与素材来源
 
 - 表情包素材（`assets/stickers/`）整理并压缩自 [urlien/antigravity-meme-picker](https://github.com/urlien/antigravity-meme-picker) 与 [Aster-Sirius-gemigemi/agy-meme](https://github.com/Aster-Sirius-gemigemi/agy-meme)。
