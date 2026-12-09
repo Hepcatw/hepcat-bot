@@ -80,12 +80,17 @@ export function getPersona(id = "default") {
 
 export function deleteUserPersona(rawId) {
   const cleanId = sanitizePersonaId(rawId);
-  const filePath = path.join(getUserPersonasDir(), `${cleanId}.md`);
-  if (!fs.existsSync(filePath)) {
-    return { ok: false, id: cleanId, error: `Persona not found: ${cleanId}` };
+  for (const { dir, source } of [
+    { dir: getUserPersonasDir(), source: "user" },
+    { dir: BUILTIN_PERSONAS_DIR, source: "builtin" },
+  ]) {
+    const filePath = path.join(dir, `${cleanId}.md`);
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+      return { ok: true, id: cleanId, source };
+    }
   }
-  fs.unlinkSync(filePath);
-  return { ok: true, id: cleanId };
+  return { ok: false, id: cleanId, error: `Persona not found: ${cleanId}` };
 }
 
 export function saveUserPersona({ id, name, tags = [], body }) {
