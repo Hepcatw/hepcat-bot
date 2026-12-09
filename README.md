@@ -24,7 +24,7 @@
   - **免费天气与周末倒计时**：接入免 Key 的 Open-Meteo 天气接口，支持 `/天气 [城市]`、`/倒计时`（或 `/周末`）、`/早报` 指令，以及每日定时早安天气与周末倒计时播报。
 - **DeepSeek 群聊智能插话筛选（0 主模型消耗）**：开启群聊随机插话时，先由 DeepSeek 快速判断话题是否值得接话，不值得则直接跳过，避免主模型白跑 `NO_REPLY`。
 - **人设热切换与安全护栏**：
-  - 内置多套人设（`default`、`companion`、`gemini-cat`），支持热切换与隔离工作区。
+  - 默认不附带任何人设卡；首次使用请在控制台「人设卡片」页点「＋ 新增人设」填写 ID、名称与正文，保存即启用。之后可继续新增多套人设并在卡片间热切换，各自使用隔离工作区。
   - 非主人私聊及群聊会话由 `PreToolUse` 钩子物理拦截本地命令执行、工作区文件读写与高危群管工具，并可选开启 DeepSeek 前置语义安全审核。
 
 ## 常用 QQ 指令
@@ -71,7 +71,6 @@ hepcat-bot/
 ├── assets/                  # Logo 与轻量透明 PNG 内置表情包
 ├── hooks/                   # PreToolUse 安全拦截钩子
 ├── mcp/                     # MCP Server 入口（含头像/群信息本地缓存）
-├── personas/                # 内置人设模板
 ├── rules/                   # [QQ_BRIDGE] 系统提示词规则
 ├── shared/                  # 配置、记忆、DeepSeek整理、ONNX向量、天气/插话、表情、OneBot 等共享模块
 └── sidecars/gateway/        # OneBot v11 / SnowLuma 常驻网关 Sidecar

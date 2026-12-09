@@ -503,6 +503,13 @@
     }
     .persona-card:hover { border-color: var(--border-hi); }
     .persona-card.active { border-color: var(--accent); background: rgba(139, 92, 246, 0.13); }
+    .persona-card.add-card {
+      border-style: dashed; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 4px; min-height: 62px; color: var(--muted); background: transparent;
+    }
+    .persona-card.add-card:hover { border-color: var(--accent); color: var(--text); background: rgba(139, 92, 246, 0.07); }
+    .persona-card .persona-src { font-size: 10.5px; opacity: 0.65; margin-top: 4px; }
+    .persona-card.drafting { border-color: var(--accent); border-style: dashed; background: rgba(139, 92, 246, 0.07); }
     .sticker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 10px; max-height: 480px; overflow-y: auto; padding: 2px 4px 4px 2px; }
     .sticker-item {
       border: 1px solid var(--border); border-radius: 10px; padding: 8px 6px 7px;
@@ -1092,8 +1099,12 @@
       <div class="card">
         <div class="card-head">
           <h2 class="card-title">✦ 人设卡片库</h2>
-          <button id="savePersonaBtn" class="btn primary sm">保存并启用</button>
+          <div style="display:flex; gap:8px;">
+            <button id="newPersonaBtn" class="btn sm">＋ 新增人设</button>
+            <button id="savePersonaBtn" class="btn primary sm">保存并启用</button>
+          </div>
         </div>
+        <div id="personaEmptyHint" class="muted" style="font-size:12.5px; padding:2px 2px 6px; display:none;">还没有任何人设卡，点下方「＋ 新增人设卡」创建第一张并启用。</div>
         <div id="personaGrid" class="persona-grid"></div>
         <div class="grid">
           <label class="field">人设 ID<input id="personaId" type="text" placeholder="gemini-cat" /></label>
@@ -1101,7 +1112,7 @@
           <label class="field">标签 (逗号分隔)<input id="personaTags" type="text" placeholder="猫猫, 异色瞳, 傲娇" /></label>
         </div>
         <label class="field">人设正文（支持 ||| 拆条、:表情名:、&lt;sticker:标签&gt;）
-          <textarea id="personaBody" style="min-height:190px;"></textarea>
+          <textarea id="personaBody" style="min-height:440px; height:52vh; resize:vertical;"></textarea>
         </label>
       </div>
     </div>
@@ -1407,6 +1418,7 @@
     };
     const $ = (id) => document.getElementById(id);
     let state = null;
+    let personaDrafting = false;
 
     function toast(msg, isErr = false) {
       const el = $('toast');
@@ -1474,10 +1486,29 @@
 
     function fillPersonaEditor(p) {
       if (!p) return;
+      personaDrafting = false;
       $('personaId').value = p.id || '';
       $('personaName').value = p.name || '';
       $('personaTags').value = Array.isArray(p.tags) ? p.tags.join(', ') : '';
       $('personaBody').value = p.body || '';
+      $('personaBody').scrollTop = 0;
+      document.getElementById('personaGrid')?.querySelectorAll('.persona-card').forEach((c) => c.classList.remove('active', 'drafting'));
+      const card = document.getElementById('personaGrid')?.querySelector(`.persona-card[data-persona-id="${p.id}"]`);
+      if (card) card.classList.add('active');
+    }
+
+    function startNewPersona() {
+      personaDrafting = true;
+      $('personaId').value = '';
+      $('personaName').value = '';
+      $('personaTags').value = '';
+      $('personaBody').value = '';
+      const grid = $('personaGrid');
+      grid?.querySelectorAll('.persona-card').forEach((c) => c.classList.remove('active'));
+      grid?.querySelectorAll('.persona-card').forEach((c) => c.classList.remove('drafting'));
+      grid?.querySelector('.persona-card.add-card')?.classList.add('drafting');
+      $('personaId').focus();
+      toast('新人设卡：填写 ID、名称与正文后保存');
     }
 
     function tierChipClass(tier) {
@@ -2208,18 +2239,26 @@
       const pGrid = $('personaGrid');
       pGrid.innerHTML = '';
       const personaList = Array.isArray(data.personas) ? data.personas : [];
+      if ($('personaEmptyHint')) $('personaEmptyHint').style.display = personaList.length ? 'none' : '';
       for (const p of personaList) {
         const card = document.createElement('div');
         card.className = 'persona-card' + (p.id === cfg.activePersona ? ' active' : '');
-        card.innerHTML = `<div style="font-weight:700;">${p.name}</div><div class="muted">${(p.tags || []).join(' · ') || p.id}</div>`;
+        card.dataset.personaId = p.id;
+        card.innerHTML = `<div style="font-weight:700;">${p.name}</div><div class="muted">${(p.tags || []).join(' · ') || p.id}</div><div class="persona-src">${p.source === 'user' ? '自定义' : '内置'} · ${p.id}</div>`;
         card.addEventListener('click', () => {
-          pGrid.querySelectorAll('.persona-card').forEach((c) => c.classList.remove('active'));
+          pGrid.querySelectorAll('.persona-card').forEach((c) => c.classList.remove('active', 'drafting'));
           card.classList.add('active');
           fillPersonaEditor(p);
         });
         pGrid.appendChild(card);
       }
-      if (!$('personaId').value) {
+      const addCard = document.createElement('div');
+      addCard.className = 'persona-card add-card';
+      addCard.innerHTML = '<div style="font-size:20px; line-height:1;">＋</div><div style="font-size:12px;">新增人设卡</div>';
+      addCard.addEventListener('click', startNewPersona);
+      pGrid.appendChild(addCard);
+      if (personaDrafting) addCard.classList.add('drafting');
+      if (!$('personaId').value && !personaDrafting) {
         const activeId = typeof data.activePersona === 'string' ? data.activePersona : (data.activePersona?.id || cfg.activePersona);
         const activeObj = personaList.find((p) => p.id === activeId) || (typeof data.activePersona === 'object' ? data.activePersona : null) || personaList[0];
         if (activeObj) fillPersonaEditor(activeObj);
@@ -2523,16 +2562,34 @@
       toast(`已将 ${uid} 加入静默黑名单`);
     });
 
+    $('newPersonaBtn').addEventListener('click', startNewPersona);
+
     $('savePersonaBtn').addEventListener('click', async () => {
+      const body = $('personaBody').value;
+      if (!body.trim()) return toast('人设正文不能为空', true);
+      const rawId = $('personaId').value.trim();
+      if (!rawId) {
+        $('personaId').focus();
+        return toast('请填写人设 ID（小写字母/数字/连字符）', true);
+      }
       const tags = $('personaTags').value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
-      await callTool('qq_persona_save', {
-        id: $('personaId').value.trim() || 'custom',
-        name: $('personaName').value.trim() || '自定义人设',
-        tags,
-        body: $('personaBody').value,
-        activate: true,
-      });
+      let r;
+      try {
+        r = await callTool('qq_persona_save', {
+          id: rawId,
+          name: $('personaName').value.trim() || rawId,
+          tags,
+          body,
+          activate: true,
+        });
+      } catch (err) {
+        return toast(`保存失败：${err?.message || err}`, true);
+      }
+      if (r?.ok === false) return toast(r.error || '保存失败', true);
+      if (r?.raw && !r.persona) return toast(String(r.raw), true);
+      personaDrafting = false;
       await refreshStatus();
+      if (r?.persona?.id) fillPersonaEditor(r.persona);
       toast('人设卡已保存并启用');
     });
 
