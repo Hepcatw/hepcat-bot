@@ -16,3 +16,4 @@ Thumbs.db
 .env.local
 bot-config.json
 data/
+rules/AGENTS.md

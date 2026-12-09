@@ -38,20 +38,23 @@ function writeIfChanged(filePath, content) {
   return true;
 }
 
-function buildWorkspaceAgentsMd(persona) {
-  const pName = persona?.name || "默认助手";
-  const pId = persona?.id || "default";
-  const pBody = String(persona?.body || "").trim();
+const NO_PERSONA_BRIEF = [
+  "请在控制台「人设卡片」页点「＋ 新增人设」创建并启用一张人设卡。",
+  "配置人设前，用自然、简洁、像真人发消息的口吻回复，不要暴露自己是程序或模型。",
+].join("\n");
 
+function personaHeading(persona) {
+  if (!persona) return ["## 当前未启用人设", "", NO_PERSONA_BRIEF, ""];
+  return [`## 当前启用人设：${persona.name || persona.id} (${persona.id})`, "", String(persona.body || "").trim(), ""];
+}
+
+function buildWorkspaceAgentsMd(persona) {
   return [
     "# Hepcat Bot — Isolated Workspace System Prompt",
     "",
     "你正运行在独立的 QQ 聊天工作区中，所有以 `[QQ_BRIDGE]` 开头的消息均来自真实的 QQ 聊天。",
     "",
-    `## 当前启用人设：${pName} (${pId})`,
-    "",
-    pBody,
-    "",
+    ...personaHeading(persona),
     "## 核心聊天规则",
     "1. **直接输出纯文本回复**：严格遵守上方人设，结合 `[MEMORIES]` 自然回复。网关会自动把你的最终文本发到 QQ（普通聊天**不要**调用 `qq_send_message` 或 `qq_memory_search`）。需要连发多条气泡时用 `|||` 分隔；群聊中如果要引用回复某条具体消息（尤其是分多条气泡分别回不同群友时），在该条气泡开头加 `<reply:消息msg值>`（如 `<reply:816010942>`）；情绪强烈时可在末尾加 `<sticker:标签>`。",
     "2. **看图能力**：当消息里出现 `[IMAGES ...]` 列出本地图片路径时，先调用 `read_file` 查看那些图片，再自然回复。",
@@ -89,19 +92,12 @@ function buildWorkspaceHooksJson() {
 }
 
 function buildPluginRulesAgentsMd(persona) {
-  const pName = persona?.name || "默认助手";
-  const pId = persona?.id || "default";
-  const pBody = String(persona?.body || "").trim();
-
   return [
     "# Hepcat Bot — [QQ_BRIDGE] System Prompt",
     "",
     "ONLY apply everything in this rule when a user message starts with `[QQ_BRIDGE]` (ignore completely in normal coding conversations).",
     "",
-    `## 当前启用人设：${pName} (${pId})`,
-    "",
-    pBody,
-    "",
+    ...personaHeading(persona),
     "## 核心聊天协议（必须遵守）",
     "1. **直接输出纯文本回复**：严格按上方人设，结合 `[MEMORIES]` 回复。网关会自动转发——**严禁调用 `qq_send_message`**。想分多条气泡发送就用 `|||` 分隔；不需要接话时直接输出 `NO_REPLY`。",
     "2. **精准引用回复**：群聊中有多人说话时，如果要针对某条具体消息回复，在该气泡最开头加 `<reply:消息msg值>`（例如 `<reply:816010942> 你说什么呢！`）。",
