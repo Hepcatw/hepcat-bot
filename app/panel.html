@@ -1023,7 +1023,7 @@
               <option value="user">仅人物</option>
               <option value="global">仅全局</option>
             </select>
-            <input id="memQuery" type="text" placeholder="实时筛选群号 / 人名 / QQ / 内容..." style="width:190px;" />
+            <input id="memQuery" type="text" style="width:190px;" />
             <select id="memTierFilter" style="width:110px;">
               <option value="all">全部档位</option>
               <option value="0">永久</option>
@@ -1038,8 +1038,8 @@
         </div>
 
         <div class="grid">
-          <label class="field">作用域 (scope)<input id="newMemScope" type="text" value="global" placeholder="global / user:QQ号 / group:群号" /></label>
-          <label class="field">主题 (subject)<input id="newMemSubject" type="text" placeholder="例如 喜好 / 约定 / 黑历史" /></label>
+          <label class="field">作用域 (scope)<input id="newMemScope" type="text" value="global" /></label>
+          <label class="field">主题 (subject)<input id="newMemSubject" type="text" /></label>
           <label class="field">保留档位
             <select id="newMemTier">
               <option value="0">永久（永不过期）</option>
@@ -1052,7 +1052,7 @@
           </label>
         </div>
         <div class="row" style="width:100%;">
-          <input id="newMemContent" type="text" placeholder="输入要记住的事实或偏好..." style="flex:1;" />
+          <input id="newMemContent" type="text" style="flex:1;" />
           <button id="addMemBtn" class="btn primary">写入记忆</button>
         </div>
 
@@ -1069,10 +1069,10 @@
           <button id="addProfileBtn" class="btn primary sm">保存档案</button>
         </div>
         <div class="grid">
-          <label class="field">QQ 号<input id="profUserId" type="text" placeholder="123456789" /></label>
-          <label class="field">昵称<input id="profNick" type="text" placeholder="老大" /></label>
-          <label class="field">关系<input id="profRel" type="text" placeholder="老大 / 群友" /></label>
-          <label class="field">印象备注<input id="profImp" type="text" placeholder="喜欢投喂小蛋糕..." /></label>
+          <label class="field">QQ 号<input id="profUserId" type="text" /></label>
+          <label class="field">昵称<input id="profNick" type="text" /></label>
+          <label class="field">关系<input id="profRel" type="text" /></label>
+          <label class="field">印象备注<input id="profImp" type="text" /></label>
         </div>
         <ul id="profileList" class="list"><li class="muted">暂无人物档案</li></ul>
       </div>
@@ -1081,7 +1081,7 @@
         <div class="card-head">
           <h2 class="card-title">✦ 隐私名单 · 不再记住（按群聊 / 私聊分组）</h2>
           <div class="row">
-            <input id="noMemQQ" type="text" placeholder="输入 QQ 号..." style="width:150px;" />
+            <input id="noMemQQ" type="text" style="width:150px;" />
             <button id="addNoMemBtn" class="btn sm danger">加入不再记住</button>
           </div>
         </div>
@@ -1092,8 +1092,8 @@
         <div class="card-head">
           <h2 class="card-title">✦ 静默黑名单 · 彻底忽略消息</h2>
           <div class="row">
-            <input id="blockQQInput" type="text" placeholder="输入 QQ 号..." style="width:140px;" />
-            <input id="blockReasonInput" type="text" placeholder="备注（可选）" style="width:130px;" />
+            <input id="blockQQInput" type="text" style="width:140px;" />
+            <input id="blockReasonInput" type="text" style="width:130px;" />
             <button id="addBlockUserBtn" class="btn sm danger">加入黑名单</button>
           </div>
         </div>
@@ -1133,8 +1133,8 @@
           <button id="saveConfigBtn" class="btn primary sm">保存配置</button>
         </div>
         <div class="grid">
-          <label class="field">主人 QQ 号 (ownerQQ)<input id="ownerQQ" type="text" placeholder="123456789" /></label>
-          <label class="field">机器人昵称 (botName)<input id="botName" type="text" placeholder="Hepcat" /></label>
+          <label class="field">主人 QQ 号 (ownerQQ)<input id="ownerQQ" type="text" /></label>
+          <label class="field">机器人昵称 (botName)<input id="botName" type="text" /></label>
           <label class="field">具体模型 (modelFamily)
             <select id="modelFamily">
               <option value="gemini-4-hydrogen">Gemini 4 Hydrogen（最轻量省额度）</option>
@@ -1175,19 +1175,19 @@
           <label class="check"><input id="smartChimeInFilter" type="checkbox" /><span>复用该 API 筛选群聊智能插话（不值得则不唤醒主模型）</span></label>
         </div>
         <div class="grid">
-          <label class="field">API Base URL<input id="safetyAuditBaseUrl" type="text" placeholder="https://api.deepseek.com" /></label>
-          <label class="field">审核模型<input id="safetyAuditModel" type="text" placeholder="deepseek-chat" /></label>
+          <label class="field">API Base URL<input id="safetyAuditBaseUrl" type="text" /></label>
+          <label class="field">审核模型<input id="safetyAuditModel" type="text" /></label>
           <label class="field">API Key <span id="safetyAuditKeyBadge" class="chip">未配置</span>
-            <input id="safetyAuditApiKey" type="password" placeholder="sk-...（本机反代可留空）" />
+            <input id="safetyAuditApiKey" type="password" />
           </label>
           <label class="field">本机反代自动启动脚本（可选）
-            <input id="safetyAuditAutoStartScript" type="text" placeholder="例如 /path/to/proxy.mjs（端口未启动时自动拉起）" />
+            <input id="safetyAuditAutoStartScript" type="text" />
           </label>
           <label class="field">后台记忆整理触发阈值（新消息条数）
-            <input id="memoryDistillMinMessages" type="number" min="10" max="500" placeholder="40" />
+            <input id="memoryDistillMinMessages" type="number" min="10" max="500" />
           </label>
           <label class="field">后台记忆整理冷却间隔（分钟）
-            <input id="memoryDistillIntervalMin" type="number" min="5" max="1440" placeholder="30" />
+            <input id="memoryDistillIntervalMin" type="number" min="5" max="1440" />
           </label>
         </div>
       </div>
@@ -1205,19 +1205,19 @@
         </div>
         <div class="grid">
           <label class="field">反戳冷却时间（秒，0=无冷却）
-            <input id="pokeCooldownSec" type="number" min="0" max="600" placeholder="10" />
+            <input id="pokeCooldownSec" type="number" min="0" max="600" />
           </label>
           <label class="field">反戳概率（%，其余概率甩傲娇表情）
-            <input id="pokeBackProbability" type="number" min="0" max="100" placeholder="65" />
+            <input id="pokeBackProbability" type="number" min="0" max="100" />
           </label>
           <label class="field">入群欢迎防刷屏冷却（秒）
-            <input id="welcomeCooldownSec" type="number" min="0" max="600" placeholder="5" />
+            <input id="welcomeCooldownSec" type="number" min="0" max="600" />
           </label>
           <label class="field">默认天气城市（Open-Meteo 免费接口）
-            <input id="morningWeatherCity" type="text" placeholder="北京" />
+            <input id="morningWeatherCity" type="text" />
           </label>
           <label class="field">早安播报时间（0~23点）
-            <input id="morningBriefHour" type="number" min="0" max="23" placeholder="8" />
+            <input id="morningBriefHour" type="number" min="0" max="23" />
           </label>
         </div>
       </div>
@@ -1230,7 +1230,7 @@
         <div class="card-head">
           <h2 class="card-title">✦ 内置表情包库</h2>
           <div class="row">
-            <input id="stickerQuery" type="text" placeholder="搜表情名 (如 满地打滚)" style="width:165px;" />
+            <input id="stickerQuery" type="text" style="width:165px;" />
             <button id="loadStickersBtn" class="btn sm">加载表情</button>
             <button id="listStolenTagsBtn" class="btn sm">偷图标签</button>
             <button id="saveMediaBtn" class="btn primary sm">保存概率</button>
@@ -1258,7 +1258,7 @@
         </div>
         <div class="row" style="margin-bottom:10px;gap:8px;align-items:flex-end">
           <label class="field" style="flex:1;min-width:220px">SnowLuma 目录（支持填根目录如 <span class="mono">E:\SnowLuma</span> 或 <span class="mono">...\config</span>）
-            <input id="snowlumaConfigDir" class="mono" type="text" placeholder="例如 E:\SnowLuma 或 D:\Bot\SnowLuma（留空则仅用下方手动 OneBot）" />
+            <input id="snowlumaConfigDir" class="mono" type="text" />
           </label>
           <button id="saveSnowlumaDirBtn" class="btn primary sm" style="height:36px">保存目录并检测</button>
         </div>
@@ -1279,16 +1279,16 @@
         </div>
         <div class="grid" style="gap:10px">
           <label class="field">OneBot HTTP URL
-            <input id="onebotHttpUrl" class="mono" type="text" placeholder="例如 http://127.0.0.1:3000" />
+            <input id="onebotHttpUrl" class="mono" type="text" />
           </label>
           <label class="field">HTTP Access Token <span id="onebotHttpTokBadge" class="chip" style="font-size:10px;margin-left:4px">未设置</span>
-            <input id="onebotHttpToken" class="mono" type="password" placeholder="留空保持不变；输入新 Token 覆盖" />
+            <input id="onebotHttpToken" class="mono" type="password" />
           </label>
           <label class="field">OneBot WebSocket URL
-            <input id="onebotWsUrl" class="mono" type="text" placeholder="例如 ws://127.0.0.1:3001" />
+            <input id="onebotWsUrl" class="mono" type="text" />
           </label>
           <label class="field">WS Access Token <span id="onebotWsTokBadge" class="chip" style="font-size:10px;margin-left:4px">未设置</span>
-            <input id="onebotWsToken" class="mono" type="password" placeholder="留空保持不变；输入新 Token 覆盖" />
+            <input id="onebotWsToken" class="mono" type="password" />
           </label>
         </div>
       </div>
@@ -1298,7 +1298,7 @@
           <h2 class="card-title">✦ Hook 账号选择</h2>
           <div class="row">
             <select id="hookAccountSelect" class="input sm" style="min-width:180px"></select>
-            <input id="hookAccountInput" class="input sm mono" placeholder="或手动输入 QQ 号" style="width:150px" />
+            <input id="hookAccountInput" class="input sm mono" style="width:150px" />
             <button id="hookAccountApplyBtn" class="btn primary sm">切换并同步配置</button>
           </div>
         </div>
@@ -1365,13 +1365,13 @@
         <div class="card-head">
           <h2 class="card-title">✦ 群聊白名单管理</h2>
           <div class="row">
-            <input id="groupSearchInput" class="input sm" placeholder="搜索群名或群号…" style="width:165px" />
+            <input id="groupSearchInput" class="input sm" style="width:165px" />
             <button id="refreshGroupsBtn" class="btn primary sm">刷新群列表</button>
             <button id="selectAllGroupsBtn" class="btn sm">全选</button>
             <button id="clearGroupsBtn" class="btn sm">清空</button>
           </div>
         </div>
-        <label class="field" style="margin-bottom:10px">当前白名单群号 (逗号分隔，勾选下方卡片自动同步)<input id="allowedGroups" class="mono" type="text" placeholder="点击「刷新群列表」勾选，或手动输入群号" /></label>
+        <label class="field" style="margin-bottom:10px">当前白名单群号 (逗号分隔，勾选下方卡片自动同步)<input id="allowedGroups" class="mono" type="text" /></label>
         <div id="groupListMeta" class="muted" style="font-size:12px;margin-bottom:8px">点击「刷新群列表」从 OneBot 拉取当前账号已加入的群聊。</div>
         <div id="groupListBox" class="stack" style="max-height:360px;overflow-y:auto;gap:8px"></div>
       </div>
@@ -1386,7 +1386,7 @@
             <button id="sessRefreshBtn" class="btn sm">刷新</button>
           </div>
           <div class="row" style="margin-bottom:8px">
-            <input id="sessManualKey" class="input sm mono" placeholder="group:群号 或 private:QQ" style="flex:1;min-width:0" />
+            <input id="sessManualKey" class="input sm mono" style="flex:1;min-width:0" />
             <button id="sessManualLoadBtn" class="btn primary sm">查看</button>
           </div>
           <div id="sessList" class="stack" style="gap:6px;max-height:420px;overflow-y:auto"><div class="muted">点击「刷新」加载活跃会话列表</div></div>
