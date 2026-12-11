@@ -8,7 +8,7 @@
       "tools": {
         "qq_send_message": { "eager": false },
         "qq_memory_search": { "eager": false },
-        "qq_memory_save": { "eager": true },
+        "qq_memory_save": { "eager": false },
         "qq_open_panel": { "eager": false },
         "qq_get_status": { "eager": false },
         "qq_memory_supersede": { "eager": false },

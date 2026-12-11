@@ -67,9 +67,9 @@ const MAX_SESSION_TURNS = 45;
 const LAZY_ROTATE_TURNS = 15;
 const LAZY_ROTATE_IDLE_MS = 5 * 60 * 1000;
 const MAX_SESSION_IDLE_MS = 24 * 3600 * 1000;
-const MAX_RECENT_CONTEXT_LINES = 8;
-const MAX_GROUP_BATCH_ITEMS = 8;
-const MAX_MSG_CHARS = 180;
+const MAX_RECENT_CONTEXT_LINES = 5;
+const MAX_GROUP_BATCH_ITEMS = 6;
+const MAX_MSG_CHARS = 120;
 
 let selfId = "";
 let lastMismatchLogAt = 0;
@@ -763,7 +763,7 @@ async function buildBridgePrompt({
   // Inject up to 8 preceding chat messages (deduplicated against current batch and earlier turns)
   const { lines: recentLines, logIds: seenLogIds } = collectRecentContextLines(chatKey, items, convId, ownerQQ, MAX_RECENT_CONTEXT_LINES);
   if (recentLines.length > 0) {
-    lines.push("[RECENT_CONTEXT 触发前最近消息]", ...recentLines);
+    lines.push("[RECENT]", ...recentLines);
   }
 
   const speakerIds = new Set();
@@ -838,7 +838,7 @@ async function buildBridgePrompt({
         }
         return true;
       })
-      .slice(0, 4);
+      .slice(0, 3);
     if (mems.length > 0) {
       for (const m of mems) seenMemIds.push(m.id);
       const compact = mems.map((m) => `${m.subject ? m.subject + ":" : ""}${truncateText(m.content, 80)}`).join(" | ");
@@ -1201,6 +1201,14 @@ async function flushGroupBuffer(groupId) {
   if (trimmedItems.length === 0) return;
   if (trimmedItems.every((m) => !m.mentionedSelf && isNoiseOnlyMessage(m.text))) {
     return;
+  }
+  if (isChimeInTurn && trimmedItems.length >= 2) {
+    const texts = trimmedItems.map((m) => String(m.text || "").trim()).filter(Boolean);
+    const uniqueTexts = new Set(texts);
+    const uniqueSenders = new Set(trimmedItems.map((m) => String(m.senderId || "")));
+    if (uniqueTexts.size === 1 && uniqueSenders.size >= 2 && texts[0].length <= 40) {
+      return;
+    }
   }
 
   // DeepSeek smart chime-in gate (0 main-LLM token cost when skipping uninteresting chatter)
