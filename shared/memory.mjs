@@ -170,7 +170,12 @@ export function getDb() {
       last_log_id INTEGER NOT NULL DEFAULT 0,
       last_run_at INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS app_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
     CREATE INDEX IF NOT EXISTS idx_chat_log_key_time ON chat_log(chat_key, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_chat_log_key_id ON chat_log(chat_key, id DESC);
     CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
       subject,
       content,
@@ -294,11 +299,100 @@ export function listChatSessions() {
   return [...merged.values()].sort((a, b) => (b.last_active_at || 0) - (a.last_active_at || 0));
 }
 
+const WEEKLY_CHAT_LOG_CLEAR_MS = 7 * 24 * 3600 * 1000;
+const LEADING_MEM_TS_RE = /^\[\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?\]\s*/;
+
+function formatMemoryTimestamp(ts = Date.now()) {
+  const d = new Date(ts);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function getAppMeta(key) {
+  const db = getDb();
+  const row = db.prepare("SELECT value FROM app_meta WHERE key = ?").get(String(key));
+  return row ? String(row.value) : "";
+}
+
+function setAppMeta(key, value) {
+  const db = getDb();
+  db.prepare(
+    "INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+  ).run(String(key), String(value));
+}
+
+function isGroupAllowedForHistory(groupId, cfg = loadConfig()) {
+  const gid = String(groupId || "").trim();
+  if (!gid) return false;
+  if (cfg?.allowAllGroups) return true;
+  const allowed = Array.isArray(cfg?.allowedGroups) ? cfg.allowedGroups.map((g) => String(g).trim()) : [];
+  return allowed.includes(gid);
+}
+
 export function appendChatLog({ chatKey, senderId, senderName, messageId = "", text }) {
+  const cleanKey = String(chatKey || "").trim();
+  if (!cleanKey) return false;
+  if (cleanKey.startsWith("group:")) {
+    const gid = cleanKey.slice(6);
+    if (!isGroupAllowedForHistory(gid)) {
+      return false;
+    }
+  }
   const db = getDb();
   db.prepare(
     "INSERT INTO chat_log (chat_key, sender_id, sender_name, message_id, text, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-  ).run(String(chatKey), String(senderId), String(senderName || senderId), String(messageId || ""), String(text || ""), Date.now());
+  ).run(cleanKey, String(senderId), String(senderName || senderId), String(messageId || ""), String(text || ""), Date.now());
+  return true;
+}
+
+export function clearChatLogs({ chatKey = "", olderThanMs = 0 } = {}) {
+  const db = getDb();
+  const cleanKey = String(chatKey || "").trim();
+  const cutoff = olderThanMs > 0 ? Date.now() - Number(olderThanMs) : 0;
+  let res;
+  if (cleanKey && cutoff > 0) {
+    res = db.prepare("DELETE FROM chat_log WHERE chat_key = ? AND created_at < ?").run(cleanKey, cutoff);
+  } else if (cleanKey) {
+    res = db.prepare("DELETE FROM chat_log WHERE chat_key = ?").run(cleanKey);
+  } else if (cutoff > 0) {
+    res = db.prepare("DELETE FROM chat_log WHERE created_at < ?").run(cutoff);
+  } else {
+    res = db.prepare("DELETE FROM chat_log").run();
+    setAppMeta("last_weekly_chat_log_clear_at", String(Date.now()));
+  }
+  return { deleted: Number(res?.changes || 0) };
+}
+
+export function pruneNonWhitelistedGroupChatLogs(cfg = loadConfig()) {
+  if (cfg?.allowAllGroups) return { deleted: 0 };
+  const db = getDb();
+  const allowedKeys = (Array.isArray(cfg?.allowedGroups) ? cfg.allowedGroups : [])
+    .map((g) => `group:${String(g).trim()}`)
+    .filter((k) => k.length > 6);
+  let res;
+  if (allowedKeys.length === 0) {
+    res = db.prepare("DELETE FROM chat_log WHERE chat_key LIKE 'group:%'").run();
+  } else {
+    const placeholders = allowedKeys.map(() => "?").join(", ");
+    res = db.prepare(`DELETE FROM chat_log WHERE chat_key LIKE 'group:%' AND chat_key NOT IN (${placeholders})`).run(...allowedKeys);
+  }
+  return { deleted: Number(res?.changes || 0) };
+}
+
+export function runWeeklyChatLogClearIfDue(cfg = loadConfig()) {
+  const now = Date.now();
+  const prunedNonAllowed = pruneNonWhitelistedGroupChatLogs(cfg).deleted;
+  const lastClearAt = Number(getAppMeta("last_weekly_chat_log_clear_at")) || 0;
+  if (!lastClearAt) {
+    const aged = clearChatLogs({ olderThanMs: WEEKLY_CHAT_LOG_CLEAR_MS }).deleted;
+    setAppMeta("last_weekly_chat_log_clear_at", String(now));
+    return { ran: aged > 0 || prunedNonAllowed > 0, mode: "init_prune", deleted: aged + prunedNonAllowed };
+  }
+  if (now - lastClearAt >= WEEKLY_CHAT_LOG_CLEAR_MS) {
+    const cleared = clearChatLogs().deleted;
+    return { ran: true, mode: "weekly_clear", deleted: cleared + prunedNonAllowed };
+  }
+  return { ran: prunedNonAllowed > 0, mode: "noop", deleted: prunedNonAllowed };
 }
 
 export function getRecentChatLog(chatKey, limit = 50) {
@@ -627,14 +721,16 @@ export function saveMemory({
   tags = "",
   isOwner = true,
 }) {
-  const cleanContent = String(content || "").trim();
-  if (!cleanContent) {
+  const rawContent = String(content || "").trim();
+  const hasLeadingTs = LEADING_MEM_TS_RE.test(rawContent);
+  const baseContent = rawContent.replace(LEADING_MEM_TS_RE, "").trim();
+  if (!baseContent) {
     throw new Error("Memory content cannot be empty");
   }
-  if (!isOwner && looksLikeRuleMemory(cleanContent)) {
+  if (!isOwner && looksLikeRuleMemory(baseContent)) {
     return { ok: false, blocked: true, reason: "规则或指令类内容不会写入长期记忆" };
   }
-  if (isSelfMemoryCandidate({ scope, subject, content: cleanContent, aboutQQ, aboutName })) {
+  if (isSelfMemoryCandidate({ scope, subject, content: baseContent, aboutQQ, aboutName })) {
     return { ok: false, blocked: true, reason: "不会为机器人自身写入长期记忆" };
   }
   const cleanScope = String(scope || "global").trim();
@@ -651,10 +747,14 @@ export function saveMemory({
     ? Number(tier)
     : tierFromImportance(safeImp);
 
-  // Deduplicate exact same fact in the same scope: promote tier with strongerTier
+  // Deduplicate exact same fact in the same scope (ignoring leading [YYYY-MM-DD HH:mm] timestamp)
   const dup = db
-    .prepare("SELECT id, tier, importance FROM memories WHERE obsolete = 0 AND scope = ? AND content = ? LIMIT 1")
-    .get(cleanScope, cleanContent);
+    .prepare(
+      `SELECT id, tier, importance FROM memories
+       WHERE obsolete = 0 AND scope = ? AND (content = ? OR content LIKE ?)
+       LIMIT 1`,
+    )
+    .get(cleanScope, baseContent, `%] ${baseContent}`);
   if (dup) {
     const promotedTier = strongerTier(dup.tier, resolvedTier);
     const nextImp = Math.max(Number(dup.importance) || 3, safeImp);
@@ -664,6 +764,7 @@ export function saveMemory({
     return { ...enrichMemoryRow(updated, now), deduplicated: true };
   }
 
+  const stampedContent = hasLeadingTs ? rawContent : `[${formatMemoryTimestamp(now)}] ${baseContent}`;
   const tagStr = Array.isArray(tags) ? tags.join(",") : String(tags || "");
   const res = db
     .prepare(
@@ -673,7 +774,7 @@ export function saveMemory({
     .run(
       cleanScope,
       String(subject || ""),
-      cleanContent,
+      stampedContent,
       now,
       safeImp,
       now,

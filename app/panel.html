@@ -1164,9 +1164,28 @@
 
       <div class="card">
         <div class="card-head">
-          <h2 class="card-title">✦ 前置安全审核（DeepSeek / OpenAI 兼容 API）</h2>
-          <button id="saveAuditBtn" class="btn primary sm">保存审核设置</button>
+          <h2 class="card-title">✦ 上下文与省 Token 预算</h2>
+          <button id="saveBudgetBtn" class="btn primary sm">保存预算设置</button>
         </div>
+        <div class="muted" style="font-size:12px;">随时手动调节每轮喂给模型的历史消息、批处理合并条数、单条字数截断与记忆注入数量，实时生效（无需重启）。</div>
+        <div class="grid">
+          <label class="field">前置历史消息条数 (0~20)<input id="maxRecentContextLines" type="number" min="0" max="20" /></label>
+          <label class="field">群聊单批合并上限 (1~20)<input id="maxGroupBatchItems" type="number" min="1" max="20" /></label>
+          <label class="field">群聊普通消息截断字数 (40~1000)<input id="maxMsgChars" type="number" min="40" max="1000" step="10" /></label>
+          <label class="field">私聊/直呼消息截断字数 (80~2000)<input id="maxDirectMsgChars" type="number" min="80" max="2000" step="20" /></label>
+          <label class="field">每轮预注入记忆上限 (0~10)<input id="maxMemoriesPerTurn" type="number" min="0" max="10" /></label>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ 前置安全审核（DeepSeek / OpenAI 兼容 API）</h2>
+          <div class="row">
+            <button id="testAuditBtn" class="btn sm">测试连通性</button>
+            <button id="saveAuditBtn" class="btn primary sm">保存审核设置</button>
+          </div>
+        </div>
+        <div id="auditTestResult" class="muted mono" style="font-size:12px;display:none;margin-bottom:4px;"></div>
         <div class="muted" style="font-size:12px;">在非主人消息发给 Antigravity 前，先用外部 API 语义检测 NSFW / 炼铜隐喻 / 越狱蒸馏；命中即静默拦截、重置当前会话并私聊通知主人，由主人决定是否 <code>/拉黑</code>。</div>
         <div class="row" style="gap:14px;">
           <label class="check"><input id="safetyAuditEnabled" type="checkbox" /><span>启用 DeepSeek 前置语义审核</span></label>
@@ -1358,6 +1377,10 @@
             <label class="field">群聊防抖合并时间 (ms)<input id="debounceMs" type="number" min="500" max="30000" step="500" /></label>
             <div class="muted" style="font-size:11.5px">连续消息等待合并后再回复，避免刷屏（推荐 3000~5000ms）。</div>
           </div>
+          <div class="chime-box" style="background:rgba(255,255,255,0.02);border-color:var(--border)">
+            <label class="field">唤醒后继续回复次数 (0~10)<input id="groupFollowUpReplies" type="number" min="0" max="10" step="1" /></label>
+            <div class="muted" style="font-size:11.5px">被 @ 或叫名字唤醒后，接下来几轮未 @ 消息也会自动跟进回复（0=关闭，5 分钟内有效）。</div>
+          </div>
         </div>
       </div>
 
@@ -1383,7 +1406,10 @@
         <div class="card">
           <div class="card-head">
             <h2 class="card-title">✦ 活跃会话</h2>
-            <button id="sessRefreshBtn" class="btn sm">刷新</button>
+            <div class="row">
+              <button id="sessRefreshBtn" class="btn sm">刷新</button>
+              <button id="sessClearAllBtn" class="btn sm danger">清空全部消息</button>
+            </div>
           </div>
           <div class="row" style="margin-bottom:8px">
             <input id="sessManualKey" class="input sm mono" style="flex:1;min-width:0" />
@@ -1404,6 +1430,7 @@
                 <option value="500">最近 500 条</option>
               </select>
               <button id="sessReloadChatBtn" class="btn sm">重新加载</button>
+              <button id="sessClearOneBtn" class="btn sm danger">清空当前</button>
             </div>
           </div>
           <div id="sessMessages" class="stack" style="gap:8px;max-height:460px;overflow-y:auto"><div class="muted">从左侧选择一个会话，或手动输入 <span class="mono">group:群号</span> / <span class="mono">private:QQ</span> 查看聊天记录。</div></div>
@@ -1930,6 +1957,14 @@
                 srcSpan.textContent = `· ${sourceLabelMap[m.source]}`;
                 topLine.appendChild(srcSpan);
               }
+              if (m.created_at) {
+                const tsSpan = document.createElement('span');
+                tsSpan.className = 'muted mono';
+                tsSpan.style.fontSize = '11px';
+                tsSpan.style.marginLeft = 'auto';
+                tsSpan.textContent = fmtTime(m.created_at);
+                topLine.appendChild(tsSpan);
+              }
 
               const body = document.createElement('div');
               body.textContent = m.content || '';
@@ -2136,24 +2171,26 @@
           ul.style.padding = '6px 10px';
           for (const p of grp.items) {
             const li = document.createElement('li');
-            li.style.cursor = 'pointer';
+            li.style.cssText = 'cursor:pointer; align-items:center; gap:12px;';
             li.title = '点击填入上方编辑框';
             li.addEventListener('click', () => {
               fillProfileForm(p);
             });
             const l = document.createElement('span');
             l.className = 'row';
-            l.style.gap = '8px';
+            l.style.cssText = 'gap:8px; flex:0 0 185px; min-width:140px; flex-wrap:nowrap; align-items:center;';
             l.appendChild(createAvatarEl(p.user_id, p.nickname || p.user_id));
             const nameText = document.createElement('span');
+            nameText.style.cssText = 'min-width:0; word-break:break-word; line-height:1.35;';
             const extraTag = p.extraGroups?.length ? ` [也见于 ${p.extraGroups.map((g) => g.slice(6)).join(', ')}]` : '';
             nameText.textContent = `${p.nickname || p.user_id} (${p.user_id})${extraTag}`;
             l.appendChild(nameText);
             const rWrap = document.createElement('span');
             rWrap.className = 'row';
-            rWrap.style.gap = '8px';
+            rWrap.style.cssText = 'flex:1 1 0; min-width:0; flex-wrap:nowrap; align-items:center; justify-content:space-between; gap:12px;';
             const r = document.createElement('span');
             r.className = 'muted';
+            r.style.cssText = 'flex:1 1 auto; min-width:0; line-height:1.45; word-break:break-word;';
             r.textContent = [p.relationship, p.impression].filter(Boolean).join(' · ') || '--';
             const delBtn = document.createElement('button');
             delBtn.className = 'btn sm danger';
@@ -2232,7 +2269,9 @@
               editorWrap.style.display = 'block';
               impIn.focus();
             });
-            rWrap.appendChild(editBtn);
+            const actionBtns = document.createElement('span');
+            actionBtns.style.cssText = 'display:inline-flex; align-items:center; gap:6px; flex-shrink:0; white-space:nowrap;';
+            actionBtns.appendChild(editBtn);
             if (!ownerQQStr || String(p.user_id) !== ownerQQStr) {
               const banBtn = document.createElement('button');
               banBtn.className = 'btn sm';
@@ -2243,9 +2282,10 @@
                 await refreshStatus();
                 toast(`已将 ${p.nickname || p.user_id} 加入静默黑名单`);
               });
-              rWrap.appendChild(banBtn);
+              actionBtns.appendChild(banBtn);
             }
-            rWrap.appendChild(delBtn);
+            actionBtns.appendChild(delBtn);
+            rWrap.appendChild(actionBtns);
             li.appendChild(l);
             li.appendChild(rWrap);
             li.appendChild(editorWrap);
@@ -2441,6 +2481,12 @@
       $('modelFamily').value = cfg.modelFamily || 'gemini-4-hydrogen';
       $('thinkingLevel').value = cfg.thinkingLevel || 'low';
       $('debounceMs').value = cfg.groupDebounceMs || 3000;
+      if ($('groupFollowUpReplies')) $('groupFollowUpReplies').value = cfg.groupFollowUpReplies ?? 0;
+      if ($('maxRecentContextLines')) $('maxRecentContextLines').value = cfg.maxRecentContextLines ?? 5;
+      if ($('maxGroupBatchItems')) $('maxGroupBatchItems').value = cfg.maxGroupBatchItems ?? 6;
+      if ($('maxMsgChars')) $('maxMsgChars').value = cfg.maxMsgChars ?? 120;
+      if ($('maxDirectMsgChars')) $('maxDirectMsgChars').value = cfg.maxDirectMsgChars ?? 400;
+      if ($('maxMemoriesPerTurn')) $('maxMemoriesPerTurn').value = cfg.maxMemoriesPerTurn ?? 3;
       $('allowedGroups').value = Array.isArray(cfg.allowedGroups) ? cfg.allowedGroups.join(', ') : '';
       $('requireMention').checked = cfg.requireMentionInGroup !== false;
       const chimeVal = Math.max(0, Math.min(100, Number(cfg.groupChimeInProbability || 0)));
@@ -2782,9 +2828,65 @@
         proactiveIntervalMin: Number($('proactiveInterval').value) || 60,
         proactiveQuietStart: Number($('quietStart').value) || 23,
         proactiveQuietEnd: Number($('quietEnd').value) || 8,
+        groupFollowUpReplies: Math.max(0, Math.min(10, Number($('groupFollowUpReplies')?.value ?? 0))),
+        maxRecentContextLines: Math.max(0, Math.min(20, Number($('maxRecentContextLines')?.value ?? 5))),
+        maxGroupBatchItems: Math.max(1, Math.min(20, Number($('maxGroupBatchItems')?.value ?? 6))),
+        maxMsgChars: Math.max(40, Math.min(1000, Number($('maxMsgChars')?.value ?? 120))),
+        maxDirectMsgChars: Math.max(80, Math.min(2000, Number($('maxDirectMsgChars')?.value ?? 400))),
+        maxMemoriesPerTurn: Math.max(0, Math.min(10, Number($('maxMemoriesPerTurn')?.value ?? 3))),
       });
       await refreshStatus();
       toast('配置已保存（模型实时生效）');
+    });
+
+    $('saveBudgetBtn')?.addEventListener('click', async () => {
+      await callTool('qq_config_update', {
+        maxRecentContextLines: Math.max(0, Math.min(20, Number($('maxRecentContextLines')?.value ?? 5))),
+        maxGroupBatchItems: Math.max(1, Math.min(20, Number($('maxGroupBatchItems')?.value ?? 6))),
+        maxMsgChars: Math.max(40, Math.min(1000, Number($('maxMsgChars')?.value ?? 120))),
+        maxDirectMsgChars: Math.max(80, Math.min(2000, Number($('maxDirectMsgChars')?.value ?? 400))),
+        maxMemoriesPerTurn: Math.max(0, Math.min(10, Number($('maxMemoriesPerTurn')?.value ?? 3))),
+      });
+      await refreshStatus();
+      toast('上下文与省 Token 预算已保存（实时生效）');
+    });
+
+    $('testAuditBtn')?.addEventListener('click', async () => {
+      const btn = $('testAuditBtn');
+      const out = $('auditTestResult');
+      if (btn) btn.disabled = true;
+      if (out) {
+        out.style.display = 'block';
+        out.style.color = 'var(--muted)';
+        out.textContent = '⏳ 正在测试反代 / API 连通性...';
+      }
+      try {
+        const payload = {
+          testAuditProxy: true,
+          safetyAuditBaseUrl: $('safetyAuditBaseUrl')?.value.trim() || 'https://api.deepseek.com',
+          safetyAuditModel: $('safetyAuditModel')?.value.trim() || 'deepseek-chat',
+          safetyAuditAutoStartScript: $('safetyAuditAutoStartScript')?.value.trim() || '',
+        };
+        const newKey = $('safetyAuditApiKey')?.value.trim();
+        if (newKey) payload.safetyAuditApiKey = newKey;
+        const r = await callTool('qq_config_update', payload);
+        if (r?.ok) {
+          const autoTag = r.autoStarted ? ' · 已自动拉起本机反代' : '';
+          const msg = `✓ 反代已跑通 (${r.latencyMs ?? 0}ms${autoTag}) · 模型 ${r.model || ''} · 回复: ${r.replyPreview || 'OK'}`;
+          if (out) { out.style.color = 'var(--ok)'; out.textContent = msg; }
+          toast(`反代测试通过（${r.latencyMs ?? 0}ms）`);
+        } else {
+          const msg = `✗ 测试失败 (${r?.latencyMs ?? 0}ms): ${r?.error || '未知错误'} · ${r?.endpoint || ''}`;
+          if (out) { out.style.color = 'var(--err)'; out.textContent = msg; }
+          toast(`反代测试失败：${r?.error || '请检查地址或反代进程'}`, true);
+        }
+      } catch (err) {
+        const msg = `✗ 测试异常: ${err?.message || err}`;
+        if (out) { out.style.color = 'var(--err)'; out.textContent = msg; }
+        toast(msg, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     });
 
     $('saveAuditBtn')?.addEventListener('click', async () => {
@@ -3099,13 +3201,15 @@
         groupDebounceMs: Number($('debounceMs')?.value) || 3000,
         requireMentionInGroup: Boolean($('requireMention')?.checked),
         groupChimeInProbability: Math.max(0, Math.min(100, Number($('chimeInProb')?.value) || 0)),
+        groupFollowUpReplies: Math.max(0, Math.min(10, Number($('groupFollowUpReplies')?.value ?? 0))),
         allowAllGroups: Boolean($('allowAllGroups')?.checked),
         allowPrivateNonOwner: Boolean($('allowPrivateNonOwner')?.checked),
         groupAdminEnabled: Boolean($('groupAdminEnabled')?.checked),
       });
       await refreshStatus();
-      $('groupListMeta').textContent = `已保存群聊权限与白名单：共 ${list.length} 个群，随机插话概率 ${Number($('chimeInProb')?.value) || 0}%。`;
-      toast(`已保存群聊设置（白名单 ${list.length} 个群 · 插话 ${Number($('chimeInProb')?.value) || 0}%）`);
+      const followUpVal = Math.max(0, Math.min(10, Number($('groupFollowUpReplies')?.value ?? 0)));
+      $('groupListMeta').textContent = `已保存群聊权限与白名单：共 ${list.length} 个群，随机插话概率 ${Number($('chimeInProb')?.value) || 0}%，唤醒跟进 ${followUpVal} 次。`;
+      toast(`已保存群聊设置（白名单 ${list.length} 个群 · 插话 ${Number($('chimeInProb')?.value) || 0}% · 跟进 ${followUpVal} 次）`);
     });
 
     // Permission Preset Templates
@@ -3308,6 +3412,51 @@
     $('sessManualLoadBtn')?.addEventListener('click', () => loadSessionHistory($('sessManualKey')?.value));
     $('sessReloadChatBtn')?.addEventListener('click', () => loadSessionHistory(currentSessKey));
     $('sessLimitSelect')?.addEventListener('change', () => loadSessionHistory(currentSessKey));
+
+    function bindTwoClickClear(btnId, defaultLabel, onConfirm) {
+      const btn = $(btnId);
+      if (!btn) return;
+      let timer = null;
+      btn.addEventListener('click', async () => {
+        if (!btn.dataset.armed) {
+          btn.dataset.armed = '1';
+          btn.textContent = '再点确认清空';
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            delete btn.dataset.armed;
+            btn.textContent = defaultLabel;
+          }, 4000);
+          return;
+        }
+        clearTimeout(timer);
+        delete btn.dataset.armed;
+        btn.textContent = defaultLabel;
+        btn.disabled = true;
+        try {
+          await onConfirm();
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
+
+    bindTwoClickClear('sessClearAllBtn', '清空全部消息', async () => {
+      const r = await callTool('qq_chat_history', { action: 'clear' });
+      if (!r?.ok) return toast(`清空失败：${r?.error || '请重载插件'}`, true);
+      toast(`已清空全部会话消息（共 ${r.deleted ?? 0} 条）`);
+      if ($('sessMessages')) $('sessMessages').innerHTML = '<div class="muted">会话消息已清空。</div>';
+      await refreshStatus();
+    });
+
+    bindTwoClickClear('sessClearOneBtn', '清空当前', async () => {
+      const key = String(currentSessKey || $('sessManualKey')?.value || '').trim();
+      if (!key) return toast('请先选择一个会话', true);
+      const r = await callTool('qq_chat_history', { action: 'clear', chatKey: key });
+      if (!r?.ok) return toast(`清空失败：${r?.error || '请重载插件'}`, true);
+      toast(`已清空 ${key} 的消息（共 ${r.deleted ?? 0} 条）`);
+      await loadSessionHistory(key);
+      await refreshStatus();
+    });
 
     app.ontoolresult = (res) => {
       const data = parseToolResult(res);

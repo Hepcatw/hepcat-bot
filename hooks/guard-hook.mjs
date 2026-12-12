@@ -20,6 +20,7 @@ const DATA_DIR = path.join(
 );
 const RESTRICTED_FILE = path.join(DATA_DIR, "restricted-sessions.json");
 const MEDIA_DIR_NORM = path.join(DATA_DIR, "media").replace(/\\/g, "/").toLowerCase();
+const TEMP_MEDIA_DIR_NORM = path.join(os.tmpdir(), "hepcat-media").replace(/\\/g, "/").toLowerCase();
 
 const BLOCKED_QQ_TOOLS = new Set([
   "qq_group_admin",
@@ -87,12 +88,14 @@ function isAllowedInRestrictedSession(toolName, toolArgs) {
     return !BLOCKED_QQ_TOOLS.has(shortName);
   }
 
-  if (name === "read_file") {
-    const p = String(toolArgs?.Path || toolArgs?.path || "").replace(/\\/g, "/").toLowerCase();
+  if (name === "read_file" || name === "view_file") {
+    const rawPath = String(toolArgs?.Path || toolArgs?.path || toolArgs?.AbsolutePath || "").trim();
+    if (!rawPath) return false;
+    const p = path.resolve(rawPath).replace(/\\/g, "/").toLowerCase();
     if (p.includes("/.gemini/antigravity/mcp/hepcat-bot_hepcat/") || p.includes("/.gemini/antigravity/mcp/hepcat/")) {
       return true;
     }
-    if (p.startsWith(`${MEDIA_DIR_NORM}/`) && !p.includes("..")) {
+    if (p.startsWith(`${MEDIA_DIR_NORM}/`) || p.startsWith(`${TEMP_MEDIA_DIR_NORM}/`)) {
       return true;
     }
     return false;

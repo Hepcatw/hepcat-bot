@@ -7,6 +7,7 @@ import { getDataDir, loadConfig, resolveModelId, saveConfig, resolveOneBotConnec
 import { syncCatWorkspace } from "../shared/workspace.mjs";
 import {
   FACT_TIERS,
+  clearChatLogs,
   deleteUserProfile,
   getRecentChatLog,
   getUserChatMembershipMap,
@@ -40,7 +41,7 @@ import {
 import { deleteUserPersona, getPersona, listPersonas, saveUserPersona, sanitizePersonaId } from "../shared/personas.mjs";
 import { autoConfigureSnowLuma, inspectSnowLuma, startSnowLuma, stopSnowLuma } from "../shared/snowluma.mjs";
 import { hasExactStickerCodeword, listStickers, pickStickerByTag, summarizeCustomStickerTags } from "../shared/stickers.mjs";
-import { blockUser, listBlockedUsers, unblockUser } from "../shared/safety-guard.mjs";
+import { blockUser, listBlockedUsers, testAuditProxyConnection, unblockUser } from "../shared/safety-guard.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(__dirname, "..", "app");
@@ -345,14 +346,14 @@ const TOOLS = [
   },
   {
     name: "qq_chat_history",
-    description: "Read recent local QQ chat log messages for a chatKey ('group:<id>' or 'private:<id>').",
+    description: "Read or clear local QQ chat log messages for a chatKey ('group:<id>' or 'private:<id>'). Set action='clear' (with optional chatKey; omit chatKey to clear all).",
     inputSchema: {
       type: "object",
       properties: {
+        action: { type: "string", enum: ["list", "clear"] },
         chatKey: { type: "string" },
         limit: { type: "integer" },
       },
-      required: ["chatKey"],
     },
     _meta: APP_CALLABLE_META,
   },
@@ -375,6 +376,13 @@ const TOOLS = [
         allowPrivateNonOwner: { type: "boolean" },
         requireMentionInGroup: { type: "boolean" },
         groupDebounceMs: { type: "integer" },
+        groupChimeInProbability: { type: "integer" },
+        groupFollowUpReplies: { type: "integer", description: "0-10 follow-up replies after wake-up in a group without requiring another @mention." },
+        maxRecentContextLines: { type: "integer", description: "0-20 preceding chat lines injected as [RECENT]." },
+        maxGroupBatchItems: { type: "integer", description: "1-20 max group messages merged per batch." },
+        maxMsgChars: { type: "integer", description: "40-1000 max chars for casual group messages." },
+        maxDirectMsgChars: { type: "integer", description: "80-2000 max chars for private or directly addressed messages." },
+        maxMemoriesPerTurn: { type: "integer", description: "0-10 max pre-fetched memories injected per turn." },
         groupAdminEnabled: { type: "boolean" },
         stickerSendProbability: { type: "integer", description: "0-100 probability percentage for sending stickers." },
         proactiveEnabled: { type: "boolean" },
@@ -387,6 +395,7 @@ const TOOLS = [
         safetyAuditApiKey: { type: "string" },
         safetyAuditFailClosed: { type: "boolean" },
         safetyAuditAutoStartScript: { type: "string" },
+        testAuditProxy: { type: "boolean", description: "Test DeepSeek / reverse proxy connectivity without saving config." },
         memoryDistillEnabled: { type: "boolean" },
         memoryDistillMinMessages: { type: "integer" },
         memoryDistillIntervalMin: { type: "integer" },
@@ -694,6 +703,12 @@ async function collectStatusSnapshot() {
       allowPrivateNonOwner: cfg.allowPrivateNonOwner,
       requireMentionInGroup: cfg.requireMentionInGroup,
       groupChimeInProbability: Number.isFinite(Number(cfg.groupChimeInProbability)) ? Math.max(0, Math.min(100, Number(cfg.groupChimeInProbability))) : 0,
+      groupFollowUpReplies: Number.isFinite(Number(cfg.groupFollowUpReplies)) ? Math.max(0, Math.min(10, Math.round(Number(cfg.groupFollowUpReplies)))) : 0,
+      maxRecentContextLines: Number.isFinite(Number(cfg.maxRecentContextLines)) ? Math.max(0, Math.min(20, Math.round(Number(cfg.maxRecentContextLines)))) : 5,
+      maxGroupBatchItems: Number.isFinite(Number(cfg.maxGroupBatchItems)) ? Math.max(1, Math.min(20, Math.round(Number(cfg.maxGroupBatchItems)))) : 6,
+      maxMsgChars: Number.isFinite(Number(cfg.maxMsgChars)) ? Math.max(40, Math.min(1000, Math.round(Number(cfg.maxMsgChars)))) : 120,
+      maxDirectMsgChars: Number.isFinite(Number(cfg.maxDirectMsgChars)) ? Math.max(80, Math.min(2000, Math.round(Number(cfg.maxDirectMsgChars)))) : 400,
+      maxMemoriesPerTurn: Number.isFinite(Number(cfg.maxMemoriesPerTurn)) ? Math.max(0, Math.min(10, Math.round(Number(cfg.maxMemoriesPerTurn)))) : 3,
       groupDebounceMs: cfg.groupDebounceMs,
       groupAdminEnabled: Boolean(cfg.groupAdminEnabled),
       stickerSendProbability: Number.isFinite(Number(cfg.stickerSendProbability)) ? Math.max(0, Math.min(100, Number(cfg.stickerSendProbability))) : 25,
@@ -967,6 +982,12 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "qq_chat_history") {
+    const action = String(args.action || "list").trim().toLowerCase();
+    if (action === "clear") {
+      const targetKey = String(args.chatKey || "").trim();
+      const res = clearChatLogs({ chatKey: targetKey });
+      return { ok: true, action: "clear", chatKey: targetKey, deleted: res.deleted };
+    }
     const cfg = loadConfig();
     const rows = getRecentChatLog(args.chatKey, args.limit || 50);
     const botQQ = String(cfg.botQQ || "").trim();
@@ -1066,6 +1087,24 @@ async function handleToolCall(name, args = {}) {
 
   if (name === "qq_config_update") {
     const current = loadConfig();
+    if (args.testAuditProxy === true) {
+      const probeCfg = {
+        ...current,
+        safetyAuditBaseUrl: typeof args.safetyAuditBaseUrl === "string" && args.safetyAuditBaseUrl.trim()
+          ? args.safetyAuditBaseUrl.trim()
+          : current.safetyAuditBaseUrl,
+        safetyAuditModel: typeof args.safetyAuditModel === "string" && args.safetyAuditModel.trim()
+          ? args.safetyAuditModel.trim()
+          : current.safetyAuditModel,
+        safetyAuditAutoStartScript: typeof args.safetyAuditAutoStartScript === "string"
+          ? args.safetyAuditAutoStartScript.trim()
+          : current.safetyAuditAutoStartScript,
+        safetyAuditApiKey: typeof args.safetyAuditApiKey === "string" && args.safetyAuditApiKey.trim() && args.safetyAuditApiKey.trim() !== "__CLEAR__"
+          ? args.safetyAuditApiKey.trim()
+          : current.safetyAuditApiKey,
+      };
+      return await testAuditProxyConnection(probeCfg);
+    }
     if (typeof args.blockUserId === "string" && /^\d{5,15}$/.test(args.blockUserId.trim())) {
       const uid = args.blockUserId.trim();
       if (current.ownerQQ && uid === String(current.ownerQQ)) {
@@ -1110,6 +1149,24 @@ async function handleToolCall(name, args = {}) {
     }
     if (Number.isFinite(Number(args.groupChimeInProbability))) {
       patch.groupChimeInProbability = Math.max(0, Math.min(100, Math.round(Number(args.groupChimeInProbability))));
+    }
+    if (Number.isFinite(Number(args.groupFollowUpReplies))) {
+      patch.groupFollowUpReplies = Math.max(0, Math.min(10, Math.round(Number(args.groupFollowUpReplies))));
+    }
+    if (Number.isFinite(Number(args.maxRecentContextLines))) {
+      patch.maxRecentContextLines = Math.max(0, Math.min(20, Math.round(Number(args.maxRecentContextLines))));
+    }
+    if (Number.isFinite(Number(args.maxGroupBatchItems))) {
+      patch.maxGroupBatchItems = Math.max(1, Math.min(20, Math.round(Number(args.maxGroupBatchItems))));
+    }
+    if (Number.isFinite(Number(args.maxMsgChars))) {
+      patch.maxMsgChars = Math.max(40, Math.min(1000, Math.round(Number(args.maxMsgChars))));
+    }
+    if (Number.isFinite(Number(args.maxDirectMsgChars))) {
+      patch.maxDirectMsgChars = Math.max(80, Math.min(2000, Math.round(Number(args.maxDirectMsgChars))));
+    }
+    if (Number.isFinite(Number(args.maxMemoriesPerTurn))) {
+      patch.maxMemoriesPerTurn = Math.max(0, Math.min(10, Math.round(Number(args.maxMemoriesPerTurn))));
     }
     if (Number.isFinite(Number(args.stickerSendProbability))) {
       patch.stickerSendProbability = Math.max(0, Math.min(100, Math.round(Number(args.stickerSendProbability))));

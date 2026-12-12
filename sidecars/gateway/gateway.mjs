@@ -17,6 +17,7 @@ import {
   isSelfMemoryCandidate,
   parseMemoryCommand,
   purgeChatLogMessages,
+  runWeeklyChatLogClearIfDue,
   saveMemory,
   searchMemories,
   searchMemoriesHybrid,
@@ -54,6 +55,7 @@ import {
   blockUser,
   checkInboundSafety,
   ensureLocalAuditProxy,
+  triggerLocalAuditProxyAuthCheck,
   isBlockedUser,
   isSafetyAuditReady,
   listBlockedUsers,
@@ -70,6 +72,23 @@ const MAX_SESSION_IDLE_MS = 24 * 3600 * 1000;
 const MAX_RECENT_CONTEXT_LINES = 5;
 const MAX_GROUP_BATCH_ITEMS = 6;
 const MAX_MSG_CHARS = 120;
+const MAX_DIRECT_MSG_CHARS = 400;
+const MAX_MEMORIES_PER_TURN = 3;
+const FOLLOW_UP_WINDOW_MS = 5 * 60 * 1000;
+
+function resolveContextBudgets(cfg = {}) {
+  const clamp = (v, def, min, max) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : def;
+  };
+  return {
+    maxRecentContextLines: clamp(cfg.maxRecentContextLines, MAX_RECENT_CONTEXT_LINES, 0, 20),
+    maxGroupBatchItems: clamp(cfg.maxGroupBatchItems, MAX_GROUP_BATCH_ITEMS, 1, 20),
+    maxMsgChars: clamp(cfg.maxMsgChars, MAX_MSG_CHARS, 40, 1000),
+    maxDirectMsgChars: clamp(cfg.maxDirectMsgChars, MAX_DIRECT_MSG_CHARS, 80, 2000),
+    maxMemoriesPerTurn: clamp(cfg.maxMemoriesPerTurn, MAX_MEMORIES_PER_TURN, 0, 10),
+  };
+}
 
 let selfId = "";
 let lastMismatchLogAt = 0;
@@ -82,6 +101,7 @@ const pokeCooldowns = new Map();
 const welcomeCooldowns = new Map();
 const auditAlertCooldowns = new Map();
 const pendingStealStickers = new Map(); // `${chatKey}:${senderId}` -> { url, chatKey, expiresAt }
+const groupFollowUpState = new Map(); // groupId -> { remaining: number, expiresAt: number }
 
 async function notifyOwnerSafetyAuditAlert(cfg, { chatKey, suspects = [], category = "", reason = "", preview = "" }) {
   const ownerQQ = String(cfg?.ownerQQ || "").trim();
@@ -225,7 +245,7 @@ function collectRecentContextLines(chatKey, items, convId, ownerQQ = "", maxHist
       preceding.unshift(r);
     }
 
-    // Take up to previous 10 messages, skipping slash commands, blocked users, unsafe lines & image-only placeholders
+    // Take up to previous maxHistory messages, skipping slash commands, blocked users, unsafe lines & image-only placeholders
     const lastTen = preceding
       .map((r) => ({
         ...r,
@@ -740,6 +760,7 @@ async function buildBridgePrompt({
   targetId,
   isOwner,
   ownerQQ = "",
+  botName = "",
   items,
   includePersona = true,
   persona = null,
@@ -755,15 +776,22 @@ async function buildBridgePrompt({
     ? [`[PERSONA_UPDATED: 已更新人设为「${persona.name}」，请按系统提示词中的最新人设回复]`]
     : [];
 
+  const currentCfg = loadConfig();
+  const budgets = resolveContextBudgets(currentCfg);
+
   const lines = [
     `[QQ_BRIDGE] ${chatKey} isOwner=${isOwner}`,
     ...personaBlock,
   ];
 
-  // Inject up to 8 preceding chat messages (deduplicated against current batch and earlier turns)
-  const { lines: recentLines, logIds: seenLogIds } = collectRecentContextLines(chatKey, items, convId, ownerQQ, MAX_RECENT_CONTEXT_LINES);
-  if (recentLines.length > 0) {
-    lines.push("[RECENT]", ...recentLines);
+  // Inject up to maxRecentContextLines preceding chat messages (deduplicated against current batch and earlier turns)
+  let seenLogIds = [];
+  if (budgets.maxRecentContextLines > 0) {
+    const recentRes = collectRecentContextLines(chatKey, items, convId, ownerQQ, budgets.maxRecentContextLines);
+    seenLogIds = recentRes.logIds;
+    if (recentRes.lines.length > 0) {
+      lines.push("[RECENT]", ...recentRes.lines);
+    }
   }
 
   const speakerIds = new Set();
@@ -775,7 +803,11 @@ async function buildBridgePrompt({
       ownerQQ && String(item.senderId) === String(ownerQQ) ? "老大" : "",
     ].filter(Boolean).join(" ");
     const tag = meta ? `[${meta}] ` : "";
-    lines.push(`- ${tag}${item.senderName}(${item.senderId}): ${safeTruncate(item.text, MAX_MSG_CHARS)}`);
+    const isDirectItem = targetType === "private"
+      || Boolean(item.mentionedSelf)
+      || Boolean(botName && String(item.text || "").includes(botName));
+    const msgLimit = isDirectItem ? budgets.maxDirectMsgChars : budgets.maxMsgChars;
+    lines.push(`- ${tag}${item.senderName}(${item.senderId}): ${safeTruncate(item.text, msgLimit)}`);
   }
 
   if (extraContext) {
@@ -796,7 +828,7 @@ async function buildBridgePrompt({
   // Pre-fetch top relevant memories locally (zero extra LLM tool-call roundtrip, deduplicated per session,
   // and restricted strictly to people participating in or mentioned by the current message)
   const seenMemIds = [];
-  try {
+  if (budgets.maxMemoriesPerTurn > 0) try {
     const activeIds = new Set([...speakerIds].map((id) => String(id)));
     const fullTurnText = [
       ...items.map((i) => `${i.senderName || ""} ${i.text || ""}`),
@@ -819,11 +851,10 @@ async function buildBridgePrompt({
     const rawMems = await searchMemoriesHybrid({
       query: queryText,
       allowedScopes: memScopes,
-      limit: 16,
+      limit: Math.max(16, budgets.maxMemoriesPerTurn * 4),
       strictMatch: !includePersona,
       excludeDiary: true,
     });
-    const currentCfg = loadConfig();
     const mems = rawMems
       .filter((m) => {
         if (seenMemSet && seenMemSet.has(m.id)) return false;
@@ -838,10 +869,10 @@ async function buildBridgePrompt({
         }
         return true;
       })
-      .slice(0, 3);
+      .slice(0, budgets.maxMemoriesPerTurn);
     if (mems.length > 0) {
       for (const m of mems) seenMemIds.push(m.id);
-      const compact = mems.map((m) => `${m.subject ? m.subject + ":" : ""}${truncateText(m.content, 80)}`).join(" | ");
+      const compact = mems.map((m) => `${m.subject ? m.subject + ":" : ""}${truncateText(m.content, 96)}`).join(" | ");
       lines.push(`[MEMORIES] ${compact}`);
     }
   } catch {}
@@ -1157,6 +1188,7 @@ async function handleOwnerSlashCommand(evt, text, cfg, { replyToId = null, image
         groupTimers.delete(gid);
       }
       groupBuffers.delete(gid);
+      groupFollowUpState.delete(gid);
     }
     await replyCommandOutput(
       evt,
@@ -1177,21 +1209,40 @@ async function flushGroupBuffer(groupId) {
 
   const cfg = loadConfig();
   if (cfg.paused) return;
-  const hasTrigger = !cfg.requireMentionInGroup || items.some(
+  const budgets = resolveContextBudgets(cfg);
+  const followUpMax = Math.max(0, Math.min(10, Math.round(Number(cfg.groupFollowUpReplies) || 0)));
+  const hasExplicitTrigger = items.some(
     (m) => m.mentionedSelf || (cfg.botName && m.text.includes(cfg.botName)),
   );
+  const hasTrigger = !cfg.requireMentionInGroup || hasExplicitTrigger;
   let isChimeInTurn = false;
+  let isFollowUpTurn = false;
   if (!hasTrigger) {
-    const chimeInProb = Math.max(0, Math.min(100, Number(cfg.groupChimeInProbability) || 0));
-    const chimeInHit = chimeInProb > 0 && (Math.random() * 100 < chimeInProb);
-    if (!chimeInHit) {
-      return;
+    const fState = groupFollowUpState.get(groupId);
+    if (fState && fState.remaining > 0 && Date.now() <= fState.expiresAt) {
+      isFollowUpTurn = true;
+    } else {
+      if (fState) groupFollowUpState.delete(groupId);
+      const chimeInProb = Math.max(0, Math.min(100, Number(cfg.groupChimeInProbability) || 0));
+      const chimeInHit = chimeInProb > 0 && (Math.random() * 100 < chimeInProb);
+      if (!chimeInHit) {
+        return;
+      }
+      isChimeInTurn = true;
     }
-    isChimeInTurn = true;
   }
 
-  const trimmedItems = items
-    .slice(-MAX_GROUP_BATCH_ITEMS)
+  let candidateItems = items.slice(-budgets.maxGroupBatchItems);
+  if (cfg.requireMentionInGroup && hasExplicitTrigger && items.length > budgets.maxGroupBatchItems) {
+    const isTriggerItem = (m) => m.mentionedSelf || (cfg.botName && m.text.includes(cfg.botName));
+    if (!candidateItems.some(isTriggerItem)) {
+      const lastTrig = [...items].reverse().find(isTriggerItem);
+      if (lastTrig) {
+        candidateItems = [lastTrig, ...items.slice(-(budgets.maxGroupBatchItems - 1))];
+      }
+    }
+  }
+  const trimmedItems = candidateItems
     .filter((m) => {
       const isBossItem = cfg.ownerQQ && String(m.senderId) === String(cfg.ownerQQ);
       if (!isBossItem && isBlockedUser(m.senderId)) return false;
@@ -1203,11 +1254,23 @@ async function flushGroupBuffer(groupId) {
     return;
   }
   if (isChimeInTurn && trimmedItems.length >= 2) {
-    const texts = trimmedItems.map((m) => String(m.text || "").trim()).filter(Boolean);
-    const uniqueTexts = new Set(texts);
-    const uniqueSenders = new Set(trimmedItems.map((m) => String(m.senderId || "")));
-    if (uniqueTexts.size === 1 && uniqueSenders.size >= 2 && texts[0].length <= 40) {
-      return;
+    const nonEmpty = trimmedItems
+      .map((m) => ({ senderId: String(m.senderId || ""), text: String(m.text || "").trim() }))
+      .filter((m) => m.text);
+    if (nonEmpty.length >= 2) {
+      const lastText = nonEmpty[nonEmpty.length - 1].text;
+      if (lastText.length <= 40) {
+        const tailSenders = new Set();
+        let tailCount = 0;
+        for (let i = nonEmpty.length - 1; i >= 0; i--) {
+          if (nonEmpty[i].text !== lastText) break;
+          tailCount += 1;
+          if (nonEmpty[i].senderId) tailSenders.add(nonEmpty[i].senderId);
+        }
+        if (tailCount >= 2 && tailSenders.size >= 2) {
+          return;
+        }
+      }
     }
   }
 
@@ -1267,6 +1330,24 @@ async function flushGroupBuffer(groupId) {
       return;
     }
   }
+  if (cfg.requireMentionInGroup && hasExplicitTrigger) {
+    if (followUpMax > 0) {
+      groupFollowUpState.set(groupId, { remaining: followUpMax, expiresAt: Date.now() + FOLLOW_UP_WINDOW_MS });
+    } else {
+      groupFollowUpState.delete(groupId);
+    }
+  } else if (isFollowUpTurn) {
+    const fState = groupFollowUpState.get(groupId);
+    if (fState) {
+      const nextRem = fState.remaining - 1;
+      if (nextRem > 0) {
+        groupFollowUpState.set(groupId, { remaining: nextRem, expiresAt: Date.now() + FOLLOW_UP_WINDOW_MS });
+      } else {
+        groupFollowUpState.delete(groupId);
+      }
+      log(`Group ${groupId} follow-up reply triggered (remaining=${Math.max(0, nextRem)})`);
+    }
+  }
   try {
     await dispatchToAntigravity(
       chatKey,
@@ -1277,6 +1358,7 @@ async function flushGroupBuffer(groupId) {
           targetId: groupId,
           isOwner: isOwnerOnly,
           ownerQQ: cfg.ownerQQ,
+          botName: cfg.botName,
           items: trimmedItems,
           includePersona,
           persona,
@@ -1616,6 +1698,7 @@ async function handleOneBotEvent(evt) {
             targetId: senderId,
             isOwner,
             ownerQQ: cfg.ownerQQ,
+            botName: cfg.botName,
             items: [privateItem],
             includePersona,
             persona,
@@ -1749,6 +1832,21 @@ async function checkMorningBriefTick() {
 
 setInterval(checkMorningBriefTick, 5 * 60 * 1000);
 
+function checkWeeklyChatLogClearTick() {
+  try {
+    const cfg = loadConfig();
+    const res = runWeeklyChatLogClearIfDue(cfg);
+    if (res?.ran && res.deleted > 0) {
+      log(`Chat log cleanup (${res.mode}) removed ${res.deleted} row(s).`);
+    }
+  } catch (err) {
+    log("Weekly chat log clear error:", err?.message || String(err));
+  }
+}
+
+setTimeout(checkWeeklyChatLogClearTick, 10 * 1000);
+setInterval(checkWeeklyChatLogClearTick, 60 * 60 * 1000);
+
 let activeWs = null;
 let activeWsSignature = "";
 let reconnectTimer = null;
@@ -1844,8 +1942,12 @@ setInterval(() => {
   } catch {}
 }, 5000);
 
-ensureLocalAuditProxy(loadConfig()).then((ok) => {
-  if (ok) log("Local safety audit proxy is ready.");
+const startupCfg = loadConfig();
+ensureLocalAuditProxy(startupCfg).then((ok) => {
+  if (ok) {
+    log("Local safety audit proxy is ready.");
+    triggerLocalAuditProxyAuthCheck(startupCfg).catch(() => {});
+  }
 }).catch(() => {});
 
 connectLoop();

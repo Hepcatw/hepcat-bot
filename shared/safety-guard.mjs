@@ -186,6 +186,14 @@ async function probeLocalProxyHealth(baseUrl, timeoutMs = 1000) {
   }
 }
 
+function resolveNodeBin() {
+  const exe = String(process.execPath || "").trim();
+  if (exe && /(?:^|[\\/])node(?:\.exe)?$/i.test(exe)) {
+    return exe;
+  }
+  return "node";
+}
+
 export async function ensureLocalAuditProxy(cfg = {}) {
   if (!cfg?.safetyAuditEnabled || !isLocalAuditUrl(cfg?.safetyAuditBaseUrl)) {
     return false;
@@ -203,7 +211,7 @@ export async function ensureLocalAuditProxy(cfg = {}) {
   lastProxyStartAt = Date.now();
   proxyStartInflight = (async () => {
     try {
-      const child = spawn(process.execPath, [scriptPath], {
+      const child = spawn(resolveNodeBin(), [scriptPath], {
         cwd: path.dirname(scriptPath),
         detached: true,
         stdio: "ignore",
@@ -224,6 +232,25 @@ export async function ensureLocalAuditProxy(cfg = {}) {
     proxyStartInflight = null;
   });
   return proxyStartInflight;
+}
+
+export async function triggerLocalAuditProxyAuthCheck(cfg = {}) {
+  if (!cfg?.safetyAuditEnabled || !isLocalAuditUrl(cfg?.safetyAuditBaseUrl)) {
+    return false;
+  }
+  const healthUrl = buildHealthUrl(cfg.safetyAuditBaseUrl);
+  if (!healthUrl) return false;
+  const checkUrl = healthUrl.replace(/\/health$/, "/auth/check");
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 3000);
+  try {
+    const res = await fetch(checkUrl, { method: "POST", signal: ctrl.signal });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function loadAuditImageParts(imagePaths = []) {
@@ -353,5 +380,112 @@ export async function auditWithDeepSeek(text, cfg = {}, imagePaths = []) {
       category: "",
       reason: `Safety audit error (fail-open): ${err?.message || err}`,
     };
+  }
+}
+
+export async function testAuditProxyConnection(cfg = {}) {
+  const endpoint = buildChatCompletionsUrl(cfg.safetyAuditBaseUrl);
+  const apiKey = String(cfg?.safetyAuditApiKey || "").trim();
+  const model = String(cfg?.safetyAuditModel || "deepseek-chat").trim() || "deepseek-chat";
+  const isLocal = isLocalAuditUrl(cfg.safetyAuditBaseUrl);
+  const isOfficialDeepSeek = /^https:\/\/api\.deepseek\.com\b/i.test(endpoint);
+
+  if (!isLocal && !apiKey) {
+    return {
+      ok: false,
+      endpoint,
+      model,
+      isLocal,
+      healthOk: null,
+      autoStarted: false,
+      httpStatus: null,
+      latencyMs: 0,
+      replyPreview: "",
+      error: "远程 API 必须填写 API Key",
+    };
+  }
+
+  let healthOk = null;
+  let autoStarted = false;
+  if (isLocal) {
+    healthOk = await probeLocalProxyHealth(cfg.safetyAuditBaseUrl, 1200);
+    if (!healthOk && cfg?.safetyAuditAutoStartScript) {
+      autoStarted = await ensureLocalAuditProxy({ ...cfg, safetyAuditEnabled: true });
+      if (autoStarted) healthOk = true;
+    }
+  }
+
+  const headers = { "Content-Type": "application/json" };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const reqBody = {
+    model,
+    temperature: 0,
+    max_tokens: 16,
+    messages: [{ role: "user", content: "Reply with only OK." }],
+  };
+  if (!isOfficialDeepSeek) {
+    reqBody.reasoning_effort = "none";
+  }
+
+  const startedAt = Date.now();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 12000);
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(reqBody),
+      signal: ctrl.signal,
+    });
+    const latencyMs = Date.now() - startedAt;
+    const rawText = await res.text();
+    if (!res.ok) {
+      return {
+        ok: false,
+        endpoint,
+        model,
+        isLocal,
+        healthOk,
+        autoStarted,
+        httpStatus: res.status,
+        latencyMs,
+        replyPreview: "",
+        error: `HTTP ${res.status}: ${rawText.slice(0, 160) || res.statusText}`,
+      };
+    }
+    let replyPreview = "";
+    try {
+      const parsed = JSON.parse(rawText);
+      replyPreview = String(parsed?.choices?.[0]?.message?.content || "").trim().slice(0, 60);
+    } catch {
+      replyPreview = rawText.trim().slice(0, 60);
+    }
+    return {
+      ok: true,
+      endpoint,
+      model,
+      isLocal,
+      healthOk,
+      autoStarted,
+      httpStatus: res.status,
+      latencyMs,
+      replyPreview: replyPreview || "(empty)",
+      error: "",
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      endpoint,
+      model,
+      isLocal,
+      healthOk,
+      autoStarted,
+      httpStatus: null,
+      latencyMs: Date.now() - startedAt,
+      replyPreview: "",
+      error: err?.name === "AbortError" ? "请求超时 (12s)" : (err?.message || String(err)),
+    };
+  } finally {
+    clearTimeout(timer);
   }
 }
