@@ -1380,22 +1380,25 @@ async function handleOwnerSlashCommand(evt, text, cfg, { replyToId = null, image
       if (v >= 1_000) return `${(v / 1000).toFixed(2)}k`;
       return String(v);
     };
-    const stats = getTokenUsageStats({ rangeHours });
+    const isGroupCmd = evt.message_type === "group" && Boolean(evt.group_id);
+    const scopeChatKey = isGroupCmd ? `group:${evt.group_id}` : "";
+    const stats = getTokenUsageStats({ rangeHours, chatKey: scopeChatKey });
     const s = stats.summary || {};
     const curModel = resolveModelId(cfg);
+    const scopeTitle = isGroupCmd ? `本群 · ${rangeLabel}` : rangeLabel;
     if (!s.calls) {
-      await replyCommandOutput(evt, `📊 Token 用量（${rangeLabel}）\n当前模型：${curModel}\n暂无消耗记录。`);
+      await replyCommandOutput(evt, `📊 Token 用量（${scopeTitle}）\n当前模型：${curModel}\n暂无消耗记录。`);
       return true;
     }
     const lines = [
-      `📊 Token 用量（${rangeLabel}）`,
+      `📊 Token 用量（${scopeTitle}）`,
       `当前模型：${curModel}`,
       `总消耗：${fmtTok(s.totalTokens)}（${s.calls} 次调用${s.estimatedCalls > 0 ? `，含 ${s.estimatedCalls} 次估算` : ""}）`,
       `KV Cache 命中率：${s.cacheHitRate}%（命中 ${fmtTok(s.cachedReadTokens)}）`,
       `输入 / 输出 / 思考：${fmtTok(s.inputTokens)} / ${fmtTok(s.outputTokens)} / ${fmtTok(s.thoughtTokens)}（思考占比 ${s.thoughtRatio}%）`,
       `有效回复：${fmtTok(s.replyTokens)}（${s.replyCalls} 次） | 沉默(NO_REPLY)：${s.silentRatio}%（${fmtTok(s.silentTokens)} · ${s.silentCalls} 次）`,
     ];
-    if (stats.byChat?.length > 0) {
+    if (!isGroupCmd && stats.byChat?.length > 0) {
       lines.push("— 分会话 Top5 —");
       for (const c of stats.byChat.slice(0, 5)) {
         lines.push(`· ${c.chatKey}: ${fmtTok(c.totalTokens)} (${c.calls}次, 缓存${c.cacheHitRate}%, 沉默${c.silentRatio}%)`);
