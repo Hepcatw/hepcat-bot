@@ -16,6 +16,7 @@ import {
   forgetMemoriesByQuery,
   getChatSession,
   getRecentChatLog,
+  getTokenUsageStats,
   getUserProfile,
   isSelfMemoryCandidate,
   parseMemoryCommand,
@@ -1356,6 +1357,51 @@ async function handleOwnerSlashCommand(evt, text, cfg, { replyToId = null, image
       sections.push(`${heading}\n${rows.join("\n")}`);
     }
     await replyCommandOutput(evt, `记忆列表（第 ${page}/${totalPages} 页，共 ${total} 条）：\n${sections.join("\n")}`);
+    return true;
+  }
+  if (cmd === "/token" || cmd === "/tokens" || cmd === "/用量") {
+    const arg = String(parts[1] || "24h").trim().toLowerCase();
+    let rangeHours = 24;
+    let rangeLabel = "最近 24 小时";
+    if (arg === "7d" || arg === "7" || arg === "168" || arg === "week") {
+      rangeHours = 168;
+      rangeLabel = "最近 7 天";
+    } else if (arg === "30d" || arg === "30" || arg === "720" || arg === "month") {
+      rangeHours = 720;
+      rangeLabel = "最近 30 天";
+    } else if (arg === "all" || arg === "0" || arg === "全部") {
+      rangeHours = 0;
+      rangeLabel = "全部时间";
+    }
+    const fmtTok = (n) => {
+      const v = Number(n) || 0;
+      if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+      if (v >= 10_000) return `${(v / 1000).toFixed(1)}k`;
+      if (v >= 1_000) return `${(v / 1000).toFixed(2)}k`;
+      return String(v);
+    };
+    const stats = getTokenUsageStats({ rangeHours });
+    const s = stats.summary || {};
+    const curModel = resolveModelId(cfg);
+    if (!s.calls) {
+      await replyCommandOutput(evt, `📊 Token 用量（${rangeLabel}）\n当前模型：${curModel}\n暂无消耗记录。`);
+      return true;
+    }
+    const lines = [
+      `📊 Token 用量（${rangeLabel}）`,
+      `当前模型：${curModel}`,
+      `总消耗：${fmtTok(s.totalTokens)}（${s.calls} 次调用${s.estimatedCalls > 0 ? `，含 ${s.estimatedCalls} 次估算` : ""}）`,
+      `KV Cache 命中率：${s.cacheHitRate}%（命中 ${fmtTok(s.cachedReadTokens)}）`,
+      `输入 / 输出 / 思考：${fmtTok(s.inputTokens)} / ${fmtTok(s.outputTokens)} / ${fmtTok(s.thoughtTokens)}（思考占比 ${s.thoughtRatio}%）`,
+      `有效回复：${fmtTok(s.replyTokens)}（${s.replyCalls} 次） | 沉默(NO_REPLY)：${s.silentRatio}%（${fmtTok(s.silentTokens)} · ${s.silentCalls} 次）`,
+    ];
+    if (stats.byChat?.length > 0) {
+      lines.push("— 分会话 Top5 —");
+      for (const c of stats.byChat.slice(0, 5)) {
+        lines.push(`· ${c.chatKey}: ${fmtTok(c.totalTokens)} (${c.calls}次, 缓存${c.cacheHitRate}%, 沉默${c.silentRatio}%)`);
+      }
+    }
+    await replyCommandOutput(evt, lines.join("\n"));
     return true;
   }
   if (cmd === "/整理记忆" || cmd === "/distill") {
