@@ -932,6 +932,30 @@
       .pipe-v { max-width: 55vw; }
       .chat-bubble { max-width: 94%; }
       .mem-item, .list-item, .profile-item { flex-wrap: wrap !important; }
+      #profileList .list { padding: 6px !important; }
+      #profileList .list li {
+        flex-direction: column !important;
+        align-items: stretch !important;
+        gap: 8px !important;
+        padding: 10px 8px !important;
+      }
+      #profileList .profile-left {
+        flex: none !important;
+        width: 100% !important;
+        min-width: 0 !important;
+      }
+      #profileList .profile-right {
+        flex: none !important;
+        width: 100% !important;
+        flex-wrap: wrap !important;
+        align-items: flex-start !important;
+        gap: 8px !important;
+      }
+      #profileList .profile-desc {
+        flex: 1 1 100% !important;
+        width: 100% !important;
+        white-space: normal !important;
+      }
       .toast { left: 12px; right: 12px; bottom: 14px; max-width: none; }
     }
   </style>
@@ -2248,7 +2272,7 @@
               fillProfileForm(p);
             });
             const l = document.createElement('span');
-            l.className = 'row';
+            l.className = 'row profile-left';
             l.style.cssText = 'gap:8px; flex:0 0 185px; min-width:140px; flex-wrap:nowrap; align-items:center;';
             l.appendChild(createAvatarEl(p.user_id, p.nickname || p.user_id));
             const nameText = document.createElement('span');
@@ -2257,10 +2281,10 @@
             nameText.textContent = `${p.nickname || p.user_id} (${p.user_id})${extraTag}`;
             l.appendChild(nameText);
             const rWrap = document.createElement('span');
-            rWrap.className = 'row';
+            rWrap.className = 'row profile-right';
             rWrap.style.cssText = 'flex:1 1 0; min-width:0; flex-wrap:nowrap; align-items:center; justify-content:space-between; gap:12px;';
             const r = document.createElement('span');
-            r.className = 'muted';
+            r.className = 'muted profile-desc';
             r.style.cssText = 'flex:1 1 auto; min-width:0; line-height:1.45; word-break:break-word;';
             r.textContent = [p.relationship, p.impression].filter(Boolean).join(' · ') || '--';
             const delBtn = document.createElement('button');
