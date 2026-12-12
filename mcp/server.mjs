@@ -629,8 +629,8 @@ async function collectStatusSnapshot() {
   const personas = listPersonas();
   const active = getPersona(cfg.activePersona || "default");
 
-  const profiles = listUserProfiles(50);
-  const memories = listAllMemories(200);
+  const profiles = listUserProfiles(0);
+  const memories = listAllMemories(0);
   const noMemoryUsers = listNoMemoryUsers();
   const sessions = listChatSessions().slice(0, 50);
   const rawBlocked = listBlockedUsers();

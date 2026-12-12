@@ -641,10 +641,12 @@ export function deleteUserProfile(userId) {
   return { ok: true, userId: cleanId, deleted: Number(res.changes || 0) > 0 };
 }
 
-export function listUserProfiles(limit = 50) {
+export function listUserProfiles(limit = 0) {
   const db = getDb();
-  const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
-  const rows = db.prepare("SELECT * FROM user_profiles ORDER BY updated_at DESC LIMIT ?").all(safeLimit);
+  const num = Number(limit);
+  const rows = Number.isFinite(num) && num > 0
+    ? db.prepare("SELECT * FROM user_profiles ORDER BY updated_at DESC LIMIT ?").all(Math.max(1, Math.min(2000, Math.round(num))))
+    : db.prepare("SELECT * FROM user_profiles ORDER BY updated_at DESC").all();
   const memberships = getUserChatMembershipMap(rows.map((r) => r.user_id));
   return rows.map((r) => {
     const m = memberships.get(String(r.user_id)) || { chatKeys: [], nickname: "" };
@@ -977,19 +979,17 @@ export function forgetMemoriesByQuery(query, userId = "") {
   return { ok: true, count: info.changes };
 }
 
-export function listAllMemories(limit = 200, includeObsolete = false) {
+export function listAllMemories(limit = 0, includeObsolete = false) {
   const db = getDb();
   const now = Date.now();
-  const safeLimit = Math.max(1, Math.min(500, Number(limit) || 200));
+  const num = Number(limit);
   const obsClause = includeObsolete ? "" : "WHERE obsolete = 0";
-  const rows = db
-    .prepare(
-      `SELECT id, scope, subject, content, importance, access_count, last_accessed_at, created_at, tier, about_qq, about_name, source, tags
+  const baseSql = `SELECT id, scope, subject, content, importance, access_count, last_accessed_at, created_at, tier, about_qq, about_name, source, tags
        FROM memories ${obsClause}
-       ORDER BY CASE WHEN tier = 0 THEN 0 ELSE 1 END, importance DESC, created_at DESC
-       LIMIT ?`,
-    )
-    .all(safeLimit);
+       ORDER BY CASE WHEN tier = 0 THEN 0 ELSE 1 END, importance DESC, created_at DESC`;
+  const rows = Number.isFinite(num) && num > 0
+    ? db.prepare(`${baseSql} LIMIT ?`).all(Math.max(1, Math.min(5000, Math.round(num))))
+    : db.prepare(baseSql).all();
   return rows.map((r) => enrichMemoryRow(r, now));
 }
 
