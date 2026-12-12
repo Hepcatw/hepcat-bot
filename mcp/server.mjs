@@ -1,0 +1,1340 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+import { fileURLToPath } from "node:url";
+import { getDataDir, loadConfig, resolveModelId, saveConfig, resolveOneBotConnection } from "../shared/config.mjs";
+import { syncCatWorkspace, getCatWorkspaceMountStatus } from "../shared/workspace.mjs";
+import {
+  FACT_TIERS,
+  clearChatLogs,
+  deleteUserProfile,
+  getRecentChatLog,
+  getUserChatMembershipMap,
+  getUserProfile,
+  listAllMemories,
+  listChatSessions,
+  listNoMemoryUsers,
+  listUserProfiles,
+  promoteMemoryTier,
+  saveMemory,
+  saveUserProfile,
+  searchMemories,
+  listMemories,
+  setNoMemoryUser,
+  supersedeMemory,
+  updateMemoryContent,
+} from "../shared/memory.mjs";
+import {
+  buildImageSegment,
+  buildMessageSegments,
+  callOneBotApi,
+  getLoginInfo,
+  sendGroupMsg,
+  sendPoke,
+  sendPrivateMsg,
+  setGroupBan,
+  setGroupCard,
+  setGroupKick,
+  setGroupSpecialTitle,
+} from "../shared/onebot.mjs";
+import { deleteUserPersona, getPersona, listPersonas, saveUserPersona, sanitizePersonaId } from "../shared/personas.mjs";
+import { autoConfigureSnowLuma, inspectSnowLuma, startSnowLuma, stopSnowLuma } from "../shared/snowluma.mjs";
+import { hasExactStickerCodeword, listStickers, pickStickerByTag, summarizeCustomStickerTags } from "../shared/stickers.mjs";
+import { blockUser, listBlockedUsers, testAuditProxyConnection, unblockUser } from "../shared/safety-guard.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const APP_DIR = path.resolve(__dirname, "..", "app");
+const APP_URI = "ui://hepcat-bot/panel.html";
+const APP_MIME = "text/html;profile=mcp-app";
+const IS_CHAT_READONLY_MODE = process.argv.includes("--mode=chat") || process.env.HEPCAT_MCP_MODE === "chat";
+const CHAT_READONLY_TOOLS = new Set([
+  "qq_chat_history",
+  "qq_memory_search",
+  "qq_sticker_list",
+  "qq_profile_get",
+]);
+
+const SERVER_INFO = {
+  name: IS_CHAT_READONLY_MODE ? "hepcat-bot_chat" : "hepcat-bot_hepcat",
+  version: "1.0.0",
+};
+
+const APP_PANE_META = {
+  ui: { resourceUri: APP_URI },
+  "com.google.antigravity/ui": {
+    entrypoints: [
+      { type: "global", title: "Hepcat Bot" },
+      { type: "aux_pane", title: "Hepcat Bot" },
+    ],
+  },
+};
+
+const APP_CALLABLE_META = {
+  ui: { visibility: ["model", "app"] },
+};
+
+const TOOLS = [
+  {
+    name: "qq_open_panel",
+    title: "Hepcat Bot",
+    description: "Open the interactive Hepcat Bot control panel (status, personas, memory, stickers, SnowLuma auto-config).",
+    inputSchema: { type: "object", properties: {} },
+    _meta: APP_PANE_META,
+  },
+  {
+    name: "qq_get_status",
+    description: "Check Hepcat Bot configuration, active persona, SnowLuma status, and active chat sessions.",
+    inputSchema: { type: "object", properties: {} },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_send_message",
+    description: "Send a QQ message (private or group) through SnowLuma OneBot v11. Supports '|||' splitting and :表情名: / <sticker:tag>.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        targetType: { type: "string", enum: ["private", "group"] },
+        targetId: { type: "string" },
+        text: { type: "string" },
+        replyToMessageId: { type: "string" },
+        atUserId: { type: "string" },
+      },
+      required: ["targetType", "targetId", "text"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_persona_list",
+    description: "List all available QQ Bot persona cards (built-in and user custom) and show the active persona.",
+    inputSchema: { type: "object", properties: {} },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_persona_save",
+    description: "Create or update a user persona card (.md) and optionally set it as the active persona.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        name: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        body: { type: "string" },
+        activate: { type: "boolean" },
+      },
+      required: ["id", "body"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_persona_delete",
+    description: "Delete a user persona card. If it was the active persona, another card (or an empty persona) becomes active.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+      },
+      required: ["id"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_update",
+    description: "Edit the text of an existing memory by ID and re-embed it for semantic search.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "integer" },
+        content: { type: "string" },
+      },
+      required: ["id", "content"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_snowluma_status",
+    description: "Inspect SnowLuma installation, WebUI status, onebot*.json configs, and OneBot login info.",
+    inputSchema: { type: "object", properties: {} },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_snowluma_autoconfig",
+    description: "Safely auto-configure SnowLuma onebot.json (or onebot_<qq>.json) with backup.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        botQQ: { type: "string" },
+        httpPort: { type: "integer" },
+        wsPort: { type: "integer" },
+      },
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_snowluma_start",
+    description: "Start SnowLuma detached in background (requires existing consent.json).",
+    inputSchema: { type: "object", properties: {} },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_snowluma_stop",
+    description: "Stop the running SnowLuma process.",
+    inputSchema: { type: "object", properties: {} },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_group_list",
+    description: "List joined QQ groups from OneBot (get_group_list) along with current groupWhitelist.",
+    inputSchema: { type: "object", properties: {} },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_save",
+    description: "Save a durable fact or preference to the QQ Bot SQLite FTS5 memory store.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scope: { type: "string" },
+        subject: { type: "string" },
+        content: { type: "string" },
+        importance: { type: "integer", description: "1 (trivial) to 5 (critical), default 3." },
+      },
+      required: ["scope", "content"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_search",
+    description: "Search QQ Bot SQLite FTS5 memories within allowed scopes (forgetting-curve & importance weighted).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        allowedScopes: { type: "array", items: { type: "string" } },
+        limit: { type: "integer" },
+      },
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_list",
+    description: "List QQ Bot memories directly (newest first) with optional scope filter and pagination.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scope: { type: "string", description: "Optional scope filter, e.g. global, group:123, private:456" },
+        limit: { type: "integer", description: "Max items to return (default 30, max 100)" },
+        offset: { type: "integer", description: "Pagination offset (default 0)" },
+        includeObsolete: { type: "boolean" },
+        excludeDiary: { type: "boolean" },
+      },
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_supersede",
+    description: "Mark an outdated memory ID as obsolete (soft-delete, preserves history).",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "integer" } },
+      required: ["id"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_promote",
+    description: "Change a memory's retention tier (0=永久, 3=重要90天, 2=一般30天, 5=小事15天, 1=琐碎7天, 4=短暂1天).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "integer" },
+        tier: { type: "integer" },
+      },
+      required: ["id"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_no_memory",
+    description: "Toggle 'do not remember' privacy flag for a QQ user.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        userId: { type: "string" },
+        enabled: { type: "boolean" },
+      },
+      required: ["userId", "enabled"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_profile_get",
+    description: "Get a user's mini-dossier profile (nickname, impression, relationship).",
+    inputSchema: {
+      type: "object",
+      properties: { userId: { type: "string" } },
+      required: ["userId"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_profile_save",
+    description: "Create or update a user's mini-dossier profile (impression, relationship). Set overwrite=true to also clear fields with empty strings.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        userId: { type: "string" },
+        nickname: { type: "string" },
+        impression: { type: "string" },
+        relationship: { type: "string" },
+        overwrite: { type: "boolean" },
+        delete: { type: "boolean" },
+      },
+      required: ["userId"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_sticker_list",
+    description: "List collected stickers, optionally filtered by tag or note.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        limit: { type: "integer" },
+        offset: { type: "integer" },
+        includePreview: { type: "boolean" },
+      },
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_sticker_send",
+    description: "Send a sticker by tag or explicit URL to a QQ private/group chat.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        targetType: { type: "string", enum: ["private", "group"] },
+        targetId: { type: "string" },
+        tag: { type: "string" },
+        url: { type: "string" },
+      },
+      required: ["targetType", "targetId"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_poke",
+    description: "Send a QQ poke (戳一戳) to a user in private or group chat.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        userId: { type: "string" },
+        groupId: { type: "string" },
+      },
+      required: ["userId"],
+    },
+  },
+  {
+    name: "qq_group_admin",
+    description: "Execute a group admin action (ban, card, title, kick). Requires groupAdminEnabled=true and owner-authorized turn.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["ban", "card", "title", "kick"] },
+        groupId: { type: "string" },
+        userId: { type: "string" },
+        durationSec: { type: "integer" },
+        value: { type: "string" },
+        isOwnerTurn: { type: "boolean" },
+      },
+      required: ["action", "groupId", "userId"],
+    },
+  },
+  {
+    name: "qq_chat_history",
+    description: "Read or clear local QQ chat log messages for a chatKey ('group:<id>' or 'private:<id>'). Set action='clear' (with optional chatKey; omit chatKey to clear all).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["list", "clear"] },
+        chatKey: { type: "string" },
+        limit: { type: "integer" },
+      },
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_config_update",
+    description: "Update QQ Bot runtime settings (paused, dryRun, ownerQQ, botName, activePersona, splitReplies, allowedGroups, stickers, proactive, groupAdminEnabled, etc.).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        paused: { type: "boolean" },
+        dryRun: { type: "boolean" },
+        ownerQQ: { type: "string" },
+        botName: { type: "string" },
+        modelFamily: { type: "string" },
+        thinkingLevel: { type: "string", enum: ["low", "medium", "high", "xhigh"] },
+        activePersona: { type: "string" },
+        splitReplies: { type: "boolean" },
+        allowedGroups: { type: "array", items: { type: "string" } },
+        allowAllGroups: { type: "boolean" },
+        allowPrivateNonOwner: { type: "boolean" },
+        requireMentionInGroup: { type: "boolean" },
+        groupDebounceMs: { type: "integer" },
+        groupChimeInProbability: { type: "integer" },
+        groupFollowUpReplies: { type: "integer", description: "0-10 follow-up replies after wake-up in a group without requiring another @mention." },
+        maxRecentContextLines: { type: "integer", description: "0-20 preceding chat lines injected as [RECENT]." },
+        maxGroupBatchItems: { type: "integer", description: "1-20 max group messages merged per batch." },
+        maxMsgChars: { type: "integer", description: "40-1000 max chars for casual group messages." },
+        maxDirectMsgChars: { type: "integer", description: "80-2000 max chars for private or directly addressed messages." },
+        maxMemoriesPerTurn: { type: "integer", description: "0-10 max pre-fetched memories injected per turn." },
+        groupAdminEnabled: { type: "boolean" },
+        stickerSendProbability: { type: "integer", description: "0-100 probability percentage for sending stickers." },
+        proactiveEnabled: { type: "boolean" },
+        proactiveIntervalMin: { type: "integer" },
+        proactiveQuietStart: { type: "integer" },
+        proactiveQuietEnd: { type: "integer" },
+        safetyAuditEnabled: { type: "boolean" },
+        safetyAuditBaseUrl: { type: "string" },
+        safetyAuditModel: { type: "string" },
+        safetyAuditApiKey: { type: "string" },
+        safetyAuditFailClosed: { type: "boolean" },
+        safetyAuditAutoStartScript: { type: "string" },
+        testAuditProxy: { type: "boolean", description: "Test DeepSeek / reverse proxy connectivity without saving config." },
+        memoryDistillEnabled: { type: "boolean" },
+        memoryDistillMinMessages: { type: "integer" },
+        memoryDistillIntervalMin: { type: "integer" },
+        instantPokeBack: { type: "boolean" },
+        pokeCooldownSec: { type: "integer" },
+        pokeBackProbability: { type: "integer" },
+        groupWelcomeEnabled: { type: "boolean" },
+        welcomeCooldownSec: { type: "integer" },
+        morningBriefEnabled: { type: "boolean" },
+        morningBriefHour: { type: "integer" },
+        morningWeatherCity: { type: "string" },
+        smartChimeInFilter: { type: "boolean" },
+        catWorkspaceMountDismissed: { type: "boolean" },
+        snowlumaConfigDir: { type: "string", description: "Custom SnowLuma root or config directory path (e.g. E:\\SnowLuma or E:\\SnowLuma\\config)." },
+        onebotHttpUrl: { type: "string", description: "Manual OneBot v11 HTTP API URL (e.g. http://127.0.0.1:3000) for NapCat/LLOneBot/Lagrange/remote SnowLuma." },
+        onebotHttpToken: { type: "string", description: "Manual OneBot v11 HTTP access token (pass '__CLEAR__' to clear)." },
+        onebotWsUrl: { type: "string", description: "Manual OneBot v11 WebSocket URL (e.g. ws://127.0.0.1:3001)." },
+        onebotWsToken: { type: "string", description: "Manual OneBot v11 WebSocket access token (pass '__CLEAR__' to clear)." },
+        blockUserId: { type: "string" },
+        blockReason: { type: "string" },
+        unblockUserId: { type: "string" },
+      },
+    },
+    _meta: APP_CALLABLE_META,
+  },
+];
+
+function buildSelfContainedPanelHtml() {
+  const htmlPath = path.join(APP_DIR, "panel.html");
+  const sdkPath = path.join(APP_DIR, "ext-apps.mjs");
+  let html = fs.readFileSync(htmlPath, "utf8");
+  let sdk = fs.readFileSync(sdkPath, "utf8");
+
+  sdk = sdk.replace(/\/\/# sourceMappingURL=.*$/m, "").trim();
+  const exportMatch = sdk.match(/export\s*\{([\s\S]*?)\};?\s*$/);
+  if (!exportMatch) {
+    throw new Error("Could not locate export block in ext-apps.mjs");
+  }
+  const mappings = exportMatch[1]
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => {
+      const m = part.match(/^(\S+)\s+as\s+(\S+)$/);
+      return m ? `${m[2]}: ${m[1]}` : `${part}: ${part}`;
+    });
+  const body = sdk.slice(0, exportMatch.index);
+  const inlineSdk = `const __extApps = (() => {\n${body}\nreturn { ${mappings.join(", ")} };\n})();\nconst { App, applyDocumentTheme, applyHostStyleVariables } = __extApps;`;
+  const safeInlineSdk = inlineSdk.replace(/<\/script/gi, "<\\/script");
+
+  const importPattern = /import\s*\{[\s\S]*?\}\s*from\s*['"]ext-apps-inline['"];?/;
+  if (!importPattern.test(html)) {
+    throw new Error("Could not locate ext-apps-inline import in panel.html");
+  }
+  html = html.replace(importPattern, () => safeInlineSdk);
+  return html;
+}
+
+function checkTargetAllowed(cfg, targetType, targetId) {
+  if (targetType === "group") {
+    if (!cfg.allowAllGroups && !cfg.allowedGroups.includes(targetId)) {
+      return { ok: false, reason: `Group ${targetId} is not in allowedGroups.` };
+    }
+    return { ok: true };
+  }
+  if (targetType === "private") {
+    const isOwner = Boolean(cfg.ownerQQ && targetId === cfg.ownerQQ);
+    if (!isOwner && !cfg.allowPrivateNonOwner) {
+      return { ok: false, reason: `Private target ${targetId} is blocked (not ownerQQ and allowPrivateNonOwner=false).` };
+    }
+    return { ok: true };
+  }
+  throw new Error(`Invalid targetType: ${targetType}`);
+}
+
+async function sendSegmentsToTarget(conn, targetType, targetId, segments) {
+  return targetType === "group"
+    ? sendGroupMsg(conn, targetId, segments)
+    : sendPrivateMsg(conn, targetId, segments);
+}
+
+const AVATAR_CACHE_TTL_MS = 7 * 24 * 3600 * 1000;
+const avatarMemCache = new Map(); // qq -> { dataUri, at }
+
+async function fetchAvatarDataUri(qq) {
+  const cleanQQ = String(qq || "").trim();
+  if (!/^\d{5,15}$/.test(cleanQQ)) return "";
+  const now = Date.now();
+  const mem = avatarMemCache.get(cleanQQ);
+  if (mem && now - mem.at < AVATAR_CACHE_TTL_MS) return mem.dataUri;
+
+  const dir = path.join(getDataDir(), "avatars");
+  const filePath = path.join(dir, `${cleanQQ}.jpg`);
+  try {
+    if (fs.existsSync(filePath)) {
+      const stat = fs.statSync(filePath);
+      if (stat.size > 100 && now - stat.mtimeMs < AVATAR_CACHE_TTL_MS) {
+        const b64 = fs.readFileSync(filePath).toString("base64");
+        const dataUri = `data:image/jpeg;base64,${b64}`;
+        avatarMemCache.set(cleanQQ, { dataUri, at: now });
+        return dataUri;
+      }
+    }
+  } catch {}
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 3000);
+  try {
+    const res = await fetch(`https://q1.qlogo.cn/g?b=qq&nk=${cleanQQ}&s=100`, { signal: ctrl.signal });
+    if (!res.ok) return "";
+    const arrBuf = await res.arrayBuffer();
+    if (arrBuf.byteLength < 100 || arrBuf.byteLength > 200 * 1024) return "";
+    const buf = Buffer.from(arrBuf);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(filePath, buf);
+    const ct = (res.headers.get("content-type") || "image/jpeg").split(";")[0].trim();
+    const dataUri = `data:${ct};base64,${buf.toString("base64")}`;
+    avatarMemCache.set(cleanQQ, { dataUri, at: now });
+    return dataUri;
+  } catch {
+    return "";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function buildAvatarMap(qqList = []) {
+  const unique = [...new Set(qqList.map((q) => String(q || "").trim()).filter((q) => /^\d{5,15}$/.test(q)))].slice(0, 60);
+  const out = {};
+  const batchSize = 6;
+  for (let i = 0; i < unique.length; i += batchSize) {
+    const slice = unique.slice(i, i + batchSize);
+    const results = await Promise.all(slice.map(async (qq) => [qq, await fetchAvatarDataUri(qq)]));
+    for (const [qq, uri] of results) {
+      if (uri) out[qq] = uri;
+    }
+  }
+  return out;
+}
+
+async function fetchGroupAvatarDataUri(gid) {
+  const cleanGid = String(gid || "").trim();
+  if (!/^\d{5,15}$/.test(cleanGid)) return "";
+  const cacheKey = `group:${cleanGid}`;
+  const now = Date.now();
+  const mem = avatarMemCache.get(cacheKey);
+  if (mem && now - mem.at < AVATAR_CACHE_TTL_MS) return mem.dataUri;
+
+  const dir = path.join(getDataDir(), "avatars");
+  const filePath = path.join(dir, `group_${cleanGid}.jpg`);
+  try {
+    if (fs.existsSync(filePath)) {
+      const stat = fs.statSync(filePath);
+      if (stat.size > 100 && now - stat.mtimeMs < AVATAR_CACHE_TTL_MS) {
+        const b64 = fs.readFileSync(filePath).toString("base64");
+        const dataUri = `data:image/jpeg;base64,${b64}`;
+        avatarMemCache.set(cacheKey, { dataUri, at: now });
+        return dataUri;
+      }
+    }
+  } catch {}
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 3000);
+  try {
+    const res = await fetch(`https://p.qlogo.cn/gh/${cleanGid}/${cleanGid}/100/`, { signal: ctrl.signal });
+    if (!res.ok) return "";
+    const arrBuf = await res.arrayBuffer();
+    if (arrBuf.byteLength < 100 || arrBuf.byteLength > 200 * 1024) return "";
+    const buf = Buffer.from(arrBuf);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(filePath, buf);
+    const ct = (res.headers.get("content-type") || "image/jpeg").split(";")[0].trim();
+    const dataUri = `data:${ct};base64,${buf.toString("base64")}`;
+    avatarMemCache.set(cacheKey, { dataUri, at: now });
+    return dataUri;
+  } catch {
+    return "";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function buildGroupMetaMap(conn, groupIds = []) {
+  const nameMap = new Map();
+  try {
+    const list = await callOneBotApi(conn, "get_group_list", {}, 4000);
+    if (Array.isArray(list)) {
+      for (const g of list) {
+        const id = String(g?.group_id || "").trim();
+        const name = String(g?.group_name || "").trim();
+        if (id && name) nameMap.set(id, name);
+      }
+    }
+  } catch {}
+
+  const unique = [...new Set(groupIds.map((g) => String(g || "").trim()).filter((g) => /^\d{5,15}$/.test(g)))].slice(0, 40);
+  const out = {};
+  const batchSize = 6;
+  for (let i = 0; i < unique.length; i += batchSize) {
+    const slice = unique.slice(i, i + batchSize);
+    const results = await Promise.all(slice.map(async (gid) => [gid, await fetchGroupAvatarDataUri(gid)]));
+    for (const [gid, avatar] of results) {
+      out[gid] = { name: nameMap.get(gid) || "", avatar: avatar || "" };
+    }
+  }
+  return out;
+}
+
+async function collectStatusSnapshot() {
+  const cfg = loadConfig();
+  const conn = resolveOneBotConnection(cfg);
+  let login = null;
+  let onebotError = null;
+  try {
+    login = await getLoginInfo(conn);
+  } catch (err) {
+    onebotError = err?.message || String(err);
+  }
+  const snowluma = await inspectSnowLuma(cfg);
+  if (!login && snowluma?.login) {
+    login = snowluma.login;
+  }
+  const personas = listPersonas();
+  const active = getPersona(cfg.activePersona || "default");
+
+  const profiles = listUserProfiles(50);
+  const memories = listAllMemories(200);
+  const noMemoryUsers = listNoMemoryUsers();
+  const sessions = listChatSessions().slice(0, 50);
+  const rawBlocked = listBlockedUsers();
+  const blockedMemberships = getUserChatMembershipMap(rawBlocked.map((u) => u.userId));
+  const blockedUsers = rawBlocked.map((u) => {
+    const m = blockedMemberships.get(String(u.userId)) || { chatKeys: [], nickname: "" };
+    return { ...u, nickname: m.nickname || "", chatKeys: m.chatKeys };
+  });
+  const qqSet = [];
+  const groupSet = [];
+  if (cfg.ownerQQ) qqSet.push(cfg.ownerQQ);
+  if (cfg.botQQ) qqSet.push(cfg.botQQ);
+  if (login?.user_id) qqSet.push(login.user_id);
+  for (const gid of (cfg.allowedGroups || [])) groupSet.push(gid);
+  for (const s of sessions) {
+    const ck = String(s?.chat_key || "");
+    if (ck.startsWith("group:")) groupSet.push(ck.slice(6));
+    else if (ck.startsWith("private:")) qqSet.push(ck.slice(8));
+  }
+  for (const b of blockedUsers) {
+    if (b?.userId) qqSet.push(b.userId);
+    for (const ck of (b?.chatKeys || [])) {
+      if (String(ck).startsWith("group:")) groupSet.push(String(ck).slice(6));
+    }
+  }
+  for (const p of profiles) {
+    if (p?.user_id) qqSet.push(p.user_id);
+    for (const ck of (p?.chatKeys || [])) {
+      if (String(ck).startsWith("group:")) groupSet.push(String(ck).slice(6));
+    }
+  }
+  for (const u of noMemoryUsers) {
+    if (u?.user_id) qqSet.push(u.user_id);
+    for (const ck of (u?.chatKeys || [])) {
+      if (String(ck).startsWith("group:")) groupSet.push(String(ck).slice(6));
+    }
+  }
+  for (const m of memories) {
+    if (m?.about_qq) qqSet.push(m.about_qq);
+    const ms = String(m?.scope || "").match(/^(?:private|user):(\d{5,15})$/);
+    if (ms) qqSet.push(ms[1]);
+    const mg = String(m?.scope || "").match(/^group:(\d{5,15})$/);
+    if (mg) groupSet.push(mg[1]);
+  }
+  const [avatars, groupMeta] = await Promise.all([
+    buildAvatarMap(qqSet),
+    buildGroupMetaMap(conn, groupSet),
+  ]);
+
+  const accountMismatch = Boolean(
+    cfg.botQQ && login?.user_id && String(login.user_id).trim() !== String(cfg.botQQ).trim(),
+  );
+
+  return {
+    ok: true,
+    onebotConnected: Boolean(login),
+    accountMismatch,
+    login,
+    onebotError,
+    httpUrl: conn.httpUrl,
+    wsUrl: conn.wsUrl,
+    snowluma,
+    personas,
+    activePersona: active?.id || "default",
+    catWorkspace: getCatWorkspaceMountStatus(cfg),
+    config: {
+      paused: Boolean(cfg.paused),
+      dryRun: Boolean(cfg.dryRun),
+      botQQ: cfg.botQQ || "",
+      ownerQQ: cfg.ownerQQ,
+      botName: cfg.botName,
+      modelFamily: cfg.modelFamily || "gemini-4-hydrogen",
+      thinkingLevel: cfg.thinkingLevel || "low",
+      resolvedModelId: resolveModelId(cfg),
+      activePersona: active?.id || "default",
+      splitReplies: cfg.splitReplies !== false,
+      allowedGroups: cfg.allowedGroups,
+      allowAllGroups: cfg.allowAllGroups,
+      allowPrivateNonOwner: cfg.allowPrivateNonOwner,
+      requireMentionInGroup: cfg.requireMentionInGroup,
+      groupChimeInProbability: Number.isFinite(Number(cfg.groupChimeInProbability)) ? Math.max(0, Math.min(100, Number(cfg.groupChimeInProbability))) : 0,
+      groupFollowUpReplies: Number.isFinite(Number(cfg.groupFollowUpReplies)) ? Math.max(0, Math.min(10, Math.round(Number(cfg.groupFollowUpReplies)))) : 0,
+      maxRecentContextLines: Number.isFinite(Number(cfg.maxRecentContextLines)) ? Math.max(0, Math.min(20, Math.round(Number(cfg.maxRecentContextLines)))) : 5,
+      maxGroupBatchItems: Number.isFinite(Number(cfg.maxGroupBatchItems)) ? Math.max(1, Math.min(20, Math.round(Number(cfg.maxGroupBatchItems)))) : 6,
+      maxMsgChars: Number.isFinite(Number(cfg.maxMsgChars)) ? Math.max(40, Math.min(1000, Math.round(Number(cfg.maxMsgChars)))) : 120,
+      maxDirectMsgChars: Number.isFinite(Number(cfg.maxDirectMsgChars)) ? Math.max(80, Math.min(2000, Math.round(Number(cfg.maxDirectMsgChars)))) : 400,
+      maxMemoriesPerTurn: Number.isFinite(Number(cfg.maxMemoriesPerTurn)) ? Math.max(0, Math.min(10, Math.round(Number(cfg.maxMemoriesPerTurn)))) : 3,
+      groupDebounceMs: cfg.groupDebounceMs,
+      groupAdminEnabled: Boolean(cfg.groupAdminEnabled),
+      stickerSendProbability: Number.isFinite(Number(cfg.stickerSendProbability)) ? Math.max(0, Math.min(100, Number(cfg.stickerSendProbability))) : 25,
+      proactiveEnabled: Boolean(cfg.proactiveEnabled),
+      proactiveIntervalMin: Number(cfg.proactiveIntervalMin) || 60,
+      proactiveQuietStart: Number(cfg.proactiveQuietStart ?? 23),
+      proactiveQuietEnd: Number(cfg.proactiveQuietEnd ?? 8),
+      safetyAuditEnabled: Boolean(cfg.safetyAuditEnabled),
+      safetyAuditBaseUrl: cfg.safetyAuditBaseUrl || "https://api.deepseek.com",
+      safetyAuditModel: cfg.safetyAuditModel || "deepseek-chat",
+      safetyAuditHasKey: Boolean(String(cfg.safetyAuditApiKey || "").trim()),
+      safetyAuditFailClosed: Boolean(cfg.safetyAuditFailClosed),
+      safetyAuditAutoStartScript: cfg.safetyAuditAutoStartScript || "",
+      memoryDistillEnabled: cfg.memoryDistillEnabled !== false,
+      memoryDistillMinMessages: Number(cfg.memoryDistillMinMessages ?? 40),
+      memoryDistillIntervalMin: Number(cfg.memoryDistillIntervalMin ?? 30),
+      instantPokeBack: cfg.instantPokeBack !== false,
+      pokeCooldownSec: Number(cfg.pokeCooldownSec ?? 10),
+      pokeBackProbability: Number(cfg.pokeBackProbability ?? 65),
+      groupWelcomeEnabled: cfg.groupWelcomeEnabled !== false,
+      welcomeCooldownSec: Number(cfg.welcomeCooldownSec ?? 5),
+      morningBriefEnabled: Boolean(cfg.morningBriefEnabled),
+      morningBriefHour: Number(cfg.morningBriefHour ?? 8),
+      morningWeatherCity: cfg.morningWeatherCity || "北京",
+      smartChimeInFilter: cfg.smartChimeInFilter !== false,
+      snowlumaConfigDir: cfg.snowlumaConfigDir || "",
+      onebotHttpUrl: cfg.onebotHttpUrl || "",
+      onebotWsUrl: cfg.onebotWsUrl || "",
+      onebotHasHttpToken: Boolean(String(cfg.onebotHttpToken || "").trim()),
+      onebotHasWsToken: Boolean(String(cfg.onebotWsToken || "").trim()),
+    },
+    sessions,
+    stickersCount: listStickers("", 100).length,
+    profiles,
+    memories,
+    noMemoryUsers,
+    blockedUsers,
+    avatars,
+    groupMeta,
+    factTiers: FACT_TIERS,
+  };
+}
+
+async function handleToolCall(name, args = {}) {
+  if (name === "qq_open_panel" || name === "qq_get_status") {
+    return await collectStatusSnapshot();
+  }
+
+  if (name === "qq_persona_list") {
+    const cfg = loadConfig();
+    return { ok: true, activePersona: cfg.activePersona || "default", personas: listPersonas() };
+  }
+
+  if (name === "qq_persona_save") {
+    const saved = saveUserPersona({ id: args.id, name: args.name, tags: args.tags, body: args.body });
+    if (args.activate) {
+      saveConfig({ ...loadConfig(), activePersona: saved.id });
+    }
+    try { syncCatWorkspace(); } catch {}
+    return { ok: true, persona: saved, activated: Boolean(args.activate) };
+  }
+
+  if (name === "qq_persona_delete") {
+    const removed = deleteUserPersona(args.id);
+    if (!removed.ok) return removed;
+    const cfg = loadConfig();
+    let activePersona = cfg.activePersona || "";
+    if (activePersona && sanitizePersonaId(activePersona) === removed.id) {
+      const remaining = listPersonas();
+      activePersona = remaining.find((p) => p.id === "default")?.id || remaining[0]?.id || "";
+      saveConfig({ ...cfg, activePersona });
+    }
+    try { syncCatWorkspace(); } catch {}
+    return { ok: true, deleted: removed.id, activePersona, personas: listPersonas() };
+  }
+
+  if (name === "qq_snowluma_status") {
+    return await inspectSnowLuma(loadConfig());
+  }
+
+  if (name === "qq_snowluma_autoconfig") {
+    const cfg = loadConfig();
+    const res = autoConfigureSnowLuma(cfg, { botQQ: args.botQQ, httpPort: args.httpPort, wsPort: args.wsPort });
+    return { ...res, snowluma: await inspectSnowLuma(cfg) };
+  }
+
+  if (name === "qq_snowluma_start") {
+    return await startSnowLuma(loadConfig());
+  }
+
+  if (name === "qq_snowluma_stop") {
+    return await stopSnowLuma(loadConfig());
+  }
+
+  if (name === "qq_group_list") {
+    const cfg = loadConfig();
+    const conn = resolveOneBotConnection(cfg);
+    try {
+      const res = await callOneBotApi(conn, "get_group_list", {}, 8000);
+      const groups = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+      return {
+        ok: true,
+        groups: groups.map((g) => ({
+          group_id: String(g.group_id || ""),
+          group_name: String(g.group_name || ""),
+          member_count: Number(g.member_count || 0),
+          max_member_count: Number(g.max_member_count || 0),
+        })),
+        groupWhitelist: Array.isArray(cfg.allowedGroups) ? cfg.allowedGroups.map(String) : [],
+        allowedGroups: Array.isArray(cfg.allowedGroups) ? cfg.allowedGroups.map(String) : [],
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: String(err?.message || err),
+        groups: [],
+        groupWhitelist: Array.isArray(cfg.allowedGroups) ? cfg.allowedGroups.map(String) : [],
+        allowedGroups: Array.isArray(cfg.allowedGroups) ? cfg.allowedGroups.map(String) : [],
+      };
+    }
+  }
+
+  if (name === "qq_profile_get") {
+    return { ok: true, profile: getUserProfile(args.userId) };
+  }
+
+  if (name === "qq_profile_save") {
+    if (args.delete) {
+      return deleteUserProfile(args.userId);
+    }
+    return { ok: true, profile: saveUserProfile(args) };
+  }
+
+  if (name === "qq_memory_save") {
+    return { ok: true, memory: saveMemory(args) };
+  }
+
+  if (name === "qq_memory_search") {
+    const rows = searchMemories({
+      query: args.query || "",
+      allowedScopes: args.allowedScopes || ["global"],
+      limit: args.limit || 10,
+    });
+    return { ok: true, count: rows.length, memories: rows };
+  }
+
+  if (name === "qq_memory_list") {
+    const { total, memories } = listMemories({
+      scope: args.scope || "",
+      limit: args.limit || 30,
+      offset: args.offset || 0,
+      includeObsolete: Boolean(args.includeObsolete),
+      excludeDiary: Boolean(args.excludeDiary),
+    });
+    return { ok: true, total, count: memories.length, memories };
+  }
+
+  if (name === "qq_memory_supersede") {
+    return supersedeMemory(args.id);
+  }
+
+  if (name === "qq_memory_promote") {
+    return { ok: true, memory: promoteMemoryTier(args.id, args.tier ?? 0) };
+  }
+
+  if (name === "qq_memory_update") {
+    return updateMemoryContent(args.id, args.content);
+  }
+
+  if (name === "qq_memory_no_memory") {
+    return setNoMemoryUser(args.userId, Boolean(args.enabled));
+  }
+
+  if (name === "qq_sticker_list") {
+    const query = String(args.query || "").trim();
+    const limit = Math.max(1, Math.min(48, Number(args.limit) || 24));
+    const offset = Math.max(0, Number(args.offset) || 0);
+    const all = listStickers(query, 500);
+    const includePreview = args.includePreview !== false;
+    const MAX_PREVIEW_CHARS_PER_PAGE = 1_200_000; // Keep JSON-RPC frame well under host line-length limit
+    let previewCharsUsed = 0;
+    const stickers = [];
+
+    for (let i = offset; i < all.length && stickers.length < limit; i++) {
+      const s = all[i];
+      if (!includePreview) {
+        stickers.push(s);
+        continue;
+      }
+      let previewDataUri = "";
+      try {
+        let fp = s.filePath || "";
+        if (!fp && typeof s.url === "string" && s.url.startsWith("file://")) {
+          fp = fileURLToPath(s.url);
+        }
+        if (fp && fs.existsSync(fp)) {
+          const st = fs.statSync(fp);
+          if (st.size > 0 && st.size <= 1.2 * 1024 * 1024) {
+            const estChars = Math.ceil(st.size * 1.37) + 40;
+            if (stickers.length > 0 && previewCharsUsed + estChars > MAX_PREVIEW_CHARS_PER_PAGE) {
+              break;
+            }
+            const ext = path.extname(fp).toLowerCase();
+            const mime = ext === ".gif" ? "image/gif"
+              : ext === ".webp" ? "image/webp"
+              : (ext === ".jpg" || ext === ".jpeg") ? "image/jpeg"
+              : "image/png";
+            previewDataUri = `data:${mime};base64,${fs.readFileSync(fp).toString("base64")}`;
+            previewCharsUsed += previewDataUri.length;
+          }
+        }
+      } catch {}
+      stickers.push({ ...s, previewDataUri });
+    }
+
+    const nextOffset = offset + stickers.length;
+    return {
+      ok: true,
+      total: all.length,
+      offset,
+      nextOffset,
+      count: stickers.length,
+      hasMore: nextOffset < all.length,
+      stickers,
+      customTagSummary: summarizeCustomStickerTags(),
+    };
+  }
+
+  if (name === "qq_sticker_send") {
+    const cfg = loadConfig();
+    const targetType = String(args.targetType || "").trim();
+    const targetId = String(args.targetId || "").trim();
+    const gate = checkTargetAllowed(cfg, targetType, targetId);
+    if (!gate.ok) return { ok: false, blocked: true, reason: gate.reason };
+
+    let url = String(args.url || "").trim();
+    if (!url && args.tag) {
+      const picked = pickStickerByTag(args.tag);
+      if (picked) url = picked.url;
+    }
+    if (!url) return { ok: false, error: "No matching sticker found" };
+    const segs = buildImageSegment(url);
+    if (cfg.dryRun) return { ok: true, dryRun: true, wouldSend: { targetType, targetId, segments: segs } };
+    const res = await sendSegmentsToTarget(resolveOneBotConnection(cfg), targetType, targetId, segs);
+    return { ok: true, dryRun: false, result: res };
+  }
+
+  if (name === "qq_poke") {
+    const cfg = loadConfig();
+    if (cfg.dryRun) return { ok: true, dryRun: true, wouldPoke: args };
+    const res = await sendPoke(resolveOneBotConnection(cfg), { userId: args.userId, groupId: args.groupId });
+    return { ok: true, result: res };
+  }
+
+  if (name === "qq_group_admin") {
+    const cfg = loadConfig();
+    if (!cfg.groupAdminEnabled) {
+      return { ok: false, blocked: true, reason: "groupAdminEnabled is false in bot config." };
+    }
+    if (!args.isOwnerTurn) {
+      return { ok: false, blocked: true, reason: "Group admin actions require an owner-authorized turn (isOwnerTurn=true)." };
+    }
+    if (cfg.dryRun) return { ok: true, dryRun: true, wouldExecute: args };
+    const conn = resolveOneBotConnection(cfg);
+    const { action, groupId, userId, durationSec, value } = args;
+    if (action === "ban") return { ok: true, result: await setGroupBan(conn, { groupId, userId, durationSec }) };
+    if (action === "card") return { ok: true, result: await setGroupCard(conn, { groupId, userId, card: value }) };
+    if (action === "title") return { ok: true, result: await setGroupSpecialTitle(conn, { groupId, userId, title: value }) };
+    if (action === "kick") return { ok: true, result: await setGroupKick(conn, { groupId, userId }) };
+    throw new Error(`Unknown group admin action: ${action}`);
+  }
+
+  if (name === "qq_chat_history") {
+    const action = String(args.action || "list").trim().toLowerCase();
+    if (action === "clear") {
+      const targetKey = String(args.chatKey || "").trim();
+      const res = clearChatLogs({ chatKey: targetKey });
+      return { ok: true, action: "clear", chatKey: targetKey, deleted: res.deleted };
+    }
+    const cfg = loadConfig();
+    const rows = getRecentChatLog(args.chatKey, args.limit || 50);
+    const botQQ = String(cfg.botQQ || "").trim();
+    const qqSet = [];
+    if (botQQ) qqSet.push(botQQ);
+    for (const r of rows) {
+      if (r?.sender_id && /^\d{5,15}$/.test(String(r.sender_id))) {
+        qqSet.push(String(r.sender_id));
+      }
+    }
+    const avatars = await buildAvatarMap(qqSet);
+    const messages = rows.map((r) => {
+      const sid = String(r.sender_id || "").trim();
+      const isSelf = sid === "bot" || (Boolean(botQQ) && sid === botQQ);
+      const effectiveId = isSelf && botQQ ? botQQ : sid;
+      return {
+        ...r,
+        senderId: effectiveId,
+        senderName: r.sender_name || effectiveId || "未知",
+        createdAt: Number(r.created_at) || 0,
+        isSelf,
+      };
+    });
+    return { ok: true, chatKey: String(args.chatKey || ""), count: messages.length, botQQ, avatars, messages };
+  }
+
+  if (name === "qq_send_message") {
+    const targetType = String(args.targetType || "").trim();
+    const targetId = String(args.targetId || "").trim();
+    const rawText = String(args.text || "").trim();
+    if (!targetId) throw new Error("targetId is required");
+    if (!rawText) throw new Error("text is required");
+    if (rawText === "NO_REPLY") {
+      return { ok: false, blocked: true, reason: "NO_REPLY marker is blocked from outbound QQ messages." };
+    }
+
+    const cfg = loadConfig();
+    const gate = checkTargetAllowed(cfg, targetType, targetId);
+    if (!gate.ok) return { ok: false, blocked: true, reason: gate.reason };
+
+    const parts = cfg.splitReplies !== false
+      ? rawText.split("|||").map((p) => p.trim()).filter((p) => p && p !== "NO_REPLY")
+      : [rawText];
+
+    if (parts.length === 0) return { ok: false, blocked: true, reason: "Empty message after filtering." };
+
+    const conn = resolveOneBotConnection(cfg);
+    const actions = [];
+    for (let i = 0; i < parts.length; i++) {
+      let part = parts[i];
+      const stickerTags = [...part.matchAll(/<sticker:([^>]+)>/g)].map((m) => m[1].trim());
+      part = part.replace(/<sticker:[^>]+>/g, "").trim();
+
+      // Support agy-meme :暗号: syntax (only when it matches a known sticker codeword)
+      part = part.replace(/:([^\s:：]{1,16}):/g, (full, code) => {
+        if (hasExactStickerCodeword(code)) {
+          stickerTags.push(code);
+          return "";
+        }
+        return full;
+      }).trim();
+
+      part = part.replace(/<\/?voice>/g, "").trim();
+
+      if (part) {
+        actions.push({
+          kind: "text",
+          segments: buildMessageSegments({
+            text: part,
+            replyToMessageId: i === 0 ? args.replyToMessageId : undefined,
+            atUserId: i === 0 && targetType === "group" ? args.atUserId : undefined,
+          }),
+        });
+      }
+      const stickerProb = Number.isFinite(Number(cfg.stickerSendProbability))
+        ? Math.max(0, Math.min(100, Number(cfg.stickerSendProbability)))
+        : 25;
+      for (const tag of stickerTags) {
+        if (Math.random() * 100 >= stickerProb) continue;
+        const picked = pickStickerByTag(tag);
+        if (picked) actions.push({ kind: "sticker", url: picked.url, segments: buildImageSegment(picked.url) });
+      }
+    }
+
+    if (cfg.dryRun) {
+      return { ok: true, dryRun: true, wouldSend: { targetType, targetId, actions } };
+    }
+
+    const results = [];
+    for (let i = 0; i < actions.length; i++) {
+      if (i > 0) await new Promise((r) => setTimeout(r, 420));
+      const act = actions[i];
+      results.push(await sendSegmentsToTarget(conn, targetType, targetId, act.segments));
+    }
+    return { ok: true, dryRun: false, targetType, targetId, sentCount: results.length, results };
+  }
+
+  if (name === "qq_config_update") {
+    const current = loadConfig();
+    if (args.testAuditProxy === true) {
+      const probeCfg = {
+        ...current,
+        safetyAuditBaseUrl: typeof args.safetyAuditBaseUrl === "string" && args.safetyAuditBaseUrl.trim()
+          ? args.safetyAuditBaseUrl.trim()
+          : current.safetyAuditBaseUrl,
+        safetyAuditModel: typeof args.safetyAuditModel === "string" && args.safetyAuditModel.trim()
+          ? args.safetyAuditModel.trim()
+          : current.safetyAuditModel,
+        safetyAuditAutoStartScript: typeof args.safetyAuditAutoStartScript === "string"
+          ? args.safetyAuditAutoStartScript.trim()
+          : current.safetyAuditAutoStartScript,
+        safetyAuditApiKey: typeof args.safetyAuditApiKey === "string" && args.safetyAuditApiKey.trim() && args.safetyAuditApiKey.trim() !== "__CLEAR__"
+          ? args.safetyAuditApiKey.trim()
+          : current.safetyAuditApiKey,
+      };
+      return await testAuditProxyConnection(probeCfg);
+    }
+    if (typeof args.blockUserId === "string" && /^\d{5,15}$/.test(args.blockUserId.trim())) {
+      const uid = args.blockUserId.trim();
+      if (current.ownerQQ && uid === String(current.ownerQQ)) {
+        return { ok: false, error: "不能拉黑主人自己" };
+      }
+      const rec = blockUser(uid, {
+        category: "manual",
+        reason: String(args.blockReason || "面板手动拉黑").trim(),
+      });
+      return { ok: true, blocked: rec };
+    }
+    if (typeof args.unblockUserId === "string" && args.unblockUserId.trim()) {
+      const ok = unblockUser(args.unblockUserId.trim());
+      return { ok: true, unblocked: ok, userId: args.unblockUserId.trim() };
+    }
+    const patch = {};
+    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "safetyAuditEnabled", "safetyAuditFailClosed", "memoryDistillEnabled", "instantPokeBack", "groupWelcomeEnabled", "morningBriefEnabled", "smartChimeInFilter", "catWorkspaceMountDismissed"]) {
+      if (typeof args[k] === "boolean") patch[k] = args[k];
+    }
+    for (const k of ["botQQ", "ownerQQ", "botName", "modelFamily", "thinkingLevel", "activePersona", "safetyAuditBaseUrl", "safetyAuditModel", "safetyAuditAutoStartScript", "morningWeatherCity", "snowlumaConfigDir", "onebotHttpUrl", "onebotWsUrl"]) {
+      if (typeof args[k] === "string") patch[k] = args[k].trim();
+    }
+    for (const tk of ["onebotHttpToken", "onebotWsToken"]) {
+      if (typeof args[tk] === "string") {
+        const trimmedTok = args[tk].trim();
+        if (trimmedTok === "__CLEAR__") patch[tk] = "";
+        else if (trimmedTok) patch[tk] = trimmedTok;
+      }
+    }
+    if (typeof args.safetyAuditApiKey === "string") {
+      const trimmedKey = args.safetyAuditApiKey.trim();
+      if (trimmedKey === "__CLEAR__") patch.safetyAuditApiKey = "";
+      else if (trimmedKey) patch.safetyAuditApiKey = trimmedKey;
+    }
+    if (Array.isArray(args.allowedGroups)) {
+      patch.allowedGroups = args.allowedGroups.map((g) => String(g).trim()).filter(Boolean);
+    } else if (Array.isArray(args.groupWhitelist)) {
+      patch.allowedGroups = args.groupWhitelist.map((g) => String(g).trim()).filter(Boolean);
+    }
+    if (Number.isInteger(args.groupDebounceMs) && args.groupDebounceMs >= 500 && args.groupDebounceMs <= 30000) {
+      patch.groupDebounceMs = args.groupDebounceMs;
+    }
+    if (Number.isFinite(Number(args.groupChimeInProbability))) {
+      patch.groupChimeInProbability = Math.max(0, Math.min(100, Math.round(Number(args.groupChimeInProbability))));
+    }
+    if (Number.isFinite(Number(args.groupFollowUpReplies))) {
+      patch.groupFollowUpReplies = Math.max(0, Math.min(10, Math.round(Number(args.groupFollowUpReplies))));
+    }
+    if (Number.isFinite(Number(args.maxRecentContextLines))) {
+      patch.maxRecentContextLines = Math.max(0, Math.min(20, Math.round(Number(args.maxRecentContextLines))));
+    }
+    if (Number.isFinite(Number(args.maxGroupBatchItems))) {
+      patch.maxGroupBatchItems = Math.max(1, Math.min(20, Math.round(Number(args.maxGroupBatchItems))));
+    }
+    if (Number.isFinite(Number(args.maxMsgChars))) {
+      patch.maxMsgChars = Math.max(40, Math.min(1000, Math.round(Number(args.maxMsgChars))));
+    }
+    if (Number.isFinite(Number(args.maxDirectMsgChars))) {
+      patch.maxDirectMsgChars = Math.max(80, Math.min(2000, Math.round(Number(args.maxDirectMsgChars))));
+    }
+    if (Number.isFinite(Number(args.maxMemoriesPerTurn))) {
+      patch.maxMemoriesPerTurn = Math.max(0, Math.min(10, Math.round(Number(args.maxMemoriesPerTurn))));
+    }
+    if (Number.isFinite(Number(args.stickerSendProbability))) {
+      patch.stickerSendProbability = Math.max(0, Math.min(100, Math.round(Number(args.stickerSendProbability))));
+    }
+    if (Number.isInteger(args.proactiveIntervalMin) && args.proactiveIntervalMin >= 10 && args.proactiveIntervalMin <= 1440) {
+      patch.proactiveIntervalMin = args.proactiveIntervalMin;
+    }
+    if (Number.isInteger(args.proactiveQuietStart) && args.proactiveQuietStart >= 0 && args.proactiveQuietStart <= 23) {
+      patch.proactiveQuietStart = args.proactiveQuietStart;
+    }
+    if (Number.isInteger(args.proactiveQuietEnd) && args.proactiveQuietEnd >= 0 && args.proactiveQuietEnd <= 23) {
+      patch.proactiveQuietEnd = args.proactiveQuietEnd;
+    }
+    if (Number.isFinite(Number(args.memoryDistillMinMessages))) {
+      patch.memoryDistillMinMessages = Math.max(10, Math.min(500, Math.round(Number(args.memoryDistillMinMessages))));
+    }
+    if (Number.isFinite(Number(args.memoryDistillIntervalMin))) {
+      patch.memoryDistillIntervalMin = Math.max(5, Math.min(1440, Math.round(Number(args.memoryDistillIntervalMin))));
+    }
+    if (Number.isFinite(Number(args.pokeCooldownSec))) {
+      patch.pokeCooldownSec = Math.max(0, Math.min(600, Math.round(Number(args.pokeCooldownSec))));
+    }
+    if (Number.isFinite(Number(args.pokeBackProbability))) {
+      patch.pokeBackProbability = Math.max(0, Math.min(100, Math.round(Number(args.pokeBackProbability))));
+    }
+    if (Number.isFinite(Number(args.welcomeCooldownSec))) {
+      patch.welcomeCooldownSec = Math.max(0, Math.min(600, Math.round(Number(args.welcomeCooldownSec))));
+    }
+    if (Number.isFinite(Number(args.morningBriefHour))) {
+      patch.morningBriefHour = Math.max(0, Math.min(23, Math.round(Number(args.morningBriefHour))));
+    }
+    const updated = saveConfig({ ...current, ...patch });
+    if (patch.activePersona) {
+      try { syncCatWorkspace(); } catch {}
+    }
+    return { ok: true, config: updated };
+  }
+
+  throw new Error(`Unknown tool: ${name}`);
+}
+
+function stripHeavyFieldsForText(value) {
+  if (!value || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(stripHeavyFieldsForText);
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (k === "previewDataUri" || k === "avatars") continue;
+    if (k === "avatar" && typeof v === "string" && v.startsWith("data:")) continue;
+    out[k] = stripHeavyFieldsForText(v);
+  }
+  return out;
+}
+
+function sendResponse(id, result) {
+  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
+}
+
+function sendError(id, code, message) {
+  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } })}\n`);
+}
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", async (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let req;
+  try {
+    req = JSON.parse(trimmed);
+  } catch {
+    return;
+  }
+
+  const { id, method, params } = req;
+  if (method === "notifications/initialized" || id === undefined) {
+    return;
+  }
+
+  try {
+    if (method === "initialize") {
+      sendResponse(id, {
+        protocolVersion: params?.protocolVersion || "2024-11-05",
+        capabilities: { tools: {}, resources: {} },
+        serverInfo: SERVER_INFO,
+      });
+    } else if (method === "ping") {
+      sendResponse(id, {});
+    } else if (method === "tools/list") {
+      const visibleTools = IS_CHAT_READONLY_MODE
+        ? TOOLS.filter((t) => CHAT_READONLY_TOOLS.has(t.name))
+        : TOOLS;
+      sendResponse(id, { tools: visibleTools });
+    } else if (method === "resources/list") {
+      if (IS_CHAT_READONLY_MODE) {
+        sendResponse(id, { resources: [] });
+        return;
+      }
+      sendResponse(id, {
+        resources: [
+          {
+            uri: APP_URI,
+            name: "Hepcat Bot Control Panel",
+            mimeType: APP_MIME,
+            _meta: { ui: { prefersBorder: false } },
+          },
+        ],
+      });
+    } else if (method === "resources/read") {
+      if (IS_CHAT_READONLY_MODE) {
+        sendError(id, -32002, `Resource not found: ${params?.uri}`);
+        return;
+      }
+      const uri = params?.uri;
+      if (uri !== APP_URI) {
+        sendError(id, -32002, `Resource not found: ${uri}`);
+        return;
+      }
+      const html = buildSelfContainedPanelHtml();
+      sendResponse(id, {
+        contents: [
+          {
+            uri: APP_URI,
+            mimeType: APP_MIME,
+            text: html,
+            _meta: { ui: { prefersBorder: false } },
+          },
+        ],
+      });
+    } else if (method === "tools/call") {
+      if (IS_CHAT_READONLY_MODE && !CHAT_READONLY_TOOLS.has(params?.name)) {
+        sendResponse(id, {
+          isError: true,
+          content: [{ type: "text", text: `Tool not permitted in read-only chat mode: ${params?.name}` }],
+        });
+        return;
+      }
+      if (IS_CHAT_READONLY_MODE && params?.name === "qq_chat_history" && params?.arguments?.action === "clear") {
+        sendResponse(id, {
+          isError: true,
+          content: [{ type: "text", text: "Clearing chat history is not permitted in read-only chat mode." }],
+        });
+        return;
+      }
+      const out = await handleToolCall(params?.name, params?.arguments || {});
+      const lightText = JSON.stringify(stripHeavyFieldsForText(out));
+      sendResponse(id, {
+        content: [{ type: "text", text: lightText }],
+        structuredContent: out,
+      });
+    } else {
+      sendError(id, -32601, `Method not found: ${method}`);
+    }
+  } catch (err) {
+    if (method === "tools/call") {
+      sendResponse(id, {
+        isError: true,
+        content: [{ type: "text", text: err?.message || String(err) }],
+      });
+    } else {
+      sendError(id, -32603, err?.message || String(err));
+    }
+  }
+});

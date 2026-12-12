@@ -1,0 +1,9 @@
+{
+  "display_name": "Hepcat Bot Gateway (OneBot v11 / SnowLuma)",
+  "description": "Connects OneBot v11 / SnowLuma WebSocket to Antigravity for Hepcat Bot, with persona hot-reload, multi-bubble replies, long-term memory, and PreToolUse safety guardrails.",
+  "command": "node",
+  "args": [
+    "gateway.mjs"
+  ],
+  "restart_policy": "on-failure"
+}
