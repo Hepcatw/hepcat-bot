@@ -1544,12 +1544,19 @@ async function flushGroupBuffer(groupId) {
     return;
   }
 
-  // DeepSeek smart chime-in / follow-up gate (0 main-LLM token cost when skipping unrelated chatter)
-  if ((isChimeInTurn || isFollowUpTurn) && cfg.smartChimeInFilter !== false) {
-    const preview = trimmedItems.map((m) => `${m.senderName}: ${m.text}`).join("\n");
+  // DeepSeek smart chime-in / follow-up / name-only-mention gate (0 main-LLM token cost when skipping unrelated chatter)
+  const hasAtMention = trimmedItems.some((m) => m.mentionedSelf);
+  const hasOwnerNameMention = Boolean(cfg.ownerQQ && cfg.botName && trimmedItems.some((m) => String(m.senderId) === String(cfg.ownerQQ) && m.text.includes(cfg.botName)));
+  const isNameOnlyTrigger = hasExplicitTrigger && !hasAtMention && !hasOwnerNameMention;
+  if ((isChimeInTurn || isFollowUpTurn || isNameOnlyTrigger) && cfg.smartChimeInFilter !== false) {
+    const rawPreview = trimmedItems.map((m) => `${m.senderName}: ${m.text}`).join("\n");
+    const preview = isNameOnlyTrigger
+      ? `[提示: 消息仅提到了机器人名字「${cfg.botName}」但未@，请判断对方是在直接对机器人说话，还是只是在跟别人聊起/吐槽机器人]\n${rawPreview}`
+      : rawPreview;
     const gate = await shouldChimeInWithDeepSeek(preview, cfg);
     if (gate.checked && !gate.chimeIn) {
-      log(`DeepSeek ${isFollowUpTurn ? "follow-up" : "chime-in"} filter skipped group:${groupId} (${gate.reason})`);
+      const kind = isFollowUpTurn ? "follow-up" : (isNameOnlyTrigger ? "name-mention" : "chime-in");
+      log(`DeepSeek ${kind} filter skipped group:${groupId} (${gate.reason})`);
       return;
     }
   }
