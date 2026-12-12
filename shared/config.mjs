@@ -10,6 +10,7 @@ export const DEFAULT_CONFIG = {
   botName: "Hepcat",
   modelFamily: "gemini-4-hydrogen",
   thinkingLevel: "low",
+  agentBackend: "auto",
   activePersona: "default",
   splitReplies: true,
   allowedGroups: [],
@@ -57,7 +58,7 @@ export const DEFAULT_CONFIG = {
 };
 
 export function getDataDir() {
-  const fromEnv = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR?.trim();
+  const fromEnv = (process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR || process.env.HEPCAT_DATA_DIR || "").trim();
   if (fromEnv) {
     fs.mkdirSync(fromEnv, { recursive: true });
     return fromEnv;

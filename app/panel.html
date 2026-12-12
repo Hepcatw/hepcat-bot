@@ -873,10 +873,114 @@
       *, *::before, *::after { animation: none !important; transition: none !important; }
     }
     @media (max-width: 720px) {
-      .side-brand { width: 100%; }
+      body { padding: 10px 10px 32px; font-size: 13.5px; }
+      .app { gap: 10px; padding-top: 0; }
+      .shell { grid-template-columns: 1fr !important; gap: 10px !important; }
+      .sidebar {
+        position: static !important;
+        padding: 10px !important;
+        gap: 8px !important;
+        flex-direction: column !important;
+        overflow: visible !important;
+      }
+      .side-brand { width: 100%; padding-bottom: 8px; }
+      .sidebar-nav-wrap,
+      .sidebar { max-width: 100%; }
+      .nav-label { display: none !important; }
+      .nav-group {
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        gap: 6px !important;
+        padding-bottom: 2px;
+        scrollbar-width: none;
+      }
+      .nav-group::-webkit-scrollbar { display: none; }
+      .sidebar .tab {
+        width: auto !important;
+        flex: 0 0 auto;
+        white-space: nowrap;
+        padding: 8px 12px !important;
+        font-size: 13px !important;
+      }
       .sidebar .tab.active::before { display: none; }
-      .hero-stat { min-width: 0; }
+      .page-head { padding: 4px 2px 10px; }
+      .page-title { font-size: 17px; }
+      .hero, .hero-card { flex-direction: column !important; align-items: stretch !important; gap: 10px !important; padding: 12px !important; }
+      .hero-left { gap: 10px; }
+      .hero-right, .hero-stats { width: 100%; justify-content: space-between; flex-wrap: wrap; }
+      .hero-stat { min-width: 0; flex: 1 1 80px; padding: 8px 10px; }
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 8px; }
+      .switch-grid, .pipe-grid, .grid, .preset-grid, .persona-grid, .split-2 {
+        grid-template-columns: 1fr !important;
+        gap: 8px;
+      }
+      .emo-grid { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 6px; }
+      .sticker-grid { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 8px; max-height: 360px; }
+      .card { padding: 12px !important; }
+      .row, .between { gap: 8px; }
+      .field { width: 100% !important; min-width: 0 !important; }
+      .input, select.input, textarea.input {
+        font-size: 14px !important;
+        min-height: 36px;
+        max-width: 100%;
+        min-width: 0 !important;
+      }
+      .btn { min-height: 36px; padding: 7px 12px; font-size: 13px; }
+      .btn.sm { min-height: 32px; padding: 5px 10px; }
+      .pipe-v { max-width: 55vw; }
+      .chat-bubble { max-width: 94%; }
+      .mem-item, .list-item, .profile-item { flex-wrap: wrap !important; }
+      #profileList .list { padding: 6px !important; }
+      #profileList .list li {
+        flex-direction: column !important;
+        align-items: stretch !important;
+        gap: 8px !important;
+        padding: 10px 8px !important;
+      }
+      #profileList .profile-left {
+        flex: none !important;
+        width: 100% !important;
+        min-width: 0 !important;
+      }
+      #profileList .profile-right {
+        flex: none !important;
+        width: 100% !important;
+        flex-wrap: wrap !important;
+        align-items: flex-start !important;
+        gap: 8px !important;
+      }
+      #profileList .profile-desc {
+        flex: 1 1 100% !important;
+        width: 100% !important;
+        white-space: normal !important;
+      }
+      .toast { left: 12px; right: 12px; bottom: 14px; max-width: none; }
+      .tok-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 8px !important; }
+      .tok-chat-row { flex-direction: column !important; align-items: stretch !important; gap: 6px !important; }
+      .tok-chat-stats { justify-content: flex-start !important; }
     }
+    .tok-kpi-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .tok-kpi { padding: 12px 14px; border-radius: 12px; background: var(--panel-2, rgba(255,255,255,.04)); border: 1px solid var(--border); }
+    .tok-kpi-lbl { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .tok-kpi-val { font-size: 22px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .tok-kpi-sub { font-size: 11px; color: var(--muted); margin-top: 3px; }
+    .tok-chart { display: flex; align-items: flex-end; gap: 4px; height: 150px; padding: 12px 6px 4px; border-radius: 10px; background: var(--panel-2, rgba(255,255,255,.03)); border: 1px solid var(--border); overflow-x: auto; }
+    .tok-bar-col { flex: 1 1 0; min-width: 14px; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; cursor: default; }
+    .tok-bar-stack { width: 100%; max-width: 20px; display: flex; flex-direction: column-reverse; justify-content: flex-start; border-radius: 4px 4px 0 0; overflow: hidden; background: rgba(128,128,128,.08); min-height: 2px; }
+    .tok-seg-reply { background: #6366f1; }
+    .tok-seg-silent { background: #f59e0b; }
+    .tok-seg-bg { background: #10b981; }
+    .tok-bar-lbl { font-size: 10px; color: var(--muted); white-space: nowrap; }
+    .tok-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted); align-items: center; }
+    .tok-dot { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 4px; vertical-align: middle; }
+    .tok-chat-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel-2, rgba(255,255,255,.02)); }
+    .tok-prog { height: 6px; border-radius: 99px; background: rgba(128,128,128,.16); overflow: hidden; margin-top: 5px; display: flex; }
+    .tok-chat-stats { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-end; font-size: 12px; }
+    .tok-pill { padding: 2px 8px; border-radius: 99px; font-size: 11px; border: 1px solid var(--border); background: rgba(128,128,128,.08); font-variant-numeric: tabular-nums; }
+    .tok-pill.warn { border-color: rgba(245,158,11,.4); color: #f59e0b; }
+    .tok-pill.ok { border-color: rgba(16,185,129,.4); color: #10b981; }
   </style>
 </head>
 <body>
@@ -893,6 +997,7 @@
         <div class="nav-group">
           <div class="nav-label">运行监控</div>
           <button class="tab active" data-tab="overview"><span class="ico">◉</span>运行总览</button>
+          <button class="tab" data-tab="tokens"><span class="ico">◔</span>Token 用量</button>
           <button class="tab" data-tab="sessions"><span class="ico">☰</span>会话记录</button>
         </div>
         <div class="nav-group">
@@ -1414,6 +1519,64 @@
       </div>
     </div>
 
+    <!-- Tab: Token Usage Analytics -->
+    <div id="tab-tokens" class="stack hidden">
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ Token 消耗总览 <span id="tokBadge" class="chip mono">最近 24 小时</span></h2>
+          <div class="row">
+            <select id="tokRangeSelect" class="input sm">
+              <option value="24" selected>最近 24 小时</option>
+              <option value="168">最近 7 天</option>
+              <option value="720">最近 30 天</option>
+              <option value="0">全部时间</option>
+            </select>
+            <button id="tokRefreshBtn" class="btn primary sm">刷新</button>
+            <button id="tokClearBtn" class="btn sm danger">清空统计</button>
+          </div>
+        </div>
+        <div class="tok-kpi-grid" id="tokKpiGrid">
+          <div class="tok-kpi"><div class="tok-kpi-lbl">总消耗 Token</div><div class="tok-kpi-val" id="tokTotal">--</div><div class="tok-kpi-sub" id="tokTotalSub">等待加载…</div></div>
+          <div class="tok-kpi"><div class="tok-kpi-lbl">有效回复</div><div class="tok-kpi-val" id="tokReply">--</div><div class="tok-kpi-sub" id="tokReplySub">--</div></div>
+          <div class="tok-kpi"><div class="tok-kpi-lbl">沉默监听 (NO_REPLY)</div><div class="tok-kpi-val" id="tokSilent">--</div><div class="tok-kpi-sub" id="tokSilentSub">--</div></div>
+          <div class="tok-kpi"><div class="tok-kpi-lbl">KV Cache 命中率</div><div class="tok-kpi-val" id="tokCache">--</div><div class="tok-kpi-sub" id="tokCacheSub">--</div></div>
+          <div class="tok-kpi"><div class="tok-kpi-lbl">思考 Token (Thought)</div><div class="tok-kpi-val" id="tokThought">--</div><div class="tok-kpi-sub" id="tokThoughtSub">--</div></div>
+          <div class="tok-kpi"><div class="tok-kpi-lbl">输入 / 输出拆解</div><div class="tok-kpi-val" id="tokIo">--</div><div class="tok-kpi-sub" id="tokIoSub">--</div></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ 24 小时消耗趋势</h2>
+          <div class="tok-legend">
+            <span><i class="tok-dot tok-seg-reply"></i>有效回复</span>
+            <span><i class="tok-dot tok-seg-silent"></i>沉默监听</span>
+            <span><i class="tok-dot tok-seg-bg"></i>后台任务</span>
+          </div>
+        </div>
+        <div id="tokTrendChart" class="tok-chart"><div class="muted" style="margin:auto">暂无记录</div></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">✦ 分群 / 私聊明细</h2>
+          <span id="tokChatCount" class="chip mono">0 个会话</span>
+        </div>
+        <div id="tokChatList" class="stack" style="gap:8px"><div class="muted">暂无消耗记录，发送几条消息后刷新即可看到分群统计。</div></div>
+      </div>
+
+      <div class="split-2">
+        <div class="card">
+          <div class="card-head"><h2 class="card-title">✦ 按模型分布</h2></div>
+          <div id="tokModelList" class="stack" style="gap:6px"><div class="muted">暂无数据</div></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2 class="card-title">✦ 最近调用流水</h2></div>
+          <div id="tokRecentList" class="stack" style="gap:6px;max-height:320px;overflow-y:auto"><div class="muted">暂无数据</div></div>
+        </div>
+      </div>
+    </div>
+
     <!-- Tab: Sessions & Chat History -->
     <div id="tab-sessions" class="stack hidden">
       <div class="split-2">
@@ -1508,11 +1671,13 @@
           $('pageDesc').textContent = meta[2];
         }
         try { localStorage.setItem('hepcat.lastTab', target); } catch {}
+        if (target === 'tokens') loadTokenUsage();
         window.scrollTo({ top: 0, behavior: 'smooth' });
       });
     });
     const PAGE_META = {
       overview: ['运行监控', '运行总览', '服务链路状态、关键指标与运行开关一览。'],
+      tokens: ['运行监控', 'Token 用量', '24 小时消耗趋势、沉默监听占比、缓存命中率与分群/私聊明细。'],
       sessions: ['运行监控', '会话记录', '按群聊与私聊回溯本地归档的近期对话消息。'],
       snowluma: ['连接与账号', '网关与账号', 'SnowLuma 启停与状态检测、OneBot 端点和 Hook 账号切换。'],
       groups: ['连接与账号', '群聊与权限', '触发规则、随机插话概率、已加群聊列表与白名单管理。'],
@@ -2191,7 +2356,7 @@
               fillProfileForm(p);
             });
             const l = document.createElement('span');
-            l.className = 'row';
+            l.className = 'row profile-left';
             l.style.cssText = 'gap:8px; flex:0 0 185px; min-width:140px; flex-wrap:nowrap; align-items:center;';
             l.appendChild(createAvatarEl(p.user_id, p.nickname || p.user_id));
             const nameText = document.createElement('span');
@@ -2200,10 +2365,10 @@
             nameText.textContent = `${p.nickname || p.user_id} (${p.user_id})${extraTag}`;
             l.appendChild(nameText);
             const rWrap = document.createElement('span');
-            rWrap.className = 'row';
+            rWrap.className = 'row profile-right';
             rWrap.style.cssText = 'flex:1 1 0; min-width:0; flex-wrap:nowrap; align-items:center; justify-content:space-between; gap:12px;';
             const r = document.createElement('span');
-            r.className = 'muted';
+            r.className = 'muted profile-desc';
             r.style.cssText = 'flex:1 1 auto; min-width:0; line-height:1.45; word-break:break-word;';
             r.textContent = [p.relationship, p.impression].filter(Boolean).join(' · ') || '--';
             const delBtn = document.createElement('button');
@@ -3502,11 +3667,164 @@
       toast('已确认挂载隔离工作区');
     });
 
+    function fmtTok(n) {
+      const v = Number(n) || 0;
+      if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+      if (v >= 10_000) return `${(v / 1000).toFixed(1)}k`;
+      if (v >= 1_000) return `${(v / 1000).toFixed(2)}k`;
+      return String(v);
+    }
+
+    function escapeTokHtml(s) {
+      return String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    async function loadTokenUsage() {
+      const rangeHours = Number($('tokRangeSelect')?.value ?? 24);
+      const labelMap = { 24: '最近 24 小时', 168: '最近 7 天', 720: '最近 30 天', 0: '全部时间' };
+      if ($('tokBadge')) $('tokBadge').textContent = labelMap[rangeHours] || `${rangeHours}h`;
+      const res = await callTool('qq_token_usage', { action: 'stats', rangeHours });
+      if (!res?.ok) {
+        if ($('tokTotalSub')) $('tokTotalSub').textContent = res?.error || '加载失败';
+        return;
+      }
+      const s = res.summary || {};
+      if ($('tokTotal')) $('tokTotal').textContent = fmtTok(s.totalTokens);
+      if ($('tokTotalSub')) {
+        const estNote = s.estimatedCalls > 0 ? `（含 ${s.estimatedCalls} 次估算）` : '（精确 usage）';
+        $('tokTotalSub').textContent = `共 ${s.calls || 0} 次调用 ${s.calls ? estNote : ''}`;
+      }
+      if ($('tokReply')) $('tokReply').textContent = fmtTok(s.replyTokens);
+      if ($('tokReplySub')) $('tokReplySub').textContent = `${s.replyCalls || 0} 次有效回复`;
+      if ($('tokSilent')) $('tokSilent').textContent = `${s.silentRatio || 0}%`;
+      if ($('tokSilentSub')) $('tokSilentSub').textContent = `${fmtTok(s.silentTokens)} · ${s.silentCalls || 0} 次 NO_REPLY`;
+      if ($('tokCache')) $('tokCache').textContent = `${s.cacheHitRate || 0}%`;
+      if ($('tokCacheSub')) $('tokCacheSub').textContent = `缓存命中 ${fmtTok(s.cachedReadTokens)}`;
+      if ($('tokThought')) $('tokThought').textContent = fmtTok(s.thoughtTokens);
+      if ($('tokThoughtSub')) $('tokThoughtSub').textContent = `占总消耗 ${s.thoughtRatio || 0}%`;
+      if ($('tokIo')) $('tokIo').textContent = `${fmtTok(s.inputTokens)} / ${fmtTok(s.outputTokens)}`;
+      if ($('tokIoSub')) $('tokIoSub').textContent = `后台任务 ${fmtTok(s.bgTokens)}（${s.bgCalls || 0} 次）`;
+
+      // 24h stacked bar chart
+      const chart = $('tokTrendChart');
+      const trend = Array.isArray(res.trend) ? res.trend : [];
+      const maxVal = Math.max(1, ...trend.map((b) => b.totalTokens || 0));
+      if (chart) {
+        if (trend.every((b) => !b.totalTokens)) {
+          chart.innerHTML = '<div class="muted" style="margin:auto">最近 24 小时暂无 Token 记录</div>';
+        } else {
+          chart.innerHTML = trend.map((b, idx) => {
+            const hPct = Math.max(b.totalTokens > 0 ? 4 : 0, Math.round((b.totalTokens / maxVal) * 100));
+            const rPct = b.totalTokens > 0 ? Math.round((b.replyTokens / b.totalTokens) * 100) : 0;
+            const sPct = b.totalTokens > 0 ? Math.round((b.silentTokens / b.totalTokens) * 100) : 0;
+            const bgPct = Math.max(0, 100 - rPct - sPct);
+            const showLbl = idx % 3 === 0 || idx === trend.length - 1;
+            const tip = `${b.label} | 总计 ${fmtTok(b.totalTokens)}（${b.calls}次） | 回复 ${fmtTok(b.replyTokens)} | 沉默 ${fmtTok(b.silentTokens)} | 后台 ${fmtTok(b.bgTokens)}`;
+            return `<div class="tok-bar-col" title="${escapeTokHtml(tip)}">
+              <div class="tok-bar-stack" style="height:${hPct}%">
+                ${rPct > 0 ? `<div class="tok-seg-reply" style="height:${rPct}%"></div>` : ''}
+                ${sPct > 0 ? `<div class="tok-seg-silent" style="height:${sPct}%"></div>` : ''}
+                ${bgPct > 0 ? `<div class="tok-seg-bg" style="height:${bgPct}%"></div>` : ''}
+              </div>
+              <div class="tok-bar-lbl">${showLbl ? b.label.slice(0, 2) : '&nbsp;'}</div>
+            </div>`;
+          }).join('');
+        }
+      }
+
+      // Per-chat breakdown
+      const byChat = Array.isArray(res.byChat) ? res.byChat : [];
+      if ($('tokChatCount')) $('tokChatCount').textContent = `${byChat.length} 个会话`;
+      const chatList = $('tokChatList');
+      if (chatList) {
+        if (byChat.length === 0) {
+          chatList.innerHTML = '<div class="muted">当前时间范围内暂无 Token 消耗记录。</div>';
+        } else {
+          chatList.innerHTML = byChat.map((c) => {
+            const rShare = c.totalTokens > 0 ? Math.round((c.replyTokens / c.totalTokens) * 100) : 0;
+            const sShare = c.totalTokens > 0 ? Math.round((c.silentTokens / c.totalTokens) * 100) : 0;
+            const bShare = Math.max(0, 100 - rShare - sShare);
+            const isGroup = String(c.chatKey || '').startsWith('group:');
+            const tag = isGroup ? '群聊' : (String(c.chatKey || '').startsWith('private:') ? '私聊' : '系统');
+            return `<div class="tok-chat-row">
+              <div style="flex:1;min-width:180px">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <span class="chip">${tag}</span>
+                  <span class="mono" style="font-weight:600">${escapeTokHtml(c.chatKey)}</span>
+                  <span class="muted" style="font-size:11px">占总消耗 ${c.sharePct}% · ${fmtTime(c.lastActiveAt)}</span>
+                </div>
+                <div class="tok-prog">
+                  <div class="tok-seg-reply" style="width:${rShare}%"></div>
+                  <div class="tok-seg-silent" style="width:${sShare}%"></div>
+                  <div class="tok-seg-bg" style="width:${bShare}%"></div>
+                </div>
+              </div>
+              <div class="tok-chat-stats">
+                <span class="tok-pill">总计 <b>${fmtTok(c.totalTokens)}</b>（${c.calls}次）</span>
+                <span class="tok-pill ok">缓存 ${c.cacheHitRate}%</span>
+                <span class="tok-pill ${c.silentRatio >= 30 ? 'warn' : ''}">沉默 ${c.silentRatio}%（${c.silentCalls}）</span>
+                <span class="tok-pill">入 ${fmtTok(c.inputTokens)} / 出 ${fmtTok(c.outputTokens)}${c.thoughtTokens ? ` / 思 ${fmtTok(c.thoughtTokens)}` : ''}</span>
+              </div>
+            </div>`;
+          }).join('');
+        }
+      }
+
+      // By model
+      const byModel = Array.isArray(res.byModel) ? res.byModel : [];
+      const modelList = $('tokModelList');
+      if (modelList) {
+        modelList.innerHTML = byModel.length === 0
+          ? '<div class="muted">暂无数据</div>'
+          : byModel.map((m) => `<div class="tok-chat-row" style="padding:8px 10px">
+              <div><span class="mono" style="font-weight:600">${escapeTokHtml(m.model)}</span> <span class="chip">${escapeTokHtml(m.backend || '-')}</span></div>
+              <div class="tok-chat-stats">
+                <span class="tok-pill"><b>${fmtTok(m.totalTokens)}</b> · ${m.calls}次</span>
+                <span class="tok-pill">入 ${fmtTok(m.inputTokens)} / 缓 ${fmtTok(m.cachedReadTokens)} / 出 ${fmtTok(m.outputTokens)}</span>
+              </div>
+            </div>`).join('');
+      }
+
+      // Recent calls
+      const recent = Array.isArray(res.recent) ? res.recent : [];
+      const recentList = $('tokRecentList');
+      if (recentList) {
+        const srcLabel = { chat: '对话', follow_up: '追问', chime_in: '插嘴', proactive: '主动', memory_distill: '记忆提炼', safety_audit: '安全审计', chime_filter: '插嘴过滤' };
+        recentList.innerHTML = recent.length === 0
+          ? '<div class="muted">暂无数据</div>'
+          : recent.map((r) => `<div class="tok-chat-row" style="padding:6px 10px">
+              <div style="font-size:12px">
+                <span class="muted mono">${fmtTime(r.ts)}</span>
+                <span class="mono" style="margin-left:6px">${escapeTokHtml(r.chatKey)}</span>
+                <span class="chip" style="margin-left:4px">${srcLabel[r.source] || escapeTokHtml(r.source)}</span>
+                ${r.isSilent ? '<span class="tok-pill warn" style="margin-left:4px">NO_REPLY</span>' : ''}
+                ${r.estimated ? '<span class="muted" style="font-size:10px;margin-left:4px">估算</span>' : ''}
+              </div>
+              <div class="tok-chat-stats">
+                <span class="tok-pill"><b>${fmtTok(r.totalTokens)}</b></span>
+                <span class="muted" style="font-size:11px">${r.durationMs ? `${(r.durationMs / 1000).toFixed(1)}s` : ''}</span>
+              </div>
+            </div>`).join('');
+      }
+    }
+
+    $('tokRefreshBtn')?.addEventListener('click', () => loadTokenUsage());
+    $('tokRangeSelect')?.addEventListener('change', () => loadTokenUsage());
+    bindTwoClickClear('tokClearBtn', '清空统计', async () => {
+      const r = await callTool('qq_token_usage', { action: 'clear' });
+      if (!r?.ok) return toast(`清空失败：${r?.error || '未知错误'}`, true);
+      toast(`已清空 Token 统计记录（共 ${r.deleted ?? 0} 条）`);
+      await loadTokenUsage();
+    });
+
     app.ontoolresult = (res) => {
       const data = parseToolResult(res);
       if (data && data.config) render(data);
     };
-    app.connect().then(() => refreshStatus()).catch(() => {});
+    app.connect().then(() => {
+      refreshStatus();
+      if (document.querySelector('.tab.active')?.dataset?.tab === 'tokens') loadTokenUsage();
+    }).catch(() => {});
   </script>
 </body>
 </html>

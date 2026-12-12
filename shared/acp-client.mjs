@@ -1,0 +1,325 @@
+// Lightweight Agent Client Protocol (ACP) stdio JSON-RPC 2.0 client for `agy acp`.
+// Maintains a long-lived `agy acp --stdio` subprocess with automatic reconnect,
+// streaming `session/update` aggregation, and permission auto-handling.
+
+import { spawn } from "node:child_process";
+import readline from "node:readline";
+
+const DEFAULT_TIMEOUT_MS = 90000;
+
+function extractChunkText(params) {
+  const upd = params?.update || params;
+  if (!upd || typeof upd !== "object") return "";
+  const kind = upd.sessionUpdate || upd.type || "";
+  if (kind === "agent_message_chunk") {
+    if (typeof upd.content === "string") return upd.content;
+    if (upd.content && typeof upd.content.text === "string") return upd.content.text;
+    if (Array.isArray(upd.content)) {
+      return upd.content.map((c) => (typeof c?.text === "string" ? c.text : "")).join("");
+    }
+    if (typeof upd.text === "string") return upd.text;
+    if (typeof upd.delta?.text === "string") return upd.delta.text;
+  }
+  return "";
+}
+
+function choosePermissionOption(params) {
+  const options = Array.isArray(params?.options) ? params.options : [];
+  if (options.length === 0) return { outcome: { outcome: "cancelled" } };
+  const allowOpt = options.find((o) => o?.kind === "allow_once")
+    || options.find((o) => o?.kind === "allow_always")
+    || options.find((o) => String(o?.optionId || "").includes("allow"))
+    || options[0];
+  return {
+    outcome: {
+      outcome: "selected",
+      optionId: allowOpt.optionId,
+    },
+  };
+}
+
+function normalizeAcpUsage(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const pick = (...keys) => {
+    for (const k of keys) {
+      if (raw[k] !== undefined && raw[k] !== null && Number.isFinite(Number(raw[k]))) {
+        return Math.max(0, Math.round(Number(raw[k])));
+      }
+    }
+    return 0;
+  };
+  const inputTokens = pick("inputTokens", "input_tokens", "promptTokens", "prompt_tokens");
+  const cachedReadTokens = pick("cachedReadTokens", "cached_read_tokens", "cacheReadInputTokens", "cache_read_input_tokens");
+  const cachedWriteTokens = pick("cachedWriteTokens", "cached_write_tokens", "cacheCreationInputTokens", "cache_creation_input_tokens");
+  const outputTokens = pick("outputTokens", "output_tokens", "completionTokens", "completion_tokens");
+  const thoughtTokens = pick("thoughtTokens", "thought_tokens", "reasoningTokens", "reasoning_tokens");
+  const totalTokens = pick("totalTokens", "total_tokens") || (inputTokens + cachedReadTokens + cachedWriteTokens + outputTokens + thoughtTokens);
+  if (totalTokens <= 0) return null;
+  return { inputTokens, cachedReadTokens, cachedWriteTokens, outputTokens, thoughtTokens, totalTokens };
+}
+
+export class AcpClient {
+  constructor({
+    bin = process.env.HEPCAT_AGY_BIN || "agy",
+    agent = process.env.HEPCAT_ACP_AGENT || "hepcat-chat",
+    cwd = process.cwd(),
+    geminiDir = process.env.HEPCAT_ACP_GEMINI_DIR || "",
+    appDataDir = process.env.HEPCAT_ACP_APP_DATA_DIR || "",
+    includeDefaultCustomizations = false,
+    log = () => {},
+  } = {}) {
+    this.bin = bin;
+    this.agent = agent;
+    this.cwd = cwd;
+    this.geminiDir = geminiDir;
+    this.appDataDir = appDataDir;
+    this.includeDefaultCustomizations = includeDefaultCustomizations;
+    this.log = log;
+
+    this.proc = null;
+    this.rl = null;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.activeTurns = new Map();
+    this.initPromise = null;
+    this.initialized = false;
+  }
+
+  _buildArgs() {
+    const args = ["acp", "--stdio", "--dangerously-skip-permissions"];
+    if (this.agent) args.push("--agent", this.agent);
+    if (!this.includeDefaultCustomizations) {
+      args.push("--include-default-customizations=false");
+    }
+    if (this.geminiDir) args.push("--gemini-dir", this.geminiDir);
+    if (this.appDataDir) args.push("--app-data-dir", this.appDataDir);
+    return args;
+  }
+
+  async ensureReady() {
+    if (this.initialized && this.proc && !this.proc.killed && this.proc.exitCode === null) {
+      return;
+    }
+    if (this.initPromise) return this.initPromise;
+
+    this.initPromise = (async () => {
+      this._cleanupProc();
+      const args = this._buildArgs();
+      this.log(`Starting ACP subprocess: ${this.bin} ${args.join(" ")}`);
+      const proc = spawn(this.bin, args, {
+        cwd: this.cwd,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+        env: { ...process.env },
+      });
+      this.proc = proc;
+
+      proc.stderr.setEncoding("utf8");
+      proc.stderr.on("data", (chunk) => {
+        const line = String(chunk || "").trim();
+        if (line) this.log(`[acp stderr] ${line.slice(0, 300)}`);
+      });
+
+      proc.on("exit", (code, signal) => {
+        this.log(`ACP subprocess exited (code=${code}, signal=${signal})`);
+        this.initialized = false;
+        this.initPromise = null;
+        const err = new Error(`ACP subprocess exited (code=${code}, signal=${signal})`);
+        for (const [, p] of this.pending) {
+          clearTimeout(p.timer);
+          p.reject(err);
+        }
+        this.pending.clear();
+      });
+
+      proc.on("error", (err) => {
+        this.log(`ACP subprocess error: ${err?.message || String(err)}`);
+        this.initialized = false;
+        this.initPromise = null;
+      });
+
+      this.rl = readline.createInterface({ input: proc.stdout, crlfDelay: Infinity });
+      this.rl.on("line", (line) => this._handleLine(line));
+
+      const res = await this._sendRequest("initialize", {
+        protocolVersion: 1,
+        clientInfo: { name: "hepcat-bot", version: "1.5.0" },
+        clientCapabilities: {},
+      }, 20000);
+      this.initialized = true;
+      this.log(`ACP initialized: ${res?.agentInfo?.name || "unknown"} ${res?.agentInfo?.version || ""}`);
+    })();
+
+    try {
+      await this.initPromise;
+    } catch (err) {
+      this.initPromise = null;
+      this._cleanupProc();
+      throw err;
+    }
+  }
+
+  _cleanupProc() {
+    this.initialized = false;
+    try { this.rl?.close(); } catch {}
+    this.rl = null;
+    if (this.proc) {
+      try { this.proc.kill(); } catch {}
+      this.proc = null;
+    }
+  }
+
+  _writeJson(obj) {
+    if (!this.proc?.stdin?.writable) {
+      throw new Error("ACP stdin is not writable");
+    }
+    this.proc.stdin.write(`${JSON.stringify(obj)}\n`);
+  }
+
+  _sendRequest(method, params, timeoutMs = DEFAULT_TIMEOUT_MS) {
+    return new Promise((resolve, reject) => {
+      const id = this.nextId++;
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`ACP request timeout (${method}, ${timeoutMs}ms)`));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        this._writeJson({ jsonrpc: "2.0", id, method, params });
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(err);
+      }
+    });
+  }
+
+  _handleLine(line) {
+    const trimmed = String(line || "").trim();
+    if (!trimmed) return;
+    let msg;
+    try {
+      msg = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+
+    if (msg.id !== undefined && !msg.method) {
+      const entry = this.pending.get(msg.id);
+      if (!entry) return;
+      this.pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (msg.error) {
+        entry.reject(new Error(`ACP error ${msg.error.code ?? ""}: ${msg.error.message || JSON.stringify(msg.error)}`));
+      } else {
+        entry.resolve(msg.result);
+      }
+      return;
+    }
+
+    if (msg.id !== undefined && msg.method) {
+      if (msg.method === "session/request_permission") {
+        try {
+          this._writeJson({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: choosePermissionOption(msg.params),
+          });
+        } catch {}
+      } else {
+        try {
+          this._writeJson({
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: { code: -32601, message: `Unsupported client method: ${msg.method}` },
+          });
+        } catch {}
+      }
+      return;
+    }
+
+    if (msg.method === "session/update") {
+      const sid = msg.params?.sessionId || msg.params?.session_id;
+      const turn = sid ? this.activeTurns.get(sid) : null;
+      if (!turn) return;
+      const text = extractChunkText(msg.params);
+      if (text) turn.chunks.push(text);
+    }
+  }
+
+  async createSession({ cwd = this.cwd, mcpServers = [], model = "" } = {}) {
+    await this.ensureReady();
+    const res = await this._sendRequest("session/new", {
+      cwd,
+      mcpServers,
+    }, 30000);
+    const sessionId = res?.sessionId || res?.session_id;
+    if (!sessionId) {
+      throw new Error(`ACP session/new returned no sessionId: ${JSON.stringify(res)}`);
+    }
+    if (model) {
+      try {
+        await this._sendRequest("session/set_model", { sessionId, modelId: model }, 10000);
+      } catch {
+        // Optional capability; fall back to CLI default model cleanly
+      }
+    }
+    return sessionId;
+  }
+
+  async loadSession({ sessionId, cwd = this.cwd, mcpServers = [] } = {}) {
+    await this.ensureReady();
+    await this._sendRequest("session/load", {
+      sessionId,
+      cwd,
+      mcpServers,
+    }, 20000);
+    return sessionId;
+  }
+
+  async prompt(sessionId, text, { timeoutMs = DEFAULT_TIMEOUT_MS, isAborted = null } = {}) {
+    await this.ensureReady();
+    const startedAt = Date.now();
+    const turn = { chunks: [] };
+    this.activeTurns.set(sessionId, turn);
+    try {
+      const res = await this._sendRequest("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text }],
+      }, timeoutMs);
+      const durationMs = Date.now() - startedAt;
+      if (isAborted && isAborted()) {
+        return { text: "", aborted: true, timedOut: false, alreadySentViaTool: false, usage: normalizeAcpUsage(res?.usage), durationMs };
+      }
+      const streamed = turn.chunks.join("").trim();
+      const fallback = typeof res?.text === "string" ? res.text.trim() : "";
+      return {
+        text: streamed || fallback,
+        aborted: false,
+        timedOut: false,
+        alreadySentViaTool: false,
+        usage: normalizeAcpUsage(res?.usage),
+        durationMs,
+      };
+    } catch (err) {
+      const durationMs = Date.now() - startedAt;
+      if (String(err?.message || "").includes("timeout")) {
+        return { text: turn.chunks.join("").trim(), aborted: false, timedOut: true, alreadySentViaTool: false, usage: null, durationMs };
+      }
+      throw err;
+    } finally {
+      this.activeTurns.delete(sessionId);
+    }
+  }
+
+  async closeSession(sessionId) {
+    if (!sessionId || !this.initialized) return;
+    try {
+      await this._sendRequest("session/close", { sessionId }, 5000);
+    } catch {}
+  }
+
+  close() {
+    this._cleanupProc();
+  }
+}

@@ -8,8 +8,10 @@ import { syncCatWorkspace, getCatWorkspaceMountStatus } from "../shared/workspac
 import {
   FACT_TIERS,
   clearChatLogs,
+  clearTokenUsage,
   deleteUserProfile,
   getRecentChatLog,
+  getTokenUsageStats,
   getUserChatMembershipMap,
   getUserProfile,
   listAllMemories,
@@ -47,9 +49,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(__dirname, "..", "app");
 const APP_URI = "ui://hepcat-bot/panel.html";
 const APP_MIME = "text/html;profile=mcp-app";
+const IS_CHAT_READONLY_MODE = process.argv.includes("--mode=chat") || process.env.HEPCAT_MCP_MODE === "chat";
+const CHAT_READONLY_TOOLS = new Set([
+  "qq_chat_history",
+  "qq_memory_search",
+  "qq_sticker_list",
+  "qq_profile_get",
+]);
 
 const SERVER_INFO = {
-  name: "hepcat-bot_hepcat",
+  name: IS_CHAT_READONLY_MODE ? "hepcat-bot_chat" : "hepcat-bot_hepcat",
   version: "1.0.0",
 };
 
@@ -79,6 +88,18 @@ const TOOLS = [
     name: "qq_get_status",
     description: "Check Hepcat Bot configuration, active persona, SnowLuma status, and active chat sessions.",
     inputSchema: { type: "object", properties: {} },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_token_usage",
+    description: "Query or clear per-group/per-chat LLM token usage analytics (24h trend, silent ratio, cache hit rate, per-chat breakdown).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["stats", "clear"], description: "stats (default) or clear." },
+        rangeHours: { type: "number", description: "Time window in hours (24, 168, 720, or 0 for all time)." },
+      },
+    },
     _meta: APP_CALLABLE_META,
   },
   {
@@ -622,8 +643,8 @@ async function collectStatusSnapshot() {
   const personas = listPersonas();
   const active = getPersona(cfg.activePersona || "default");
 
-  const profiles = listUserProfiles(50);
-  const memories = listAllMemories(200);
+  const profiles = listUserProfiles(0);
+  const memories = listAllMemories(0);
   const noMemoryUsers = listNoMemoryUsers();
   const sessions = listChatSessions().slice(0, 50);
   const rawBlocked = listBlockedUsers();
@@ -1207,6 +1228,15 @@ async function handleToolCall(name, args = {}) {
     return { ok: true, config: updated };
   }
 
+  if (name === "qq_token_usage") {
+    const action = String(args.action || "stats").trim();
+    if (action === "clear") {
+      return { ok: true, ...clearTokenUsage() };
+    }
+    const rangeHours = args.rangeHours !== undefined ? Number(args.rangeHours) : 24;
+    return { ok: true, ...getTokenUsageStats({ rangeHours }) };
+  }
+
   throw new Error(`Unknown tool: ${name}`);
 }
 
@@ -1256,8 +1286,15 @@ rl.on("line", async (line) => {
     } else if (method === "ping") {
       sendResponse(id, {});
     } else if (method === "tools/list") {
-      sendResponse(id, { tools: TOOLS });
+      const visibleTools = IS_CHAT_READONLY_MODE
+        ? TOOLS.filter((t) => CHAT_READONLY_TOOLS.has(t.name))
+        : TOOLS;
+      sendResponse(id, { tools: visibleTools });
     } else if (method === "resources/list") {
+      if (IS_CHAT_READONLY_MODE) {
+        sendResponse(id, { resources: [] });
+        return;
+      }
       sendResponse(id, {
         resources: [
           {
@@ -1269,6 +1306,10 @@ rl.on("line", async (line) => {
         ],
       });
     } else if (method === "resources/read") {
+      if (IS_CHAT_READONLY_MODE) {
+        sendError(id, -32002, `Resource not found: ${params?.uri}`);
+        return;
+      }
       const uri = params?.uri;
       if (uri !== APP_URI) {
         sendError(id, -32002, `Resource not found: ${uri}`);
@@ -1286,6 +1327,20 @@ rl.on("line", async (line) => {
         ],
       });
     } else if (method === "tools/call") {
+      if (IS_CHAT_READONLY_MODE && !CHAT_READONLY_TOOLS.has(params?.name)) {
+        sendResponse(id, {
+          isError: true,
+          content: [{ type: "text", text: `Tool not permitted in read-only chat mode: ${params?.name}` }],
+        });
+        return;
+      }
+      if (IS_CHAT_READONLY_MODE && params?.name === "qq_chat_history" && params?.arguments?.action === "clear") {
+        sendResponse(id, {
+          isError: true,
+          content: [{ type: "text", text: "Clearing chat history is not permitted in read-only chat mode." }],
+        });
+        return;
+      }
       const out = await handleToolCall(params?.name, params?.arguments || {});
       const lightText = JSON.stringify(stripHeavyFieldsForText(out));
       sendResponse(id, {

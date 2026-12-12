@@ -121,15 +121,43 @@ export function getCatWorkspaceMountStatus(cfg = null) {
   };
 }
 
+function buildChatAgentMd(persona) {
+  return [
+    "---",
+    "name: hepcat-chat",
+    "description: Lightweight QQ chat agent for Hepcat Bot",
+    "tools:",
+    "  - read_file",
+    "  - search_web",
+    "mainAgent: true",
+    "subagent: false",
+    "---",
+    "",
+    "# Hepcat Bot — Lightweight QQ Chat Agent",
+    "",
+    ...personaHeading(persona),
+    "## 核心协议",
+    "1. **纯文本直出**：按人设与 `[MEMORIES]` 回复。多气泡用 `|||` 分隔；不接话输出 `NO_REPLY`。",
+    "2. **引用与表情**：针对某条消息回复时在气泡开头加 `<reply:msg值>`；带情绪时末尾加 `<sticker:情绪词>`（每次最多 1 个）。",
+    "3. **静默记事**：有值得长期记住的新事实，在末尾附 `<mem:级别|内容>`（`永久/重要/一般/小事`）。仅记主人和群友，严禁记自己。",
+    "4. **看图与只读工具**：有 `[IMAGES ...]` 时先 `read_file` 看图；仅在确实需要查历史/记忆/表情列表时调用只读 MCP 工具。",
+    "",
+  ].join("\n");
+}
+
 export function syncCatWorkspace(explicitPersona = null) {
   const wsDir = getCatWorkspaceDir();
   const cfg = loadConfig();
   const persona = explicitPersona || getPersona(cfg.activePersona || "default");
 
   const agentsChanged = writeIfChanged(path.join(wsDir, "AGENTS.md"), buildWorkspaceAgentsMd(persona));
+  const chatAgentChanged = writeIfChanged(
+    path.join(wsDir, ".agents", "agents", "hepcat-chat.md"),
+    buildChatAgentMd(persona),
+  );
   const hooksChanged = writeIfChanged(path.join(wsDir, ".agents", "hooks.json"), buildWorkspaceHooksJson());
   // Keep persona & QQ protocol strictly inside cat-workspace so normal coding sessions stay clean.
   const pluginRulesRemoved = removeIfExists(path.join(PLUGIN_ROOT, "rules", "AGENTS.md"));
 
-  return { wsDir, personaId: persona?.id || "default", agentsChanged, hooksChanged, pluginRulesRemoved };
+  return { wsDir, personaId: persona?.id || "default", agentsChanged, chatAgentChanged, hooksChanged, pluginRulesRemoved };
 }

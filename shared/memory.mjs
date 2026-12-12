@@ -174,6 +174,25 @@ export function getDb() {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS token_usage (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts INTEGER NOT NULL,
+      chat_key TEXT NOT NULL DEFAULT '',
+      model TEXT NOT NULL DEFAULT '',
+      backend TEXT NOT NULL DEFAULT 'acp',
+      source TEXT NOT NULL DEFAULT 'chat',
+      is_silent INTEGER NOT NULL DEFAULT 0,
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      cached_read_tokens INTEGER NOT NULL DEFAULT 0,
+      cached_write_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      thought_tokens INTEGER NOT NULL DEFAULT 0,
+      total_tokens INTEGER NOT NULL DEFAULT 0,
+      estimated INTEGER NOT NULL DEFAULT 0,
+      duration_ms INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_token_usage_ts ON token_usage(ts DESC);
+    CREATE INDEX IF NOT EXISTS idx_token_usage_chat_ts ON token_usage(chat_key, ts DESC);
     CREATE INDEX IF NOT EXISTS idx_chat_log_key_time ON chat_log(chat_key, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_chat_log_key_id ON chat_log(chat_key, id DESC);
     CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
@@ -641,10 +660,12 @@ export function deleteUserProfile(userId) {
   return { ok: true, userId: cleanId, deleted: Number(res.changes || 0) > 0 };
 }
 
-export function listUserProfiles(limit = 50) {
+export function listUserProfiles(limit = 0) {
   const db = getDb();
-  const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
-  const rows = db.prepare("SELECT * FROM user_profiles ORDER BY updated_at DESC LIMIT ?").all(safeLimit);
+  const num = Number(limit);
+  const rows = Number.isFinite(num) && num > 0
+    ? db.prepare("SELECT * FROM user_profiles ORDER BY updated_at DESC LIMIT ?").all(Math.max(1, Math.min(2000, Math.round(num))))
+    : db.prepare("SELECT * FROM user_profiles ORDER BY updated_at DESC").all();
   const memberships = getUserChatMembershipMap(rows.map((r) => r.user_id));
   return rows.map((r) => {
     const m = memberships.get(String(r.user_id)) || { chatKeys: [], nickname: "" };
@@ -977,19 +998,17 @@ export function forgetMemoriesByQuery(query, userId = "") {
   return { ok: true, count: info.changes };
 }
 
-export function listAllMemories(limit = 200, includeObsolete = false) {
+export function listAllMemories(limit = 0, includeObsolete = false) {
   const db = getDb();
   const now = Date.now();
-  const safeLimit = Math.max(1, Math.min(500, Number(limit) || 200));
+  const num = Number(limit);
   const obsClause = includeObsolete ? "" : "WHERE obsolete = 0";
-  const rows = db
-    .prepare(
-      `SELECT id, scope, subject, content, importance, access_count, last_accessed_at, created_at, tier, about_qq, about_name, source, tags
+  const baseSql = `SELECT id, scope, subject, content, importance, access_count, last_accessed_at, created_at, tier, about_qq, about_name, source, tags
        FROM memories ${obsClause}
-       ORDER BY CASE WHEN tier = 0 THEN 0 ELSE 1 END, importance DESC, created_at DESC
-       LIMIT ?`,
-    )
-    .all(safeLimit);
+       ORDER BY CASE WHEN tier = 0 THEN 0 ELSE 1 END, importance DESC, created_at DESC`;
+  const rows = Number.isFinite(num) && num > 0
+    ? db.prepare(`${baseSql} LIMIT ?`).all(Math.max(1, Math.min(5000, Math.round(num))))
+    : db.prepare(baseSql).all();
   return rows.map((r) => enrichMemoryRow(r, now));
 }
 
@@ -1100,4 +1119,268 @@ export function listMemories({ scope = "", limit = 30, offset = 0, includeObsole
      LIMIT ? OFFSET ?`
   ).all(...params, safeLimit, safeOffset);
   return { total: totalRow?.cnt || 0, memories: rows };
+}
+
+const BG_TOKEN_SOURCES = new Set(["memory_distill", "safety_audit", "chime_filter", "diary", "morning_brief"]);
+
+export function estimateTokensRough(text) {
+  const s = String(text || "");
+  if (!s) return 0;
+  let cjk = 0;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code >= 0x4e00 && code <= 0x9fff) cjk++;
+  }
+  const other = s.length - cjk;
+  return Math.max(1, Math.round(cjk * 1.5 + other * 0.35));
+}
+
+export function recordTokenUsage({
+  ts = Date.now(),
+  chatKey = "",
+  model = "",
+  backend = "acp",
+  source = "chat",
+  isSilent = false,
+  inputTokens = 0,
+  cachedReadTokens = 0,
+  cachedWriteTokens = 0,
+  outputTokens = 0,
+  thoughtTokens = 0,
+  totalTokens = 0,
+  estimated = false,
+  durationMs = 0,
+} = {}) {
+  try {
+    const db = getDb();
+    const inp = Math.max(0, Math.round(Number(inputTokens) || 0));
+    const cRead = Math.max(0, Math.round(Number(cachedReadTokens) || 0));
+    const cWrite = Math.max(0, Math.round(Number(cachedWriteTokens) || 0));
+    const out = Math.max(0, Math.round(Number(outputTokens) || 0));
+    const thought = Math.max(0, Math.round(Number(thoughtTokens) || 0));
+    const tot = Math.max(0, Math.round(Number(totalTokens) || 0)) || (inp + cRead + cWrite + out + thought);
+    if (tot <= 0) return;
+    db.prepare(
+      `INSERT INTO token_usage (
+         ts, chat_key, model, backend, source, is_silent,
+         input_tokens, cached_read_tokens, cached_write_tokens,
+         output_tokens, thought_tokens, total_tokens, estimated, duration_ms
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      Math.round(Number(ts) || Date.now()),
+      String(chatKey || ""),
+      String(model || ""),
+      String(backend || "acp"),
+      String(source || "chat"),
+      isSilent ? 1 : 0,
+      inp,
+      cRead,
+      cWrite,
+      out,
+      thought,
+      tot,
+      estimated ? 1 : 0,
+      Math.max(0, Math.round(Number(durationMs) || 0)),
+    );
+  } catch {}
+}
+
+export function getTokenUsageStats({ rangeHours = 24 } = {}) {
+  const db = getDb();
+  const hours = Number.isFinite(Number(rangeHours)) ? Math.max(0, Number(rangeHours)) : 24;
+  const now = Date.now();
+  const since = hours > 0 ? now - hours * 3600_000 : 0;
+  const where = since > 0 ? "WHERE ts >= ?" : "";
+  const params = since > 0 ? [since] : [];
+
+  const rows = db.prepare(
+    `SELECT id, ts, chat_key, model, backend, source, is_silent,
+            input_tokens, cached_read_tokens, cached_write_tokens,
+            output_tokens, thought_tokens, total_tokens, estimated, duration_ms
+     FROM token_usage ${where}
+     ORDER BY ts DESC`
+  ).all(...params);
+
+  const summary = {
+    calls: 0,
+    totalTokens: 0,
+    inputTokens: 0,
+    cachedReadTokens: 0,
+    cachedWriteTokens: 0,
+    outputTokens: 0,
+    thoughtTokens: 0,
+    replyTokens: 0,
+    replyCalls: 0,
+    silentTokens: 0,
+    silentCalls: 0,
+    bgTokens: 0,
+    bgCalls: 0,
+    estimatedCalls: 0,
+    cacheHitRate: 0,
+    silentRatio: 0,
+    thoughtRatio: 0,
+  };
+
+  // 24-hour trend buckets (always last 24h so chart is consistent)
+  const bucketCount = 24;
+  const currentHourStart = Math.floor(now / 3600_000) * 3600_000;
+  const firstBucketStart = currentHourStart - (bucketCount - 1) * 3600_000;
+  const trend = [];
+  for (let i = 0; i < bucketCount; i++) {
+    const startMs = firstBucketStart + i * 3600_000;
+    const d = new Date(startMs);
+    trend.push({
+      startMs,
+      label: `${String(d.getHours()).padStart(2, "0")}:00`,
+      replyTokens: 0,
+      silentTokens: 0,
+      bgTokens: 0,
+      totalTokens: 0,
+      calls: 0,
+    });
+  }
+
+  const byChatMap = new Map();
+  const byModelMap = new Map();
+
+  for (const r of rows) {
+    const tot = Number(r.total_tokens) || 0;
+    const inp = Number(r.input_tokens) || 0;
+    const cRead = Number(r.cached_read_tokens) || 0;
+    const cWrite = Number(r.cached_write_tokens) || 0;
+    const out = Number(r.output_tokens) || 0;
+    const thought = Number(r.thought_tokens) || 0;
+    const isBg = BG_TOKEN_SOURCES.has(r.source);
+    const isSilent = !isBg && Number(r.is_silent) === 1;
+
+    summary.calls += 1;
+    summary.totalTokens += tot;
+    summary.inputTokens += inp;
+    summary.cachedReadTokens += cRead;
+    summary.cachedWriteTokens += cWrite;
+    summary.outputTokens += out;
+    summary.thoughtTokens += thought;
+    if (Number(r.estimated) === 1) summary.estimatedCalls += 1;
+
+    if (isBg) {
+      summary.bgTokens += tot;
+      summary.bgCalls += 1;
+    } else if (isSilent) {
+      summary.silentTokens += tot;
+      summary.silentCalls += 1;
+    } else {
+      summary.replyTokens += tot;
+      summary.replyCalls += 1;
+    }
+
+    const bIdx = Math.floor((Number(r.ts) - firstBucketStart) / 3600_000);
+    if (bIdx >= 0 && bIdx < bucketCount) {
+      const b = trend[bIdx];
+      b.calls += 1;
+      b.totalTokens += tot;
+      if (isBg) b.bgTokens += tot;
+      else if (isSilent) b.silentTokens += tot;
+      else b.replyTokens += tot;
+    }
+
+    const ck = r.chat_key || "system";
+    let c = byChatMap.get(ck);
+    if (!c) {
+      c = {
+        chatKey: ck,
+        calls: 0,
+        totalTokens: 0,
+        replyTokens: 0,
+        replyCalls: 0,
+        silentTokens: 0,
+        silentCalls: 0,
+        bgTokens: 0,
+        bgCalls: 0,
+        inputTokens: 0,
+        cachedReadTokens: 0,
+        outputTokens: 0,
+        thoughtTokens: 0,
+        lastActiveAt: 0,
+      };
+      byChatMap.set(ck, c);
+    }
+    c.calls += 1;
+    c.totalTokens += tot;
+    c.inputTokens += inp;
+    c.cachedReadTokens += cRead;
+    c.outputTokens += out;
+    c.thoughtTokens += thought;
+    if (Number(r.ts) > c.lastActiveAt) c.lastActiveAt = Number(r.ts);
+    if (isBg) { c.bgTokens += tot; c.bgCalls += 1; }
+    else if (isSilent) { c.silentTokens += tot; c.silentCalls += 1; }
+    else { c.replyTokens += tot; c.replyCalls += 1; }
+
+    const mk = r.model || r.backend || "unknown";
+    let m = byModelMap.get(mk);
+    if (!m) {
+      m = { model: mk, backend: r.backend || "", calls: 0, totalTokens: 0, inputTokens: 0, cachedReadTokens: 0, outputTokens: 0, thoughtTokens: 0 };
+      byModelMap.set(mk, m);
+    }
+    m.calls += 1;
+    m.totalTokens += tot;
+    m.inputTokens += inp;
+    m.cachedReadTokens += cRead;
+    m.outputTokens += out;
+    m.thoughtTokens += thought;
+  }
+
+  // If rangeHours > 24 or 0, trend still needs last 24h accurately even if filtered?
+  // Wait: if rangeHours is 24/168/720/0, `rows` already covers >= 24h!
+  const chatTokens = summary.replyTokens + summary.silentTokens;
+  const cacheDenom = summary.inputTokens + summary.cachedReadTokens;
+  summary.cacheHitRate = cacheDenom > 0 ? Math.round((summary.cachedReadTokens / cacheDenom) * 1000) / 10 : 0;
+  summary.silentRatio = chatTokens > 0 ? Math.round((summary.silentTokens / chatTokens) * 1000) / 10 : 0;
+  summary.thoughtRatio = summary.totalTokens > 0 ? Math.round((summary.thoughtTokens / summary.totalTokens) * 1000) / 10 : 0;
+
+  const byChat = [...byChatMap.values()]
+    .map((c) => {
+      const denom = c.inputTokens + c.cachedReadTokens;
+      const cChat = c.replyTokens + c.silentTokens;
+      return {
+        ...c,
+        sharePct: summary.totalTokens > 0 ? Math.round((c.totalTokens / summary.totalTokens) * 1000) / 10 : 0,
+        silentRatio: cChat > 0 ? Math.round((c.silentTokens / cChat) * 1000) / 10 : 0,
+        cacheHitRate: denom > 0 ? Math.round((c.cachedReadTokens / denom) * 1000) / 10 : 0,
+      };
+    })
+    .sort((a, b) => b.totalTokens - a.totalTokens);
+
+  const byModel = [...byModelMap.values()].sort((a, b) => b.totalTokens - a.totalTokens);
+
+  const recent = rows.slice(0, 30).map((r) => ({
+    id: r.id,
+    ts: r.ts,
+    chatKey: r.chat_key,
+    model: r.model,
+    backend: r.backend,
+    source: r.source,
+    isSilent: Number(r.is_silent) === 1,
+    inputTokens: r.input_tokens,
+    cachedReadTokens: r.cached_read_tokens,
+    outputTokens: r.output_tokens,
+    thoughtTokens: r.thought_tokens,
+    totalTokens: r.total_tokens,
+    estimated: Number(r.estimated) === 1,
+    durationMs: r.duration_ms,
+  }));
+
+  return {
+    rangeHours: hours,
+    summary,
+    trend,
+    byChat,
+    byModel,
+    recent,
+  };
+}
+
+export function clearTokenUsage() {
+  const db = getDb();
+  const res = db.prepare("DELETE FROM token_usage").run();
+  return { deleted: Number(res?.changes || 0) };
 }
