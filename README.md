@@ -34,7 +34,7 @@
 - **`dryRun: true`（试运行）**：默认开启。所有出站消息在 `shared/outbound.mjs` 就被拦下（返回 `wouldSend`，不调用 OneBot 发送端），不会真的发到 QQ；欢迎语、主动搭话、早报等定时任务也会直接跳过。适合刚接好协议端时先看日志、调人设，确认无误后在控制台或 `/dryrun` 关掉再正式聊天。注意：主消息流程仍会调用模型、消耗 token，只是回复不落地。
 - **`allowAllGroups: false`（只服务白名单群）**：默认关闭“全部群”。只有 `allowedGroups` 里的群号会触发回复、写聊天日志和记忆整理；其他群的消息一律忽略（不回复、不记录、不总结），避免插件被拉进陌生群后乱说话。要让某个群生效，把群号加进 `allowedGroups`，或显式把 `allowAllGroups` 打开（不建议）。
 - 所有用户运行期数据（配置、Token、记忆数据库、头像缓存、聊天日志、本地向量模型）均保存在 `~/.gemini/antigravity/sidecar_data/hepcat-bot/` 下，不会写入插件源码目录。
-- `rules/AGENTS.md` 由插件在运行时按当前启用的人设生成，属于运行期产物（已加入 `.gitignore`），不应随仓库分发。
+- `cat-workspace/AGENTS.md` 与 `cat-workspace/.agents/hooks.json` 由插件在运行时按当前启用的人设生成，保存在 `~/.gemini/antigravity/sidecar_data/hepcat-bot/cat-workspace/` 下，不写入全局 `rules/AGENTS.md`，不会污染普通编程工作区。
 
 ## 常用 QQ 指令
 
@@ -69,6 +69,16 @@ git clone https://github.com/Hepcatw/hepcat-bot.git ~/.gemini/config/plugins/hep
 ```
 
 重启或重载 Antigravity 插件后，在 Customizations 页面启用 **Hepcat Bot**，即可在侧边栏打开 **Hepcat Bot** 控制台进行配置。
+
+> [!IMPORTANT]
+> **首次使用必做：挂载隔离工作区 `cat-workspace`（仅需操作一次）**
+>
+> 为避免 QQ 人设与 `[QQ_BRIDGE]` 协议污染你平时的编程工作区，Antigravity 出于安全边界不允许插件静默添加项目文件夹，请在首次启用插件后手动执行一次：
+> 1. 在 Antigravity 左侧「项目列表」中点开 **`hepcat-bot/gateway`**。
+> 2. 在「文件夹列表」中添加以下 `cat-workspace` 目录（也可在 Hepcat Bot 控制台顶部提示条中一键复制路径）：
+>    - **Windows**：`C:\Users\<你的用户名>\.gemini\antigravity\sidecar_data\hepcat-bot\cat-workspace`
+>    - **macOS / Linux**：`~/.gemini/antigravity/sidecar_data/hepcat-bot/cat-workspace`
+> 3. 添加后 Antigravity 会持久记住，后续升级插件或重启软件均无需重复操作。
 
 ## 项目结构
 

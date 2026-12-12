@@ -19,6 +19,15 @@ const DATA_DIR = path.join(
   "data",
 );
 const RESTRICTED_FILE = path.join(DATA_DIR, "restricted-sessions.json");
+const MOUNT_VERIFIED_FILE = path.join(
+  os.homedir(),
+  ".gemini",
+  "antigravity",
+  "sidecar_data",
+  "hepcat-bot",
+  "cat-workspace",
+  ".mount-verified",
+);
 const MEDIA_DIR_NORM = path.join(DATA_DIR, "media").replace(/\\/g, "/").toLowerCase();
 const TEMP_MEDIA_DIR_NORM = path.join(os.tmpdir(), "hepcat-media").replace(/\\/g, "/").toLowerCase();
 
@@ -105,6 +114,13 @@ function isAllowedInRestrictedSession(toolName, toolArgs) {
 }
 
 try {
+  // Record once that cat-workspace/.agents/hooks.json is actively loaded by Antigravity.
+  try {
+    if (!fs.existsSync(MOUNT_VERIFIED_FILE)) {
+      fs.mkdirSync(path.dirname(MOUNT_VERIFIED_FILE), { recursive: true });
+      fs.writeFileSync(MOUNT_VERIFIED_FILE, `${new Date().toISOString()}\n`, "utf8");
+    }
+  } catch {}
   const raw = await readStdin();
   let payload = null;
   try {

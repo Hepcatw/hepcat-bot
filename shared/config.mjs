@@ -53,6 +53,7 @@ export const DEFAULT_CONFIG = {
   morningBriefHour: 8,
   morningWeatherCity: "北京",
   smartChimeInFilter: true,
+  catWorkspaceMountDismissed: false,
 };
 
 export function getDataDir() {

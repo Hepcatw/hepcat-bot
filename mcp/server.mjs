@@ -4,7 +4,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { getDataDir, loadConfig, resolveModelId, saveConfig, resolveOneBotConnection } from "../shared/config.mjs";
-import { syncCatWorkspace } from "../shared/workspace.mjs";
+import { syncCatWorkspace, getCatWorkspaceMountStatus } from "../shared/workspace.mjs";
 import {
   FACT_TIERS,
   clearChatLogs,
@@ -408,6 +408,7 @@ const TOOLS = [
         morningBriefHour: { type: "integer" },
         morningWeatherCity: { type: "string" },
         smartChimeInFilter: { type: "boolean" },
+        catWorkspaceMountDismissed: { type: "boolean" },
         snowlumaConfigDir: { type: "string", description: "Custom SnowLuma root or config directory path (e.g. E:\\SnowLuma or E:\\SnowLuma\\config)." },
         onebotHttpUrl: { type: "string", description: "Manual OneBot v11 HTTP API URL (e.g. http://127.0.0.1:3000) for NapCat/LLOneBot/Lagrange/remote SnowLuma." },
         onebotHttpToken: { type: "string", description: "Manual OneBot v11 HTTP access token (pass '__CLEAR__' to clear)." },
@@ -687,6 +688,7 @@ async function collectStatusSnapshot() {
     snowluma,
     personas,
     activePersona: active?.id || "default",
+    catWorkspace: getCatWorkspaceMountStatus(cfg),
     config: {
       paused: Boolean(cfg.paused),
       dryRun: Boolean(cfg.dryRun),
@@ -1121,7 +1123,7 @@ async function handleToolCall(name, args = {}) {
       return { ok: true, unblocked: ok, userId: args.unblockUserId.trim() };
     }
     const patch = {};
-    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "safetyAuditEnabled", "safetyAuditFailClosed", "memoryDistillEnabled", "instantPokeBack", "groupWelcomeEnabled", "morningBriefEnabled", "smartChimeInFilter"]) {
+    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "safetyAuditEnabled", "safetyAuditFailClosed", "memoryDistillEnabled", "instantPokeBack", "groupWelcomeEnabled", "morningBriefEnabled", "smartChimeInFilter", "catWorkspaceMountDismissed"]) {
       if (typeof args[k] === "boolean") patch[k] = args[k];
     }
     for (const k of ["botQQ", "ownerQQ", "botName", "modelFamily", "thinkingLevel", "activePersona", "safetyAuditBaseUrl", "safetyAuditModel", "safetyAuditAutoStartScript", "morningWeatherCity", "snowlumaConfigDir", "onebotHttpUrl", "onebotWsUrl"]) {

@@ -108,6 +108,19 @@ function removeIfExists(filePath) {
   return false;
 }
 
+export function getCatWorkspaceMountStatus(cfg = null) {
+  const wsDir = getCatWorkspaceDir();
+  const markerPath = path.join(wsDir, ".mount-verified");
+  const verifiedByHook = fs.existsSync(markerPath);
+  const dismissed = Boolean((cfg || loadConfig())?.catWorkspaceMountDismissed);
+  return {
+    wsDir,
+    verifiedByHook,
+    dismissed,
+    mounted: verifiedByHook || dismissed,
+  };
+}
+
 export function syncCatWorkspace(explicitPersona = null) {
   const wsDir = getCatWorkspaceDir();
   const cfg = loadConfig();
