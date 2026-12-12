@@ -38,6 +38,26 @@ function choosePermissionOption(params) {
   };
 }
 
+function normalizeAcpUsage(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const pick = (...keys) => {
+    for (const k of keys) {
+      if (raw[k] !== undefined && raw[k] !== null && Number.isFinite(Number(raw[k]))) {
+        return Math.max(0, Math.round(Number(raw[k])));
+      }
+    }
+    return 0;
+  };
+  const inputTokens = pick("inputTokens", "input_tokens", "promptTokens", "prompt_tokens");
+  const cachedReadTokens = pick("cachedReadTokens", "cached_read_tokens", "cacheReadInputTokens", "cache_read_input_tokens");
+  const cachedWriteTokens = pick("cachedWriteTokens", "cached_write_tokens", "cacheCreationInputTokens", "cache_creation_input_tokens");
+  const outputTokens = pick("outputTokens", "output_tokens", "completionTokens", "completion_tokens");
+  const thoughtTokens = pick("thoughtTokens", "thought_tokens", "reasoningTokens", "reasoning_tokens");
+  const totalTokens = pick("totalTokens", "total_tokens") || (inputTokens + cachedReadTokens + cachedWriteTokens + outputTokens + thoughtTokens);
+  if (totalTokens <= 0) return null;
+  return { inputTokens, cachedReadTokens, cachedWriteTokens, outputTokens, thoughtTokens, totalTokens };
+}
+
 export class AcpClient {
   constructor({
     bin = process.env.HEPCAT_AGY_BIN || "agy",
@@ -259,6 +279,7 @@ export class AcpClient {
 
   async prompt(sessionId, text, { timeoutMs = DEFAULT_TIMEOUT_MS, isAborted = null } = {}) {
     await this.ensureReady();
+    const startedAt = Date.now();
     const turn = { chunks: [] };
     this.activeTurns.set(sessionId, turn);
     try {
@@ -266,8 +287,9 @@ export class AcpClient {
         sessionId,
         prompt: [{ type: "text", text }],
       }, timeoutMs);
+      const durationMs = Date.now() - startedAt;
       if (isAborted && isAborted()) {
-        return { text: "", aborted: true, timedOut: false, alreadySentViaTool: false };
+        return { text: "", aborted: true, timedOut: false, alreadySentViaTool: false, usage: normalizeAcpUsage(res?.usage), durationMs };
       }
       const streamed = turn.chunks.join("").trim();
       const fallback = typeof res?.text === "string" ? res.text.trim() : "";
@@ -276,10 +298,13 @@ export class AcpClient {
         aborted: false,
         timedOut: false,
         alreadySentViaTool: false,
+        usage: normalizeAcpUsage(res?.usage),
+        durationMs,
       };
     } catch (err) {
+      const durationMs = Date.now() - startedAt;
       if (String(err?.message || "").includes("timeout")) {
-        return { text: turn.chunks.join("").trim(), aborted: false, timedOut: true, alreadySentViaTool: false };
+        return { text: turn.chunks.join("").trim(), aborted: false, timedOut: true, alreadySentViaTool: false, usage: null, durationMs };
       }
       throw err;
     } finally {

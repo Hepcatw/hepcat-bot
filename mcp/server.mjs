@@ -8,8 +8,10 @@ import { syncCatWorkspace, getCatWorkspaceMountStatus } from "../shared/workspac
 import {
   FACT_TIERS,
   clearChatLogs,
+  clearTokenUsage,
   deleteUserProfile,
   getRecentChatLog,
+  getTokenUsageStats,
   getUserChatMembershipMap,
   getUserProfile,
   listAllMemories,
@@ -86,6 +88,18 @@ const TOOLS = [
     name: "qq_get_status",
     description: "Check Hepcat Bot configuration, active persona, SnowLuma status, and active chat sessions.",
     inputSchema: { type: "object", properties: {} },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_token_usage",
+    description: "Query or clear per-group/per-chat LLM token usage analytics (24h trend, silent ratio, cache hit rate, per-chat breakdown).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["stats", "clear"], description: "stats (default) or clear." },
+        rangeHours: { type: "number", description: "Time window in hours (24, 168, 720, or 0 for all time)." },
+      },
+    },
     _meta: APP_CALLABLE_META,
   },
   {
@@ -1212,6 +1226,15 @@ async function handleToolCall(name, args = {}) {
       try { syncCatWorkspace(); } catch {}
     }
     return { ok: true, config: updated };
+  }
+
+  if (name === "qq_token_usage") {
+    const action = String(args.action || "stats").trim();
+    if (action === "clear") {
+      return { ok: true, ...clearTokenUsage() };
+    }
+    const rangeHours = args.rangeHours !== undefined ? Number(args.rangeHours) : 24;
+    return { ok: true, ...getTokenUsageStats({ rangeHours }) };
   }
 
   throw new Error(`Unknown tool: ${name}`);
