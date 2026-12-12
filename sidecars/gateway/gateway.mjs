@@ -337,7 +337,7 @@ function collectRecentContextLines(chatKey, items, convId, ownerQQ = "", maxHist
     const lastTen = preceding
       .map((r) => ({
         ...r,
-        _cleanText: String(r.text || "").replace(/\[图片\]/g, "").replace(/\s+/g, " ").trim(),
+        _cleanText: String(r.text || "").replace(/\[图片(?::[^\]]*)?\]/g, "").replace(/\s+/g, " ").trim(),
       }))
       .filter((r) => {
         if (!r._cleanText || r._cleanText.startsWith("/")) return false;
@@ -1509,7 +1509,13 @@ async function flushGroupBuffer(groupId) {
       if (!isBossItem && isBlockedUser(m.senderId)) return false;
       if (checkInboundSafety(m.text).blocked) return false;
       return true;
-    });
+    })
+    .map((m) => {
+      if (m.mentionedSelf) return m;
+      const stripped = String(m.text || "").replace(/\[图片(?::[^\]]*)?\]/g, "").replace(/\s+/g, " ").trim();
+      return { ...m, text: stripped, images: [] };
+    })
+    .filter((m) => m.mentionedSelf || Boolean(m.text));
   if (trimmedItems.length === 0) return;
   if (trimmedItems.every((m) => !m.mentionedSelf && isNoiseOnlyMessage(m.text))) {
     return;
