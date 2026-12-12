@@ -81,6 +81,7 @@ export class AcpClient {
     this.nextId = 1;
     this.pending = new Map();
     this.activeTurns = new Map();
+    this.sessionModels = new Map();
     this.initPromise = null;
     this.initialized = false;
   }
@@ -161,6 +162,7 @@ export class AcpClient {
 
   _cleanupProc() {
     this.initialized = false;
+    this.sessionModels.clear();
     try { this.rl?.close(); } catch {}
     this.rl = null;
     if (this.proc) {
@@ -247,6 +249,19 @@ export class AcpClient {
     }
   }
 
+  async ensureSessionModel(sessionId, model) {
+    const cleanModel = String(model || "").trim();
+    if (!sessionId || !cleanModel) return;
+    if (this.sessionModels.get(sessionId) === cleanModel) return;
+    try {
+      await this._sendRequest("session/set_model", { sessionId, modelId: cleanModel }, 10000);
+      this.sessionModels.set(sessionId, cleanModel);
+      this.log(`ACP session ${sessionId} model set to ${cleanModel}`);
+    } catch (err) {
+      this.log(`ACP session/set_model(${cleanModel}) failed: ${err?.message || String(err)}`);
+    }
+  }
+
   async createSession({ cwd = this.cwd, mcpServers = [], model = "" } = {}) {
     await this.ensureReady();
     const res = await this._sendRequest("session/new", {
@@ -257,28 +272,38 @@ export class AcpClient {
     if (!sessionId) {
       throw new Error(`ACP session/new returned no sessionId: ${JSON.stringify(res)}`);
     }
+    if (res?.models?.currentModelId) {
+      this.sessionModels.set(sessionId, String(res.models.currentModelId));
+    }
     if (model) {
-      try {
-        await this._sendRequest("session/set_model", { sessionId, modelId: model }, 10000);
-      } catch {
-        // Optional capability; fall back to CLI default model cleanly
-      }
+      await this.ensureSessionModel(sessionId, model);
     }
     return sessionId;
   }
 
-  async loadSession({ sessionId, cwd = this.cwd, mcpServers = [] } = {}) {
+  async loadSession({ sessionId, cwd = this.cwd, mcpServers = [], model = "" } = {}) {
     await this.ensureReady();
-    await this._sendRequest("session/load", {
+    const res = await this._sendRequest("session/load", {
       sessionId,
       cwd,
       mcpServers,
     }, 20000);
+    if (res?.models?.currentModelId) {
+      this.sessionModels.set(sessionId, String(res.models.currentModelId));
+    } else {
+      this.sessionModels.delete(sessionId);
+    }
+    if (model) {
+      await this.ensureSessionModel(sessionId, model);
+    }
     return sessionId;
   }
 
-  async prompt(sessionId, text, { timeoutMs = DEFAULT_TIMEOUT_MS, isAborted = null } = {}) {
+  async prompt(sessionId, text, { timeoutMs = DEFAULT_TIMEOUT_MS, isAborted = null, model = "" } = {}) {
     await this.ensureReady();
+    if (model) {
+      await this.ensureSessionModel(sessionId, model);
+    }
     const startedAt = Date.now();
     const turn = { chunks: [] };
     this.activeTurns.set(sessionId, turn);
