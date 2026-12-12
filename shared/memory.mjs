@@ -832,6 +832,18 @@ export async function syncPendingMemoryEmbeddings(maxBatch = 30) {
   return { ok: true, synced, remaining: Math.max(0, rows.length - synced) };
 }
 
+export function touchMemories(ids = []) {
+  const cleanIds = [...new Set((Array.isArray(ids) ? ids : []).map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0))];
+  if (cleanIds.length === 0) return 0;
+  const db = getDb();
+  const now = Date.now();
+  const stmt = db.prepare("UPDATE memories SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?");
+  for (const id of cleanIds) {
+    stmt.run(now, id);
+  }
+  return cleanIds.length;
+}
+
 export async function searchMemoriesHybrid({
   query = "",
   allowedScopes = ["global"],
@@ -840,16 +852,21 @@ export async function searchMemoriesHybrid({
   strictMatch = false,
   excludeDiary = false,
   minSimilarity = 0.44,
+  touch = true,
 } = {}) {
-  const kwRows = searchMemories({ query, allowedScopes, limit, includeObsolete, strictMatch, excludeDiary });
+  const kwRows = searchMemories({ query, allowedScopes, limit, includeObsolete, strictMatch, excludeDiary, touch: false });
   const cleanQuery = String(query || "").trim();
   if (!cleanQuery || !getLocalVectorStatus().ready) {
+    if (touch && kwRows.length > 0) touchMemories(kwRows.map((r) => r.id));
     return kwRows;
   }
 
   try {
     const qVec = await embedLocalText(cleanQuery);
-    if (!qVec) return kwRows;
+    if (!qVec) {
+      if (touch && kwRows.length > 0) touchMemories(kwRows.map((r) => r.id));
+      return kwRows;
+    }
 
     const db = getDb();
     const scopes = Array.isArray(allowedScopes) && allowedScopes.length > 0
@@ -897,14 +914,12 @@ export async function searchMemoriesHybrid({
       .slice(0, Math.max(1, Math.min(50, Number(limit) || 10)))
       .map((x) => x.row);
 
-    if (sorted.length > 0) {
-      const touchStmt = db.prepare("UPDATE memories SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?");
-      for (const r of sorted) {
-        touchStmt.run(now, r.id);
-      }
+    if (touch && sorted.length > 0) {
+      touchMemories(sorted.map((r) => r.id));
     }
     return sorted;
   } catch {
+    if (touch && kwRows.length > 0) touchMemories(kwRows.map((r) => r.id));
     return kwRows;
   }
 }
@@ -988,7 +1003,7 @@ function buildFtsQuery(raw) {
   return tokens.map((t) => `"${t}"`).join(" OR ");
 }
 
-function scoreAndTouchMemories(db, rows) {
+function scoreAndTouchMemories(db, rows, touch = true) {
   const now = Date.now();
   const scored = rows
     .filter((r) => !r.about_qq || !isNoMemoryUser(r.about_qq))
@@ -1000,7 +1015,7 @@ function scoreAndTouchMemories(db, rows) {
     });
   scored.sort((a, b) => b.score - a.score);
   const out = scored.map((s) => s.row);
-  if (out.length > 0) {
+  if (touch && out.length > 0) {
     const touchStmt = db.prepare("UPDATE memories SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?");
     for (const r of out) {
       touchStmt.run(now, r.id);
@@ -1009,7 +1024,7 @@ function scoreAndTouchMemories(db, rows) {
   return out;
 }
 
-export function searchMemories({ query = "", allowedScopes = ["global"], limit = 10, includeObsolete = false, strictMatch = false, excludeDiary = false }) {
+export function searchMemories({ query = "", allowedScopes = ["global"], limit = 10, includeObsolete = false, strictMatch = false, excludeDiary = false, touch = true }) {
   const db = getDb();
   const scopes = Array.isArray(allowedScopes) && allowedScopes.length > 0
     ? allowedScopes.map((s) => String(s))
@@ -1032,7 +1047,7 @@ export function searchMemories({ query = "", allowedScopes = ["global"], limit =
         LIMIT ?
       `;
       const rows = db.prepare(sql).all(ftsQuery, ...scopes, safeLimit);
-      if (rows.length > 0) return scoreAndTouchMemories(db, rows);
+      if (rows.length > 0) return scoreAndTouchMemories(db, rows, touch);
     } catch {
       // Fall back to LIKE for CJK substrings
     }
@@ -1050,7 +1065,7 @@ export function searchMemories({ query = "", allowedScopes = ["global"], limit =
       LIMIT ?
     `;
     const liked = db.prepare(sql).all(...scopes, like, like, like, safeLimit);
-    if (liked.length > 0 || strictMatch) return scoreAndTouchMemories(db, liked);
+    if (liked.length > 0 || strictMatch) return scoreAndTouchMemories(db, liked, touch);
   }
   if (strictMatch) return [];
 
@@ -1061,7 +1076,7 @@ export function searchMemories({ query = "", allowedScopes = ["global"], limit =
     ORDER BY importance DESC, created_at DESC
     LIMIT ?
   `;
-  return scoreAndTouchMemories(db, db.prepare(sql).all(...scopes, safeLimit));
+  return scoreAndTouchMemories(db, db.prepare(sql).all(...scopes, safeLimit), touch);
 }
 
 export function listMemories({ scope = "", limit = 30, offset = 0, includeObsolete = false, excludeDiary = false } = {}) {

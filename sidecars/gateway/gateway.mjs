@@ -21,6 +21,7 @@ import {
   saveMemory,
   searchMemories,
   searchMemoriesHybrid,
+  touchMemories,
   syncPendingMemoryEmbeddings,
   listMemories,
   setNoMemoryUser,
@@ -65,8 +66,8 @@ import { getCatWorkspaceDir, syncCatWorkspace } from "../../shared/workspace.mjs
 
 const execFileAsync = promisify(execFile);
 
-const MAX_SESSION_TURNS = 45;
-const LAZY_ROTATE_TURNS = 15;
+const MAX_SESSION_TURNS = 25;
+const LAZY_ROTATE_TURNS = 10;
 const LAZY_ROTATE_IDLE_MS = 5 * 60 * 1000;
 const MAX_SESSION_IDLE_MS = 24 * 3600 * 1000;
 const MAX_RECENT_CONTEXT_LINES = 5;
@@ -199,6 +200,7 @@ const chatQueues = new Map();
 const chatAbortGen = new Map();
 const convSeenLogIds = new Map(); // convId -> Set<chat_log.id>
 const convSeenMemIds = new Map(); // convId -> Set<memories.id>
+const convSeenProfiles = new Map(); // convId -> Map<uid, profileText>
 
 function getSeenSet(convId) {
   if (!convId) return null;
@@ -218,6 +220,16 @@ function getSeenMemSet(convId) {
     convSeenMemIds.set(convId, set);
   }
   return set;
+}
+
+function getSeenProfileMap(convId) {
+  if (!convId) return null;
+  let map = convSeenProfiles.get(convId);
+  if (!map) {
+    map = new Map();
+    convSeenProfiles.set(convId, map);
+  }
+  return map;
 }
 
 function collectRecentContextLines(chatKey, items, convId, ownerQQ = "", maxHistory = MAX_RECENT_CONTEXT_LINES) {
@@ -411,6 +423,7 @@ async function cleanupOldConversation(oldConvId) {
   if (!id) return;
   convSeenLogIds.delete(id);
   convSeenMemIds.delete(id);
+  convSeenProfiles.delete(id);
 
   // 1. Delete via Antigravity ConversationService HTTP API (best-effort)
   const lsAddr = (process.env.ANTIGRAVITY_LS_ADDRESS || "").trim();
@@ -555,8 +568,12 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
                 for (const fid of (parsedQuoted.forwardIds || []).slice(0, 1)) {
                   if (!fid || seenForwardIds.has(fid)) continue;
                   seenForwardIds.add(fid);
-                  const flines = await extractForwardLines(conn, fid);
-                  if (flines.length > 0) forwardLines.push(...flines);
+                  const fw = await extractForwardLines(conn, fid);
+                  if (fw.lines.length > 0) forwardLines.push(...fw.lines);
+                  for (const fImg of fw.images) {
+                    if (allImages.length >= 3) break;
+                    allImages.push(fImg);
+                  }
                 }
               }
             }
@@ -624,6 +641,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       const promptText = typeof built === "string" ? built : built.text;
       pendingSeenLogIds = typeof built === "string" ? [] : (built.seenLogIds || []);
       pendingSeenMemIds = typeof built === "string" ? [] : (built.seenMemIds || []);
+      const pendingSeenProfiles = typeof built === "string" ? [] : (built.seenProfiles || []);
       sentPromptText = promptText;
       prevMaxStep = getTranscriptMaxStep(existing.conversationId);
       try {
@@ -638,6 +656,10 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         if (pendingSeenMemIds.length > 0) {
           const ms = getSeenMemSet(convId);
           for (const mid of pendingSeenMemIds) ms.add(mid);
+        }
+        if (pendingSeenProfiles.length > 0) {
+          const pm = getSeenProfileMap(convId);
+          for (const [uid, sig] of pendingSeenProfiles) pm.set(uid, sig);
         }
         log(`Forwarded to ${convId} (${chatKey}, turn=${existing.turnCount + 1}, model=${model}${personaChanged ? ", personaHotReload" : ""})`);
       } catch (err) {
@@ -656,6 +678,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       const promptText = typeof built === "string" ? built : built.text;
       pendingSeenLogIds = typeof built === "string" ? [] : (built.seenLogIds || []);
       pendingSeenMemIds = typeof built === "string" ? [] : (built.seenMemIds || []);
+      const pendingSeenProfilesNew = typeof built === "string" ? [] : (built.seenProfiles || []);
       sentPromptText = promptText;
       const { stdout } = await runAgentApi(["new-conversation", `--model=${model}`, `--title=QQ ${chatKey}`, promptText]);
       convId = parseConversationId(stdout);
@@ -672,6 +695,10 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         if (pendingSeenMemIds.length > 0) {
           const ms = getSeenMemSet(convId);
           for (const mid of pendingSeenMemIds) ms.add(mid);
+        }
+        if (pendingSeenProfilesNew.length > 0) {
+          const pm = getSeenProfileMap(convId);
+          for (const [uid, sig] of pendingSeenProfilesNew) pm.set(uid, sig);
         }
         log(`Created conversation ${convId} for ${chatKey} (model=${model})`);
       } else {
@@ -815,10 +842,16 @@ async function buildBridgePrompt({
   }
 
   const profiles = [];
+  const seenProfiles = [];
+  const seenProfileMap = convId ? getSeenProfileMap(convId) : null;
   for (const uid of speakerIds) {
     const prof = getUserProfile(uid);
     if (prof && (prof.impression || prof.relationship)) {
-      profiles.push(`${prof.nickname || uid}:${[prof.relationship, prof.impression].filter(Boolean).join("/")}`);
+      const entry = `${prof.nickname || uid}:${[prof.relationship, prof.impression].filter(Boolean).join("/")}`;
+      const uidKey = String(uid);
+      if (seenProfileMap && seenProfileMap.get(uidKey) === entry) continue;
+      profiles.push(entry);
+      seenProfiles.push([uidKey, entry]);
     }
   }
   if (profiles.length > 0) {
@@ -854,6 +887,7 @@ async function buildBridgePrompt({
       limit: Math.max(16, budgets.maxMemoriesPerTurn * 4),
       strictMatch: !includePersona,
       excludeDiary: true,
+      touch: false,
     });
     const mems = rawMems
       .filter((m) => {
@@ -872,12 +906,13 @@ async function buildBridgePrompt({
       .slice(0, budgets.maxMemoriesPerTurn);
     if (mems.length > 0) {
       for (const m of mems) seenMemIds.push(m.id);
+      touchMemories(seenMemIds);
       const compact = mems.map((m) => `${m.subject ? m.subject + ":" : ""}${truncateText(m.content, 96)}`).join(" | ");
       lines.push(`[MEMORIES] ${compact}`);
     }
   } catch {}
 
-  return { text: lines.join("\n"), seenLogIds, seenMemIds };
+  return { text: lines.join("\n"), seenLogIds, seenMemIds, seenProfiles };
 }
 
 async function replyCommandOutput(evt, text) {
@@ -1383,6 +1418,7 @@ async function flushGroupBuffer(groupId) {
 
 async function handleOneBotEvent(evt) {
   if (!evt || typeof evt !== "object") return;
+  if (evt.post_type === "meta_event") return;
   const evtSelfId = evt.self_id ? String(evt.self_id).trim() : "";
   const guardCfg = loadConfig();
   const expectedBotQQ = String(guardCfg?.botQQ || "").trim();

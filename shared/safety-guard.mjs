@@ -66,12 +66,23 @@ function getBlacklistPath() {
   return path.join(getDataDir(), "blocked-users.json");
 }
 
+let blacklistCache = { file: "", mtimeMs: -1, map: {} };
+
 function readBlacklistMap() {
   const file = getBlacklistPath();
   try {
-    if (!fs.existsSync(file)) return {};
+    if (!fs.existsSync(file)) {
+      blacklistCache = { file, mtimeMs: -1, map: {} };
+      return {};
+    }
+    const mtimeMs = fs.statSync(file).mtimeMs;
+    if (blacklistCache.file === file && blacklistCache.mtimeMs === mtimeMs) {
+      return blacklistCache.map;
+    }
     const parsed = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    const map = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    blacklistCache = { file, mtimeMs, map };
+    return map;
   } catch {
     return {};
   }
@@ -83,6 +94,11 @@ function writeBlacklistMap(map) {
   const tmp = `${file}.tmp.${process.pid}`;
   fs.writeFileSync(tmp, `${JSON.stringify(map, null, 2)}\n`, "utf8");
   fs.renameSync(tmp, file);
+  try {
+    blacklistCache = { file, mtimeMs: fs.statSync(file).mtimeMs, map: { ...map } };
+  } catch {
+    blacklistCache = { file: "", mtimeMs: -1, map: {} };
+  }
 }
 
 export function isBlockedUser(userId) {

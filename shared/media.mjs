@@ -135,7 +135,8 @@ export async function downloadInboundImages(images, conn, maxCount = 3) {
         const hash = crypto.createHash("md5").update(file + Date.now()).digest("hex").slice(0, 10);
         const dest = path.join(dir, `img-${Date.now()}-${hash}${ext}`);
         fs.copyFileSync(file, dest);
-        out.push({ path: dest, summary: img?.summary || "" });
+        const finalPath = await downscaleImageIfLarge(dest);
+        out.push({ path: finalPath, summary: img?.summary || "" });
         continue;
       } catch {}
     }
@@ -151,7 +152,8 @@ export async function downloadInboundImages(images, conn, maxCount = 3) {
           const hash = crypto.createHash("md5").update(info.file + Date.now()).digest("hex").slice(0, 10);
           const dest = path.join(dir, `img-${Date.now()}-${hash}${ext}`);
           fs.copyFileSync(info.file, dest);
-          out.push({ path: dest, summary: img?.summary || "" });
+          const finalPath = await downscaleImageIfLarge(dest);
+          out.push({ path: finalPath, summary: img?.summary || "" });
           continue;
         }
       } catch {}
