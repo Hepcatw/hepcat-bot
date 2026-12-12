@@ -736,6 +736,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
             directReply = await acp.prompt(existing.conversationId, promptText, {
               timeoutMs: 90000,
               isAborted: () => getChatGen(chatKey) !== myGen,
+              model,
             });
           } catch (acpErr) {
             // Try loading persisted session once after ACP restart
@@ -743,10 +744,12 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
               sessionId: existing.conversationId,
               cwd: getCatWorkspaceDir(),
               mcpServers: buildAcpMcpServers(),
+              model,
             });
             directReply = await acp.prompt(existing.conversationId, promptText, {
               timeoutMs: 90000,
               isAborted: () => getChatGen(chatKey) !== myGen,
+              model,
             });
           }
         } else {
@@ -802,6 +805,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
           directReply = await acp.prompt(convId, promptText, {
             timeoutMs: 90000,
             isAborted: () => getChatGen(chatKey) !== myGen,
+            model,
           });
         }
       } else {
