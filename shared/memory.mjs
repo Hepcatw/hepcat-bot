@@ -1185,13 +1185,23 @@ export function recordTokenUsage({
   } catch {}
 }
 
-export function getTokenUsageStats({ rangeHours = 24 } = {}) {
+export function getTokenUsageStats({ rangeHours = 24, chatKey = "" } = {}) {
   const db = getDb();
   const hours = Number.isFinite(Number(rangeHours)) ? Math.max(0, Number(rangeHours)) : 24;
   const now = Date.now();
   const since = hours > 0 ? now - hours * 3600_000 : 0;
-  const where = since > 0 ? "WHERE ts >= ?" : "";
-  const params = since > 0 ? [since] : [];
+  const clauses = [];
+  const params = [];
+  if (since > 0) {
+    clauses.push("ts >= ?");
+    params.push(since);
+  }
+  const cleanChatKey = String(chatKey || "").trim();
+  if (cleanChatKey) {
+    clauses.push("chat_key = ?");
+    params.push(cleanChatKey);
+  }
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
 
   const rows = db.prepare(
     `SELECT id, ts, chat_key, model, backend, source, is_silent,
