@@ -65,6 +65,7 @@ export class AcpClient {
     cwd = process.cwd(),
     geminiDir = process.env.HEPCAT_ACP_GEMINI_DIR || "",
     appDataDir = process.env.HEPCAT_ACP_APP_DATA_DIR || "",
+    addDirs = [],
     includeDefaultCustomizations = false,
     log = () => {},
   } = {}) {
@@ -73,6 +74,7 @@ export class AcpClient {
     this.cwd = cwd;
     this.geminiDir = geminiDir;
     this.appDataDir = appDataDir;
+    this.addDirs = Array.isArray(addDirs) ? addDirs.filter(Boolean) : [];
     this.includeDefaultCustomizations = includeDefaultCustomizations;
     this.log = log;
 
@@ -94,6 +96,7 @@ export class AcpClient {
     }
     if (this.geminiDir) args.push("--gemini-dir", this.geminiDir);
     if (this.appDataDir) args.push("--app-data-dir", this.appDataDir);
+    for (const dir of this.addDirs) args.push("--add-dir", dir);
     return args;
   }
 
@@ -329,7 +332,13 @@ export class AcpClient {
     } catch (err) {
       const durationMs = Date.now() - startedAt;
       if (String(err?.message || "").includes("timeout")) {
-        return { text: turn.chunks.join("").trim(), aborted: false, timedOut: true, alreadySentViaTool: false, usage: null, durationMs };
+        const partial = turn.chunks.join("").trim();
+        // A turn that already streamed its answer only lags on the end-of-turn signal;
+        // deliver that answer instead of dropping it.
+        if (partial) {
+          return { text: partial, aborted: false, timedOut: false, alreadySentViaTool: false, usage: null, durationMs };
+        }
+        return { text: "", aborted: false, timedOut: true, alreadySentViaTool: false, usage: null, durationMs };
       }
       throw err;
     } finally {

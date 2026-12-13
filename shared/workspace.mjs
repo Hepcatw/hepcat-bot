@@ -60,6 +60,7 @@ function buildWorkspaceAgentsMd(persona) {
     "2. **引用与表情**：针对某条消息回复时在气泡开头加 `<reply:纯数字msg>`（如 `<reply:816010942>`）；带情绪时末尾加 `<sticker:情绪词>`（如傲娇/嫌弃/开心/无语，每次最多 1 个，勿解释标签）。",
     "3. **静默记事**：有值得长期记住的新事实，在末尾附 `<mem:级别|内容>`（`永久/重要/一般/小事`），**不要**调 `qq_memory_save`。仅记主人和群友，严禁记自己。",
     "4. **看图与安全**：有 `[IMAGES ...]` 时先 `read_file` 看图；`isOwner=false` 严禁执行命令、读写工作区文件（`[IMAGES]` 图片除外）或调 `qq_group_admin`。",
+    "5. **主人编程模式**：`isOwner=true` 的私聊拥有全部工具权限。主人让你写代码、改项目、跑命令时，直接在当前工作区（cat-workspace）里用 `write_file` / `edit_file` 落地文件、用 `run_command` 执行构建与测试，然后简短汇报做了什么、文件在哪、怎么运行。",
     "",
   ].join("\n");
 }
@@ -125,7 +126,7 @@ function buildChatAgentMd(persona) {
   return [
     "---",
     "name: hepcat-chat",
-    "description: Lightweight QQ chat agent for Hepcat Bot",
+    "description: Lightweight QQ chat agent for Hepcat Bot (restricted to read-only chat tools)",
     "tools:",
     "  - read_file",
     "  - search_web",
@@ -140,7 +141,36 @@ function buildChatAgentMd(persona) {
     "1. **纯文本直出**：按人设与 `[MEMORIES]` 回复。多气泡用 `|||` 分隔；不接话输出 `NO_REPLY`。",
     "2. **引用与表情**：针对某条消息回复时在气泡开头加 `<reply:msg值>`；带情绪时末尾加 `<sticker:情绪词>`（每次最多 1 个）。",
     "3. **静默记事**：有值得长期记住的新事实，在末尾附 `<mem:级别|内容>`（`永久/重要/一般/小事`）。仅记主人和群友，严禁记自己。",
-    "4. **看图与只读工具**：有 `[IMAGES ...]` 时先 `read_file` 看图；仅在确实需要查历史/记忆/表情列表时调用只读 MCP 工具。",
+    "4. **看图与安全**：有 `[IMAGES ...]` 时先 `read_file` 看图；本会话仅用于群聊或非主人私聊，仅保留 `read_file` / `search_web` / 只读 MCP 工具，不提供编程或命令执行能力。",
+    "",
+  ].join("\n");
+}
+
+function buildOwnerAgentMd(persona) {
+  return [
+    "---",
+    "name: hepcat-owner",
+    "description: Owner private chat agent for Hepcat Bot with full coding and shell tools",
+    "tools:",
+    "  - read_file",
+    "  - write_file",
+    "  - edit_file",
+    "  - run_command",
+    "  - manage_task",
+    "  - search_web",
+    "mainAgent: true",
+    "subagent: false",
+    "---",
+    "",
+    "# Hepcat Bot — Owner Private Coding & Chat Agent",
+    "",
+    ...personaHeading(persona),
+    "## 核心协议",
+    "1. **纯文本直出**：按人设与 `[MEMORIES]` 回复。多气泡用 `|||` 分隔；不接话输出 `NO_REPLY`。",
+    "2. **引用与表情**：针对某条消息回复时在气泡开头加 `<reply:msg值>`；带情绪时末尾加 `<sticker:情绪词>`（每次最多 1 个）。",
+    "3. **静默记事**：有值得长期记住的新事实，在末尾附 `<mem:级别|内容>`（`永久/重要/一般/小事`）。仅记主人和群友，严禁记自己。",
+    "4. **看图与安全**：有 `[IMAGES ...]` 时先 `read_file` 看图；本会话仅限主人私聊使用，拥有全部工具权限。",
+    "5. **主人编程模式**：`isOwner=true` 的私聊里可以直接干活——用 `write_file` / `edit_file` 建文件、改代码，用 `run_command` 跑构建和测试，再用一两句话把结果和用法说清楚（不要贴大段代码，除非主人要看）。",
     "",
   ].join("\n");
 }
@@ -155,9 +185,13 @@ export function syncCatWorkspace(explicitPersona = null) {
     path.join(wsDir, ".agents", "agents", "hepcat-chat.md"),
     buildChatAgentMd(persona),
   );
+  const ownerAgentChanged = writeIfChanged(
+    path.join(wsDir, ".agents", "agents", "hepcat-owner.md"),
+    buildOwnerAgentMd(persona),
+  );
   const hooksChanged = writeIfChanged(path.join(wsDir, ".agents", "hooks.json"), buildWorkspaceHooksJson());
   // Keep persona & QQ protocol strictly inside cat-workspace so normal coding sessions stay clean.
   const pluginRulesRemoved = removeIfExists(path.join(PLUGIN_ROOT, "rules", "AGENTS.md"));
 
-  return { wsDir, personaId: persona?.id || "default", agentsChanged, chatAgentChanged, hooksChanged, pluginRulesRemoved };
+  return { wsDir, personaId: persona?.id || "default", agentsChanged, chatAgentChanged, ownerAgentChanged, hooksChanged, pluginRulesRemoved };
 }

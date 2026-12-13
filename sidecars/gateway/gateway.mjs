@@ -73,7 +73,8 @@ const execFileAsync = promisify(execFile);
 const __gatewayDir = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__gatewayDir, "..", "..");
 
-let sharedAcpClient = null;
+let ownerAcpClient = null;
+let chatAcpClient = null;
 function resolveAgyBinary() {
   const fromEnv = (process.env.HEPCAT_AGY_BIN || "").trim();
   if (fromEnv) return fromEnv;
@@ -101,15 +102,35 @@ function isAcpBackend(cfg = null) {
   return false;
 }
 
-function getAcpClient() {
-  if (!sharedAcpClient) {
-    sharedAcpClient = new AcpClient({
+function resolveAcpAddDirs() {
+  const raw = String(process.env.HEPCAT_ACP_ADD_DIRS || "").trim();
+  if (!raw) return ["/"];
+  return raw.split(path.delimiter).map((s) => s.trim()).filter(Boolean);
+}
+
+function getAcpClient({ isOwnerPrivate = false } = {}) {
+  if (isOwnerPrivate) {
+    if (!ownerAcpClient) {
+      ownerAcpClient = new AcpClient({
+        bin: resolveAgyBinary(),
+        agent: process.env.HEPCAT_ACP_OWNER_AGENT || "hepcat-owner",
+        cwd: getCatWorkspaceDir(),
+        addDirs: resolveAcpAddDirs(),
+        log,
+      });
+    }
+    return ownerAcpClient;
+  }
+  if (!chatAcpClient) {
+    chatAcpClient = new AcpClient({
       bin: resolveAgyBinary(),
+      agent: process.env.HEPCAT_ACP_AGENT || "hepcat-chat",
       cwd: getCatWorkspaceDir(),
+      addDirs: [],
       log,
     });
   }
-  return sharedAcpClient;
+  return chatAcpClient;
 }
 
 function buildAcpMcpServers() {
@@ -136,6 +157,10 @@ const MAX_MSG_CHARS = 120;
 const MAX_DIRECT_MSG_CHARS = 400;
 const MAX_MEMORIES_PER_TURN = 3;
 const FOLLOW_UP_WINDOW_MS = 5 * 60 * 1000;
+const DEFAULT_TURN_TIMEOUT_MS = 90000;
+const OWNER_MSG_CHARS = 4000;
+// Owner coding requests (write files, run builds/tests) take far longer than a chat reply.
+const OWNER_TURN_TIMEOUT_MS = 10 * 60 * 1000;
 
 function resolveContextBudgets(cfg = {}) {
   const clamp = (v, def, min, max) => {
@@ -499,8 +524,11 @@ async function cleanupOldConversation(oldConvId) {
   if (!id) return;
   convSeenLogIds.delete(id);
   convSeenMemIds.delete(id);
-  if (sharedAcpClient) {
-    sharedAcpClient.closeSession(id).catch(() => {});
+  if (ownerAcpClient) {
+    ownerAcpClient.closeSession(id).catch(() => {});
+  }
+  if (chatAcpClient) {
+    chatAcpClient.closeSession(id).catch(() => {});
   }
   convSeenProfiles.delete(id);
 
@@ -532,10 +560,12 @@ async function cleanupOldConversation(oldConvId) {
   } catch {}
 }
 
-function registerRestrictedSession(convId) {
+function registerConversationScope(convId, isRestricted) {
   if (!convId) return;
   try {
-    const file = path.join(getDataDir(), "restricted-sessions.json");
+    const ownerFile = path.join(getDataDir(), "owner-sessions.json");
+    const restrictedFile = path.join(getDataDir(), "restricted-sessions.json");
+    const file = isRestricted ? restrictedFile : ownerFile;
     let map = {};
     if (fs.existsSync(file)) {
       try { map = JSON.parse(fs.readFileSync(file, "utf8")) || {}; } catch { map = {}; }
@@ -549,6 +579,19 @@ function registerRestrictedSession(convId) {
     const tmp = `${file}.tmp.${process.pid}`;
     fs.writeFileSync(tmp, `${JSON.stringify(map, null, 2)}\n`, "utf8");
     fs.renameSync(tmp, file);
+
+    // A conversation ID is single-scoped; drop it from the other map so the hook never sees both.
+    const otherFile = isRestricted ? ownerFile : restrictedFile;
+    if (fs.existsSync(otherFile)) {
+      let other = {};
+      try { other = JSON.parse(fs.readFileSync(otherFile, "utf8")) || {}; } catch { other = {}; }
+      if (Object.prototype.hasOwnProperty.call(other, String(convId))) {
+        delete other[String(convId)];
+        const tmpOther = `${otherFile}.tmp.${process.pid}`;
+        fs.writeFileSync(tmpOther, `${JSON.stringify(other, null, 2)}\n`, "utf8");
+        fs.renameSync(tmpOther, otherFile);
+      }
+    }
   } catch {}
 }
 
@@ -685,12 +728,15 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
   };
 }
 
-async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null, { isRestricted = false, source = "chat" } = {}) {
+async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null, { isRestricted = false, isOwner = false, source = "chat" } = {}) {
   const myGen = getChatGen(chatKey);
   return enqueueChat(chatKey, async () => {
     if (getChatGen(chatKey) !== myGen) return { replied: false };
     const turnStartedAt = Date.now();
     const cfg = loadConfig();
+    const isOwnerPrivate = Boolean(isOwner && !isRestricted && String(chatKey || "").startsWith("private:"));
+    const scopeRestricted = !isOwnerPrivate;
+    const turnTimeoutMs = isOwnerPrivate ? OWNER_TURN_TIMEOUT_MS : DEFAULT_TURN_TIMEOUT_MS;
     const model = resolveModelId(cfg);
     const persona = getPersona(cfg.activePersona || "default");
     try { syncCatWorkspace(persona); } catch {}
@@ -730,12 +776,12 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       sentPromptText = promptText;
       prevMaxStep = useAcp ? -1 : getTranscriptMaxStep(existing.conversationId);
       try {
-        if (isRestricted) registerRestrictedSession(existing.conversationId);
+        registerConversationScope(existing.conversationId, scopeRestricted);
         if (useAcp) {
-          const acp = getAcpClient();
+          const acp = getAcpClient({ isOwnerPrivate });
           try {
             directReply = await acp.prompt(existing.conversationId, promptText, {
-              timeoutMs: 90000,
+              timeoutMs: turnTimeoutMs,
               isAborted: () => getChatGen(chatKey) !== myGen,
               model,
             });
@@ -748,7 +794,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
               model,
             });
             directReply = await acp.prompt(existing.conversationId, promptText, {
-              timeoutMs: 90000,
+              timeoutMs: turnTimeoutMs,
               isAborted: () => getChatGen(chatKey) !== myGen,
               model,
             });
@@ -791,7 +837,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       const pendingSeenProfilesNew = typeof built === "string" ? [] : (built.seenProfiles || []);
       sentPromptText = promptText;
       if (useAcp) {
-        const acp = getAcpClient();
+        const acp = getAcpClient({ isOwnerPrivate });
         convId = await acp.createSession({
           cwd: getCatWorkspaceDir(),
           mcpServers: buildAcpMcpServers(),
@@ -801,13 +847,29 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
           if (existing?.conversationId && existing.conversationId !== convId) {
             cleanupOldConversation(existing.conversationId).catch(() => {});
           }
-          if (isRestricted) registerRestrictedSession(convId);
+          registerConversationScope(convId, scopeRestricted);
           upsertChatSession(chatKey, convId, personaStamp, 1);
-          directReply = await acp.prompt(convId, promptText, {
-            timeoutMs: 90000,
-            isAborted: () => getChatGen(chatKey) !== myGen,
-            model,
-          });
+          try {
+            directReply = await acp.prompt(convId, promptText, {
+              timeoutMs: turnTimeoutMs,
+              isAborted: () => getChatGen(chatKey) !== myGen,
+              model,
+            });
+          } catch (acpErr) {
+            // Recover immediately instead of burning a second full timeout after a mid-turn ACP restart.
+            log(`acp prompt failed right after session/new for ${convId}, retrying once:`, acpErr?.message || String(acpErr));
+            await acp.loadSession({
+              sessionId: convId,
+              cwd: getCatWorkspaceDir(),
+              mcpServers: buildAcpMcpServers(),
+              model,
+            });
+            directReply = await acp.prompt(convId, promptText, {
+              timeoutMs: turnTimeoutMs,
+              isAborted: () => getChatGen(chatKey) !== myGen,
+              model,
+            });
+          }
         }
       } else {
         const { stdout } = await runAgentApi(["new-conversation", `--model=${model}`, `--title=QQ ${chatKey}`, promptText]);
@@ -816,7 +878,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
           if (existing?.conversationId && existing.conversationId !== convId) {
             cleanupOldConversation(existing.conversationId).catch(() => {});
           }
-          if (isRestricted) registerRestrictedSession(convId);
+          registerConversationScope(convId, isRestricted);
           upsertChatSession(chatKey, convId, personaStamp, 1);
         } else {
           log(`Created conversation for ${chatKey} (ID not parsed from stdout: ${stdout.slice(0, 120)})`);
@@ -842,7 +904,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
 
     if (!relayTarget) return { replied: false };
 
-    const reply = directReply || await waitForAssistantReply(convId, prevMaxStep, 90000, () => getChatGen(chatKey) !== myGen);
+    const reply = directReply || await waitForAssistantReply(convId, prevMaxStep, turnTimeoutMs, () => getChatGen(chatKey) !== myGen);
     const cleanReplyCandidate = String(reply?.text || "").trim();
     const isSilentReply = !reply?.alreadySentViaTool && (!cleanReplyCandidate || cleanReplyCandidate === "NO_REPLY" || /^NO_REPLY\b/.test(cleanReplyCandidate));
     if (!reply?.aborted && !reply?.timedOut) {
@@ -1006,7 +1068,8 @@ async function buildBridgePrompt({
     const isDirectItem = targetType === "private"
       || Boolean(item.mentionedSelf)
       || Boolean(botName && String(item.text || "").includes(botName));
-    const msgLimit = isDirectItem ? budgets.maxDirectMsgChars : budgets.maxMsgChars;
+    // Owner instructions carry code and file context; truncating them breaks coding requests.
+    const msgLimit = isOwner ? OWNER_MSG_CHARS : (isDirectItem ? budgets.maxDirectMsgChars : budgets.maxMsgChars);
     lines.push(`- ${tag}${item.senderName}(${item.senderId}): ${safeTruncate(item.text, msgLimit)}`);
   }
 
@@ -2008,7 +2071,7 @@ async function handleOneBotEvent(evt) {
           targetType: "private",
           targetId: senderId,
         },
-        { isRestricted: !isOwner },
+        { isRestricted: !isOwner, isOwner },
       );
     } catch (err) {
       log(`Failed to dispatch private ${senderId}:`, err?.message || String(err));
