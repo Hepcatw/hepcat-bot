@@ -149,7 +149,7 @@ function buildAcpMcpServers() {
 
 const MAX_SESSION_TURNS = 25;
 const LAZY_ROTATE_TURNS = 10;
-const LAZY_ROTATE_IDLE_MS = 5 * 60 * 1000;
+const LAZY_ROTATE_IDLE_MS = 12 * 60 * 1000;
 const MAX_SESSION_IDLE_MS = 24 * 3600 * 1000;
 const MAX_RECENT_CONTEXT_LINES = 5;
 const MAX_GROUP_BATCH_ITEMS = 6;
