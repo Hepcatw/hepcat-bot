@@ -149,9 +149,9 @@ function buildAcpMcpServers({ isOwnerPrivate = false } = {}) {
   ];
 }
 
-const MAX_SESSION_TURNS = 25;
+const MAX_SESSION_TURNS = 50;
 const LAZY_ROTATE_TURNS = 10;
-const LAZY_ROTATE_IDLE_MS = 12 * 60 * 1000;
+const LAZY_ROTATE_IDLE_MS = 0; // disabled temporarily to measure real KV cache TTL
 const MAX_SESSION_IDLE_MS = 24 * 3600 * 1000;
 const MAX_RECENT_CONTEXT_LINES = 5;
 const MAX_GROUP_BATCH_ITEMS = 6;
@@ -299,6 +299,75 @@ async function notifyOwnerSafetyAuditAlert(cfg, { chatKey, suspects = [], catego
 }
 const groupBuffers = new Map();
 const groupTimers = new Map();
+const privateBuffers = new Map();
+const privateTimers = new Map();
+const MAX_PRIVATE_BATCH_ITEMS = 8;
+const activeWorkTasks = new Map();
+let nextWorkTaskId = 1;
+const ownerPrivateMode = new Map(); // senderId -> "chat" | "work"
+
+function getOwnerPrivateMode(senderId) {
+  return ownerPrivateMode.get(String(senderId)) || "chat";
+}
+
+function getOwnerPrivateChatKey(senderId, isOwner) {
+  const sid = String(senderId);
+  if (isOwner && getOwnerPrivateMode(sid) === "work") {
+    return `private:${sid}:work`;
+  }
+  return `private:${sid}`;
+}
+
+async function runOwnerBackgroundWork({ taskId, senderId, taskText, extraContext, cfg }) {
+  const startedAt = Date.now();
+  const conn = resolveOneBotConnection(cfg);
+  activeWorkTasks.set(taskId, { id: taskId, task: taskText.slice(0, 60), startedAt });
+  try {
+    const model = cfg.model || "";
+    const acp = getAcpClient({ isOwnerPrivate: true });
+    const convId = await acp.createSession({
+      cwd: getCatWorkspaceDir(),
+      mcpServers: buildAcpMcpServers({ isOwnerPrivate: true }),
+      model,
+    });
+    if (!convId) {
+      throw new Error("failed to create background ACP session");
+    }
+    const workPrompt = [
+      `[OWNER_BACKGROUND_WORK #${taskId}]`,
+      "这是主人在私聊下发的独立后台干活任务（独立会话，不阻塞主聊天）。",
+      "请直接调用工具完成任务（查代码、改文件、跑命令/测试等），完成后用 1~3 句简明清晰地汇报结果和用法（除非主人要求，不要贴大段代码），保持猫娘语气但靠谱利落。",
+      extraContext ? `\n${extraContext}` : "",
+      `\n【主人任务】：\n${taskText}`,
+    ].filter(Boolean).join("\n");
+    const rawReply = await acp.prompt(convId, workPrompt, {
+      timeoutMs: OWNER_TURN_TIMEOUT_MS,
+      model,
+    });
+    const cleanReply = String(rawReply || "").trim() || "干完啦，但没有返回文字结果喵~";
+    const sec = ((Date.now() - startedAt) / 1000).toFixed(1);
+    const header = `【后台任务 #${taskId} 完成 · ${sec}s】\n`;
+    const parts = cleanReply.split("|||").map((s) => s.trim()).filter(Boolean);
+    if (!parts.length) {
+      await sendPrivateMsg(conn, senderId, buildMessageSegments({ text: header + cleanReply }));
+    } else {
+      for (let i = 0; i < parts.length; i++) {
+        const textOut = i === 0 ? header + parts[i] : parts[i];
+        await sendPrivateMsg(conn, senderId, buildMessageSegments({ text: textOut }));
+      }
+    }
+    log(`Background work #${taskId} finished in ${sec}s (conv=${convId})`);
+  } catch (err) {
+    log(`Background work #${taskId} failed:`, err?.message || String(err));
+    await sendPrivateMsg(
+      conn,
+      senderId,
+      buildMessageSegments({ text: `【后台任务 #${taskId} 出错】\n${err?.message || String(err)}` }),
+    ).catch(() => {});
+  } finally {
+    activeWorkTasks.delete(taskId);
+  }
+}
 const chatQueues = new Map();
 const chatAbortGen = new Map();
 const convSeenLogIds = new Map(); // convId -> Set<chat_log.id>
@@ -753,7 +822,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     const shouldRotate = !existing?.conversationId
       || existing.turnCount >= MAX_SESSION_TURNS
       || idleMs > MAX_SESSION_IDLE_MS
-      || (existing.turnCount >= LAZY_ROTATE_TURNS && idleMs > LAZY_ROTATE_IDLE_MS)
+      || (LAZY_ROTATE_IDLE_MS > 0 && existing.turnCount >= LAZY_ROTATE_TURNS && idleMs > LAZY_ROTATE_IDLE_MS)
       || (personaChanged && (useAcp || cfg.personaHotRotate !== false));
 
     let convId = null;
@@ -1569,7 +1638,7 @@ async function handleOwnerSlashCommand(evt, text, cfg, { replyToId = null, image
   if (cmd === "/reset" || cmd === "/老吴") {
     const targetKey = evt.message_type === "group" && evt.group_id
       ? `group:${evt.group_id}`
-      : `private:${evt.user_id}`;
+      : getOwnerPrivateChatKey(evt.user_id, Boolean(cfg.ownerQQ && String(evt.user_id) === String(cfg.ownerQQ)));
     const oldConvId = getChatSession(targetKey)?.conversationId;
     const deleted = deleteChatSession(targetKey);
     abortChatInFlight(targetKey);
@@ -2084,73 +2153,155 @@ async function handleOneBotEvent(evt) {
     await replyCommandOutput(evt, buildCountdownReport(cfg));
     return;
   }
+  if (evt.message_type === "private" && isOwner && /^\/(?:tasks|worklist)$/i.test(cleanCmdText)) {
+    if (!activeWorkTasks.size) {
+      await replyCommandOutput(evt, "当前没有正在跑的后台任务喵~");
+    } else {
+      const lines = [...activeWorkTasks.values()].map((t) => `#${t.id} (${Math.round((Date.now() - t.startedAt) / 1000)}s): ${t.task}`);
+      await replyCommandOutput(evt, `正在跑的后台任务（${lines.length}）：\n${lines.join("\n")}`);
+    }
+    return;
+  }
+  if (evt.message_type === "private" && isOwner && /^\/(?:切换|switch|mode)(?:\s+(\S+))?$/i.test(cleanCmdText)) {
+    const arg = (cleanCmdText.match(/^\/(?:切换|switch|mode)(?:\s+(\S+))?$/i)?.[1] || "").trim().toLowerCase();
+    const cur = getOwnerPrivateMode(senderId);
+    let next;
+    if (arg === "工作" || arg === "work" || arg === "干活") {
+      next = "work";
+    } else if (arg === "聊天" || arg === "chat" || arg === "日常" || arg === "main") {
+      next = "chat";
+    } else {
+      next = cur === "work" ? "chat" : "work";
+    }
+    ownerPrivateMode.set(String(senderId), next);
+    await replyCommandOutput(
+      evt,
+      next === "work"
+        ? "已切换到【工作模式】（独立会话，专心干活不污染聊天上下文；发 /reset 只重置工作会话，发 /切换 随时切回聊天）喵~"
+        : "已切换到【聊天模式】（回到咱俩日常主会话；发 /切换 随时切去工作模式）喵~",
+    );
+    return;
+  }
+  if (evt.message_type === "private" && isOwner && /^\/(?:do|work)(?:\s+([\s\S]+))?$/i.test(cleanCmdText)) {
+    const taskText = cleanCmdText.replace(/^\/(?:do|work)\s*/i, "").trim();
+    if (!taskText && !images.length && !replyToId) {
+      await replyCommandOutput(evt, "用法：/do <要我干的活>（会开独立后台会话处理，不影响咱俩继续聊天喵~）");
+      return;
+    }
+    const taskId = nextWorkTaskId++;
+    const workItem = {
+      messageId: evt.message_id ? String(evt.message_id) : "",
+      senderId,
+      senderName,
+      text: taskText || "(见附图/引用)",
+      mentionedSelf: true,
+      replyToId,
+      images,
+      forwardIds,
+    };
+    await replyCommandOutput(evt, `收到！已开独立后台会话处理任务 #${taskId}，不影响咱俩继续聊天喵~`);
+    (async () => {
+      const { extraContext } = await resolveExtraContext([workItem], cfg, { isGroup: false });
+      await runOwnerBackgroundWork({
+        taskId,
+        senderId,
+        taskText: taskText || "请根据引用/图片内容处理",
+        extraContext,
+        cfg,
+      });
+    })().catch((err) => log(`Background work #${taskId} bootstrap failed:`, err?.message || String(err)));
+    return;
+  }
 
   if (evt.message_type === "private") {
     if (!isOwner && !cfg.allowPrivateNonOwner) {
       return;
     }
-    try {
-      const privateItem = {
-        messageId: evt.message_id ? String(evt.message_id) : "",
-        senderId,
-        senderName,
-        text,
-        mentionedSelf: true,
-        replyToId,
-        images,
-        forwardIds,
-      };
-      const { extraContext, quotedText, imagePaths } = await resolveExtraContext([privateItem], cfg, { isGroup: false });
-      if (!isOwner && isSafetyAuditReady(cfg)) {
-        const auditInput = quotedText ? `${text}\n[QUOTED]\n${quotedText}` : text;
-        const audit = await auditWithDeepSeek(auditInput, cfg, imagePaths);
-        if (audit.blocked) {
-          if (audit.category !== "audit_error") {
-            const oldSess = getChatSession(chatKey);
-            if (oldSess?.conversationId) {
-              cleanupOldConversation(oldSess.conversationId).catch(() => {});
-              deleteChatSession(chatKey);
+    const list = privateBuffers.get(senderId) || [];
+    list.push({
+      messageId: evt.message_id ? String(evt.message_id) : "",
+      senderId,
+      senderName,
+      text,
+      mentionedSelf: true,
+      replyToId,
+      images,
+      forwardIds,
+    });
+    privateBuffers.set(senderId, list);
+    if (privateTimers.has(senderId)) {
+      clearTimeout(privateTimers.get(senderId));
+      privateTimers.delete(senderId);
+    }
+    const flushPrivate = async () => {
+      privateTimers.delete(senderId);
+      const items = privateBuffers.get(senderId);
+      privateBuffers.delete(senderId);
+      if (!items || !items.length) return;
+      const latestCfg = loadConfig();
+      const latestIsOwner = Boolean(latestCfg.ownerQQ && String(senderId) === String(latestCfg.ownerQQ));
+      if (!latestIsOwner && !latestCfg.allowPrivateNonOwner) return;
+      const pChatKey = getOwnerPrivateChatKey(senderId, latestIsOwner);
+      try {
+        const { extraContext, quotedText, imagePaths } = await resolveExtraContext(items, latestCfg, { isGroup: false });
+        if (!latestIsOwner && isSafetyAuditReady(latestCfg)) {
+          const combinedText = items.map((it) => it.text).filter(Boolean).join("\n");
+          const auditInput = quotedText ? `${combinedText}\n[QUOTED]\n${quotedText}` : combinedText;
+          const audit = await auditWithDeepSeek(auditInput, latestCfg, imagePaths);
+          if (audit.blocked) {
+            if (audit.category !== "audit_error") {
+              const oldSess = getChatSession(pChatKey);
+              if (oldSess?.conversationId) {
+                cleanupOldConversation(oldSess.conversationId).catch(() => {});
+                deleteChatSession(pChatKey);
+              }
+              try {
+                purgeChatLogMessages(pChatKey, items.map((it) => it.messageId).filter(Boolean), [senderId]);
+              } catch {}
+              notifyOwnerSafetyAuditAlert(latestCfg, {
+                chatKey: pChatKey,
+                suspects: items.map((it) => ({ senderId: it.senderId, senderName: it.senderName, text: it.text })),
+                category: audit.category,
+                reason: audit.reason,
+                preview: auditInput,
+              }).catch(() => {});
             }
-            try {
-              purgeChatLogMessages(chatKey, [privateItem.messageId], [senderId]);
-            } catch {}
-            notifyOwnerSafetyAuditAlert(cfg, {
-              chatKey,
-              suspects: [{ senderId, senderName, text }],
-              category: audit.category,
-              reason: audit.reason,
-              preview: auditInput,
-            }).catch(() => {});
+            log(`DeepSeek audit blocked ${pChatKey} (category=${audit.category}, reason=${audit.reason})`);
+            return;
           }
-          log(`DeepSeek audit blocked ${chatKey} (category=${audit.category}, reason=${audit.reason})`);
-          return;
         }
-      }
-      await dispatchToAntigravity(
-        chatKey,
-        ({ includePersona, persona, personaUpdated, convId }) =>
-          buildBridgePrompt({
-            chatKey,
+        await dispatchToAntigravity(
+          pChatKey,
+          ({ includePersona, persona, personaUpdated, convId }) =>
+            buildBridgePrompt({
+              chatKey: pChatKey,
+              targetType: "private",
+              targetId: senderId,
+              isOwner: latestIsOwner,
+              ownerQQ: latestCfg.ownerQQ,
+              botName: latestCfg.botName,
+              items,
+              includePersona,
+              persona,
+              personaUpdated,
+              extraContext,
+              convId,
+            }),
+          {
             targetType: "private",
             targetId: senderId,
-            isOwner,
-            ownerQQ: cfg.ownerQQ,
-            botName: cfg.botName,
-            items: [privateItem],
-            includePersona,
-            persona,
-            personaUpdated,
-            extraContext,
-            convId,
-          }),
-        {
-          targetType: "private",
-          targetId: senderId,
-        },
-        { isRestricted: !isOwner, isOwner },
-      );
-    } catch (err) {
-      log(`Failed to dispatch private ${senderId}:`, err?.message || String(err));
+          },
+          { isRestricted: !latestIsOwner, isOwner: latestIsOwner },
+        );
+      } catch (err) {
+        log(`Failed to dispatch private ${senderId}:`, err?.message || String(err));
+      }
+    };
+    const delay = Math.max(0, Number.isFinite(Number(cfg.privateDebounceMs)) ? Number(cfg.privateDebounceMs) : 3000);
+    if (delay === 0 || list.length >= MAX_PRIVATE_BATCH_ITEMS) {
+      flushPrivate().catch(() => {});
+    } else {
+      privateTimers.set(senderId, setTimeout(() => { flushPrivate().catch(() => {}); }, delay));
     }
     return;
   }
