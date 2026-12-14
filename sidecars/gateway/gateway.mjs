@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { AcpClient } from "../../shared/acp-client.mjs";
-import { getDataDir, loadConfig, resolveModelId, resolveOneBotConnection, saveConfig } from "../../shared/config.mjs";
+import { getDataDir, loadConfig, normalizeModelFamily, resolveModelId, resolveOneBotConnection, saveConfig } from "../../shared/config.mjs";
 import { truncateText as safeTruncate } from "../../shared/md-to-plain.mjs";
 import { downloadInboundImages } from "../../shared/media.mjs";
 import {
@@ -302,8 +302,7 @@ const groupTimers = new Map();
 const privateBuffers = new Map();
 const privateTimers = new Map();
 const MAX_PRIVATE_BATCH_ITEMS = 8;
-const activeWorkTasks = new Map();
-let nextWorkTaskId = 1;
+const activeChatRuns = new Map(); // chatKey -> { startedAt }
 const ownerPrivateMode = new Map(); // senderId -> "chat" | "work"
 
 function getOwnerPrivateMode(senderId) {
@@ -316,57 +315,6 @@ function getOwnerPrivateChatKey(senderId, isOwner) {
     return `private:${sid}:work`;
   }
   return `private:${sid}`;
-}
-
-async function runOwnerBackgroundWork({ taskId, senderId, taskText, extraContext, cfg }) {
-  const startedAt = Date.now();
-  const conn = resolveOneBotConnection(cfg);
-  activeWorkTasks.set(taskId, { id: taskId, task: taskText.slice(0, 60), startedAt });
-  try {
-    const model = cfg.model || "";
-    const acp = getAcpClient({ isOwnerPrivate: true });
-    const convId = await acp.createSession({
-      cwd: getCatWorkspaceDir(),
-      mcpServers: buildAcpMcpServers({ isOwnerPrivate: true }),
-      model,
-    });
-    if (!convId) {
-      throw new Error("failed to create background ACP session");
-    }
-    const workPrompt = [
-      `[OWNER_BACKGROUND_WORK #${taskId}]`,
-      "这是主人在私聊下发的独立后台干活任务（独立会话，不阻塞主聊天）。",
-      "请直接调用工具完成任务（查代码、改文件、跑命令/测试等），完成后用 1~3 句简明清晰地汇报结果和用法（除非主人要求，不要贴大段代码），保持猫娘语气但靠谱利落。",
-      extraContext ? `\n${extraContext}` : "",
-      `\n【主人任务】：\n${taskText}`,
-    ].filter(Boolean).join("\n");
-    const rawReply = await acp.prompt(convId, workPrompt, {
-      timeoutMs: OWNER_TURN_TIMEOUT_MS,
-      model,
-    });
-    const cleanReply = String(rawReply || "").trim() || "干完啦，但没有返回文字结果喵~";
-    const sec = ((Date.now() - startedAt) / 1000).toFixed(1);
-    const header = `【后台任务 #${taskId} 完成 · ${sec}s】\n`;
-    const parts = cleanReply.split("|||").map((s) => s.trim()).filter(Boolean);
-    if (!parts.length) {
-      await sendPrivateMsg(conn, senderId, buildMessageSegments({ text: header + cleanReply }));
-    } else {
-      for (let i = 0; i < parts.length; i++) {
-        const textOut = i === 0 ? header + parts[i] : parts[i];
-        await sendPrivateMsg(conn, senderId, buildMessageSegments({ text: textOut }));
-      }
-    }
-    log(`Background work #${taskId} finished in ${sec}s (conv=${convId})`);
-  } catch (err) {
-    log(`Background work #${taskId} failed:`, err?.message || String(err));
-    await sendPrivateMsg(
-      conn,
-      senderId,
-      buildMessageSegments({ text: `【后台任务 #${taskId} 出错】\n${err?.message || String(err)}` }),
-    ).catch(() => {});
-  } finally {
-    activeWorkTasks.delete(taskId);
-  }
 }
 const chatQueues = new Map();
 const chatAbortGen = new Map();
@@ -470,7 +418,14 @@ function abortChatInFlight(chatKey) {
 
 function enqueueChat(chatKey, fn) {
   const prev = chatQueues.get(chatKey) || Promise.resolve();
-  const next = prev.catch(() => {}).then(fn);
+  const next = prev.catch(() => {}).then(async () => {
+    activeChatRuns.set(chatKey, { startedAt: Date.now() });
+    try {
+      return await fn();
+    } finally {
+      activeChatRuns.delete(chatKey);
+    }
+  });
   chatQueues.set(chatKey, next);
   next.finally(() => {
     if (chatQueues.get(chatKey) === next) chatQueues.delete(chatKey);
@@ -799,6 +754,12 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
   };
 }
 
+function resolveChatModelId(cfg, chatKey) {
+  const override = cfg?.chatModels && chatKey ? cfg.chatModels[chatKey] : "";
+  if (override && typeof override === "string") return override.trim();
+  return resolveModelId(cfg);
+}
+
 async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null, { isRestricted = false, isOwner = false, source = "chat" } = {}) {
   const myGen = getChatGen(chatKey);
   return enqueueChat(chatKey, async () => {
@@ -808,7 +769,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     const isOwnerPrivate = Boolean(isOwner && !isRestricted && String(chatKey || "").startsWith("private:"));
     const scopeRestricted = !isOwnerPrivate;
     const turnTimeoutMs = isOwnerPrivate ? OWNER_TURN_TIMEOUT_MS : DEFAULT_TURN_TIMEOUT_MS;
-    const model = resolveModelId(cfg);
+    const model = resolveChatModelId(cfg, chatKey);
     const persona = getPersona(cfg.activePersona || "default");
     try { syncCatWorkspace(persona); } catch {}
     const personaStamp = computePersonaStamp(persona);
@@ -1040,11 +1001,16 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       log(`Skipped relay for ${chatKey} (model already called qq_send_message)`);
       return { replied: true };
     }
-    const cleanReply = String(reply.text || "").trim();
-    if (!cleanReply || cleanReply === "NO_REPLY" || /^NO_REPLY\b/.test(cleanReply)) {
+    const rawCleanReply = String(reply.text || "").trim().replace(/(?:^|\n)\s*NO_REPLY\s*(?:\n|$)/g, "\n").trim();
+    if (!rawCleanReply || rawCleanReply === "NO_REPLY" || /^NO_REPLY\b/.test(rawCleanReply)) {
       log(`Silent turn (NO_REPLY) for ${chatKey}`);
       return { replied: false };
     }
+    const cleanReply = String(chatKey || "").endsWith(":work")
+      ? (/^<reply:[^>]+>/i.test(rawCleanReply)
+        ? rawCleanReply.replace(/^(<reply:[^>]+>)\s*/i, "$1[工作] ")
+        : `[工作] ${rawCleanReply}`)
+      : rawCleanReply;
     try {
       const res = await sendFormattedQQMessage({
         targetType: relayTarget.targetType,
@@ -1440,11 +1406,31 @@ async function handleOwnerSlashCommand(evt, text, cfg, { replyToId = null, image
     return true;
   }
   if (cmd === "/model" && arg) {
-    const [fam, lvl] = arg.split(/\s+/);
-    const patch = { modelFamily: fam };
-    if (lvl) patch.thinkingLevel = lvl;
-    const updated = saveConfig({ ...cfg, ...patch });
-    await replyCommandOutput(evt, `已切换模型为: ${updated.modelFamily} (${updated.thinkingLevel}) -> ${resolveModelId(updated)}`);
+    const parts = arg.split(/\s+/);
+    const targetKey = evt.message_type === "group" && evt.group_id
+      ? `group:${evt.group_id}`
+      : getOwnerPrivateChatKey(evt.user_id, Boolean(cfg.ownerQQ && String(evt.user_id) === String(cfg.ownerQQ)));
+    if (parts[0] === "global" && parts[1]) {
+      const fam = normalizeModelFamily(parts[1]);
+      const patch = { modelFamily: fam };
+      if (parts[2]) patch.thinkingLevel = parts[2];
+      const updated = saveConfig({ ...cfg, ...patch });
+      await replyCommandOutput(evt, `已切换全局默认模型为: ${updated.modelFamily} (${updated.thinkingLevel}) -> ${resolveModelId(updated)}`);
+      return true;
+    }
+    if (parts[0] === "default" || parts[0] === "reset") {
+      const chatModels = { ...(cfg.chatModels || {}) };
+      delete chatModels[targetKey];
+      const updated = saveConfig({ ...cfg, chatModels });
+      await replyCommandOutput(evt, `当前会话（${targetKey}）已恢复跟随全局模型：${resolveModelId(updated)}`);
+      return true;
+    }
+    const [rawFam, lvl] = parts;
+    const fam = normalizeModelFamily(rawFam);
+    const resolved = resolveModelId({ ...cfg, modelFamily: fam, thinkingLevel: lvl || cfg.thinkingLevel });
+    const chatModels = { ...(cfg.chatModels || {}), [targetKey]: resolved };
+    saveConfig({ ...cfg, chatModels });
+    await replyCommandOutput(evt, `已为当前会话（${targetKey}）单独切换模型为: ${resolved}（不影响其他会话；发 /model default 恢复全局）`);
     return true;
   }
   if (cmd === "/记忆" || cmd === "/memories") {
@@ -1605,7 +1591,7 @@ async function handleOwnerSlashCommand(evt, text, cfg, { replyToId = null, image
   if (cmd === "/额度" || cmd === "/quota") {
     try {
       const { stdout, stderr } = await promisify(execFile)("agy", ["-p", "/quota"], {
-        timeout: 15000,
+        timeout: 30000,
         env: { ...process.env, PATH: "/usr/local/bin:/usr/bin:/bin" },
       });
       const raw = String(stdout || stderr || "").trim();
@@ -2154,12 +2140,14 @@ async function handleOneBotEvent(evt) {
     return;
   }
   if (evt.message_type === "private" && isOwner && /^\/(?:tasks|worklist)$/i.test(cleanCmdText)) {
-    if (!activeWorkTasks.size) {
-      await replyCommandOutput(evt, "当前没有正在跑的后台任务喵~");
-    } else {
-      const lines = [...activeWorkTasks.values()].map((t) => `#${t.id} (${Math.round((Date.now() - t.startedAt) / 1000)}s): ${t.task}`);
-      await replyCommandOutput(evt, `正在跑的后台任务（${lines.length}）：\n${lines.join("\n")}`);
-    }
+    const curMode = getOwnerPrivateMode(senderId) === "work" ? "工作模式" : "聊天模式";
+    const workRun = activeChatRuns.get(`private:${senderId}:work`);
+    const chatRun = activeChatRuns.get(`private:${senderId}`);
+    const fmt = (run) => run ? `运行中（已跑 ${Math.round((Date.now() - run.startedAt) / 1000)}s）` : "空闲";
+    await replyCommandOutput(
+      evt,
+      `当前模式：【${curMode}】\n· 工作会话：${fmt(workRun)}\n· 聊天会话：${fmt(chatRun)}`,
+    );
     return;
   }
   if (evt.message_type === "private" && isOwner && /^\/(?:切换|switch|mode)(?:\s+(\S+))?$/i.test(cleanCmdText)) {
@@ -2180,36 +2168,6 @@ async function handleOneBotEvent(evt) {
         ? "已切换到【工作模式】（独立会话，专心干活不污染聊天上下文；发 /reset 只重置工作会话，发 /切换 随时切回聊天）喵~"
         : "已切换到【聊天模式】（回到咱俩日常主会话；发 /切换 随时切去工作模式）喵~",
     );
-    return;
-  }
-  if (evt.message_type === "private" && isOwner && /^\/(?:do|work)(?:\s+([\s\S]+))?$/i.test(cleanCmdText)) {
-    const taskText = cleanCmdText.replace(/^\/(?:do|work)\s*/i, "").trim();
-    if (!taskText && !images.length && !replyToId) {
-      await replyCommandOutput(evt, "用法：/do <要我干的活>（会开独立后台会话处理，不影响咱俩继续聊天喵~）");
-      return;
-    }
-    const taskId = nextWorkTaskId++;
-    const workItem = {
-      messageId: evt.message_id ? String(evt.message_id) : "",
-      senderId,
-      senderName,
-      text: taskText || "(见附图/引用)",
-      mentionedSelf: true,
-      replyToId,
-      images,
-      forwardIds,
-    };
-    await replyCommandOutput(evt, `收到！已开独立后台会话处理任务 #${taskId}，不影响咱俩继续聊天喵~`);
-    (async () => {
-      const { extraContext } = await resolveExtraContext([workItem], cfg, { isGroup: false });
-      await runOwnerBackgroundWork({
-        taskId,
-        senderId,
-        taskText: taskText || "请根据引用/图片内容处理",
-        extraContext,
-        cfg,
-      });
-    })().catch((err) => log(`Background work #${taskId} bootstrap failed:`, err?.message || String(err)));
     return;
   }
 

@@ -234,8 +234,34 @@ export const MODEL_PLACEHOLDER_MAP = {
   },
 };
 
+const MODEL_FAMILY_ALIASES = {
+  neon: "gemini-4-neon",
+  "gemini-neon": "gemini-4-neon",
+  g4n: "gemini-4-neon",
+  hydrogen: "gemini-4-hydrogen",
+  hydro: "gemini-4-hydrogen",
+  g4h: "gemini-4-hydrogen",
+  carbon: "gemini-4-carbon",
+  g4c: "gemini-4-carbon",
+  opus: "claude-opus-5.5",
+  "claude-opus": "claude-opus-5.5",
+  sonnet: "claude-sonnet-5.5",
+  "claude-sonnet": "claude-sonnet-5.5",
+};
+
+export function normalizeModelFamily(raw) {
+  const key = String(raw || "").trim().toLowerCase();
+  if (!key) return "gemini-4-hydrogen";
+  if (MODEL_PLACEHOLDER_MAP[key]) return key;
+  if (MODEL_FAMILY_ALIASES[key]) return MODEL_FAMILY_ALIASES[key];
+  for (const fullName of Object.keys(MODEL_PLACEHOLDER_MAP)) {
+    if (fullName.includes(key)) return fullName;
+  }
+  return key;
+}
+
 export function resolveModelId(cfg = loadConfig()) {
-  const family = String(cfg.modelFamily || "gemini-4-hydrogen").trim().toLowerCase();
+  const family = normalizeModelFamily(cfg.modelFamily || "gemini-4-hydrogen");
   const level = String(cfg.thinkingLevel || "low").trim().toLowerCase();
   const table = MODEL_PLACEHOLDER_MAP[family];
   if (table) {
