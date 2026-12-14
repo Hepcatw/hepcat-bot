@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -133,7 +133,9 @@ function getAcpClient({ isOwnerPrivate = false } = {}) {
   return chatAcpClient;
 }
 
-function buildAcpMcpServers() {
+function buildAcpMcpServers({ isOwnerPrivate = false } = {}) {
+  if (process.env.HEPCAT_ACP_ENABLE_MCP !== "1") return [];
+  if (!isOwnerPrivate) return [];
   if (process.env.HEPCAT_ACP_DISABLE_MCP === "1") return [];
   const serverScript = path.join(PLUGIN_ROOT, "mcp", "server.mjs");
   if (!fs.existsSync(serverScript)) return [];
@@ -760,7 +762,20 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     let pendingSeenLogIds = [];
     let pendingSeenMemIds = [];
     let directReply = null;
+    let thinkingTimer = null;
+    if (relayTarget?.targetType === "private") {
+      thinkingTimer = setTimeout(() => {
+        if (getChatGen(chatKey) !== myGen) return;
+        sendFormattedQQMessage({
+          targetType: "private",
+          targetId: relayTarget.targetId,
+          text: "收到，正在思考/干活中喵，稍等一下下~",
+          isOwner: !isRestricted,
+        }).catch(() => {});
+      }, 10000);
+    }
 
+    try {
     if (!shouldRotate) {
       const needPersona = existing.personaId !== personaStamp;
       const built = await buildPromptFn({
@@ -790,7 +805,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
             await acp.loadSession({
               sessionId: existing.conversationId,
               cwd: getCatWorkspaceDir(),
-              mcpServers: buildAcpMcpServers(),
+              mcpServers: buildAcpMcpServers({ isOwnerPrivate }),
               model,
             });
             directReply = await acp.prompt(existing.conversationId, promptText, {
@@ -840,7 +855,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         const acp = getAcpClient({ isOwnerPrivate });
         convId = await acp.createSession({
           cwd: getCatWorkspaceDir(),
-          mcpServers: buildAcpMcpServers(),
+          mcpServers: buildAcpMcpServers({ isOwnerPrivate }),
           model,
         });
         if (convId) {
@@ -861,7 +876,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
             await acp.loadSession({
               sessionId: convId,
               cwd: getCatWorkspaceDir(),
-              mcpServers: buildAcpMcpServers(),
+              mcpServers: buildAcpMcpServers({ isOwnerPrivate }),
               model,
             });
             directReply = await acp.prompt(convId, promptText, {
@@ -905,6 +920,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     if (!relayTarget) return { replied: false };
 
     const reply = directReply || await waitForAssistantReply(convId, prevMaxStep, turnTimeoutMs, () => getChatGen(chatKey) !== myGen);
+    if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = null; }
     const cleanReplyCandidate = String(reply?.text || "").trim();
     const isSilentReply = !reply?.alreadySentViaTool && (!cleanReplyCandidate || cleanReplyCandidate === "NO_REPLY" || /^NO_REPLY\b/.test(cleanReplyCandidate));
     if (!reply?.aborted && !reply?.timedOut) {
@@ -998,6 +1014,9 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     } catch (err) {
       log(`Direct relay failed for ${chatKey}:`, err?.message || String(err));
       return { replied: false };
+    }
+    } finally {
+      if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = null; }
     }
   });
 }
@@ -1468,6 +1487,63 @@ async function handleOwnerSlashCommand(evt, text, cfg, { replyToId = null, image
       }
     }
     await replyCommandOutput(evt, lines.join("\n"));
+    return true;
+  }
+  if (cmd === "/help" || cmd === "/帮助") {
+    const helpLines = [
+      "📖 主人可用指令列表：",
+      "· /help | /帮助 — 查看本指令列表",
+      "· /status — 查看机器人运行状态",
+      "· /额度 | /quota — 查询模型剩余额度（不花 token）",
+      "· /token | /用量 [24h|7d|30d|all] — 查看 Token 消耗统计",
+      "· /model <模型> — 切换当前模型",
+      "· /persona <人设> — 切换人设",
+      "· /reset | /老吴 — 重置当前会话上下文",
+      "· /记忆 | /memories — 查看记忆",
+      "· /整理记忆 | /distill — 手动触发记忆整理",
+      "· /早报 — 手动触发早报",
+      "· /收图 | /偷图 | /收图列表 — 表情包收藏与标签查看",
+      "· /pause | /resume | /dryrun — 暂停 / 恢复 / 演练模式",
+      "· /重启 | /restart — 重启网关服务",
+      "· /黑名单 | /拉黑 | /解封 — 黑名单管理",
+    ];
+    await replyCommandOutput(evt, helpLines.join("\n"));
+    return true;
+  }
+  if (cmd === "/重启" || cmd === "/restart") {
+    await replyCommandOutput(evt, "🔄 收到！正在重启网关服务，稍等几秒就好~");
+    setTimeout(() => {
+      try {
+        const startScript = "/opt/hepcat-bot/start-acp.sh";
+        const logPath = "/root/logs/hepcat.log";
+        fs.mkdirSync(path.dirname(logPath), { recursive: true });
+        const cmdStr = fs.existsSync(startScript)
+          ? `sleep 1; exec "${startScript}" >> "${logPath}" 2>&1`
+          : `sleep 1; exec "${process.execPath}" "${fileURLToPath(import.meta.url)}" >> "${logPath}" 2>&1`;
+        const child = spawn("/bin/bash", ["-c", cmdStr], {
+          detached: true,
+          stdio: "ignore",
+          env: process.env,
+        });
+        child.unref();
+      } catch (err) {
+        log(`restart spawn failed: ${err?.message || String(err)}`);
+      }
+      process.exit(0);
+    }, 600);
+    return true;
+  }
+  if (cmd === "/额度" || cmd === "/quota") {
+    try {
+      const { stdout, stderr } = await promisify(execFile)("agy", ["-p", "/quota"], {
+        timeout: 15000,
+        env: { ...process.env, PATH: "/usr/local/bin:/usr/bin:/bin" },
+      });
+      const raw = String(stdout || stderr || "").trim();
+      await replyCommandOutput(evt, raw ? `📈 模型额度\n${raw}` : "未获取到额度信息，请稍后再试。");
+    } catch (err) {
+      await replyCommandOutput(evt, `查询额度失败：${err?.message || String(err)}`);
+    }
     return true;
   }
   if (cmd === "/整理记忆" || cmd === "/distill") {
@@ -2134,6 +2210,11 @@ async function checkProactiveTick() {
       {
         targetType: "private",
         targetId: cfg.ownerQQ,
+      },
+      {
+        isOwner: true,
+        isRestricted: false,
+        source: "proactive",
       },
     );
   } catch (err) {

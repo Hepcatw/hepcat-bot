@@ -180,7 +180,11 @@ export function syncCatWorkspace(explicitPersona = null) {
   const cfg = loadConfig();
   const persona = explicitPersona || getPersona(cfg.activePersona || "default");
 
-  const agentsChanged = writeIfChanged(path.join(wsDir, "AGENTS.md"), buildWorkspaceAgentsMd(persona));
+  const envBackend = String(process.env.HEPCAT_BACKEND || "").trim().toLowerCase();
+  const useAcpBackend = envBackend === "acp" || (!envBackend && String(cfg.agentBackend || "").trim().toLowerCase() === "acp");
+  const agentsChanged = useAcpBackend
+    ? removeIfExists(path.join(wsDir, "AGENTS.md"))
+    : writeIfChanged(path.join(wsDir, "AGENTS.md"), buildWorkspaceAgentsMd(persona));
   const chatAgentChanged = writeIfChanged(
     path.join(wsDir, ".agents", "agents", "hepcat-chat.md"),
     buildChatAgentMd(persona),
