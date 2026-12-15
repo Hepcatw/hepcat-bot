@@ -152,7 +152,44 @@ function buildAcpMcpServers({ isOwnerPrivate = false } = {}) {
 const MAX_SESSION_TURNS = 50;
 const LAZY_ROTATE_TURNS = 10;
 const LAZY_ROTATE_IDLE_MS = 0; // disabled temporarily to measure real KV cache TTL
-const MAX_SESSION_IDLE_MS = 24 * 3600 * 1000;
+const MAX_SESSION_IDLE_MS = 4 * 3600 * 1000;
+const DRAW_DAILY_LIMIT = 3;
+const DEFAULT_DRAW_REF = "/root/.hepcat-bot/data/refs/gemini-zipzippipe.jpg";
+const drawDailyUsage = new Map(); // "YYYY-MM-DD:userId" -> count
+
+function checkAndConsumeDrawQuota(userId, isOwnerUser) {
+  if (isOwnerUser) return { allowed: true, used: 0, limit: Infinity };
+  const uid = String(userId || "").trim();
+  if (!uid) return { allowed: false, used: DRAW_DAILY_LIMIT, limit: DRAW_DAILY_LIMIT };
+  const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
+  const key = `${today}:${uid}`;
+  const used = drawDailyUsage.get(key) || 0;
+  if (used >= DRAW_DAILY_LIMIT) {
+    return { allowed: false, used, limit: DRAW_DAILY_LIMIT };
+  }
+  drawDailyUsage.set(key, used + 1);
+  return { allowed: true, used: used + 1, limit: DRAW_DAILY_LIMIT };
+}
+
+function triggerBackgroundDraw(drawSpec, targetType, targetId) {
+  let prompt = String(drawSpec || "").trim();
+  let useRef = false;
+  if (/^ref\|/i.test(prompt)) {
+    useRef = true;
+    prompt = prompt.replace(/^ref\|/i, "").trim();
+  }
+  if (!prompt) return;
+  const cliArgs = ["--bg", prompt];
+  if (useRef) cliArgs.push("--ref", DEFAULT_DRAW_REF);
+  cliArgs.push(targetType === "group" ? "--send-group" : "--send-private", String(targetId));
+  try {
+    const child = spawn("/usr/local/bin/gen-image", cliArgs, { detached: true, stdio: "ignore" });
+    child.unref();
+    log(`Triggered background draw (${targetType}:${targetId}, ref=${useRef}): ${prompt.slice(0, 80)}`);
+  } catch (err) {
+    log("Failed to spawn gen-image:", err?.message || String(err));
+  }
+}
 const MAX_RECENT_CONTEXT_LINES = 5;
 const MAX_GROUP_BATCH_ITEMS = 6;
 const MAX_MSG_CHARS = 120;
@@ -695,7 +732,10 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
           const parsedQuoted = extractEventTextAndMentions(quoted, selfId);
           const qUid = String(quoted.user_id || quoted.sender?.user_id || "");
           const isBossQuoted = Boolean(cfg.ownerQQ && qUid && qUid === String(cfg.ownerQQ));
-          const qText = String(parsedQuoted.text || "").trim();
+          const rawQText = String(parsedQuoted.text || "").trim();
+          const qText = allowRichForItem
+            ? rawQText
+            : rawQText.replace(/\[图片(?::[^\]]*)?\]/g, "").replace(/\s+/g, " ").trim();
           const isAuditAlertQuoted = /^⚠️\s*DeepSeek\s*外审拦截/.test(qText);
           const unsafeQuoted = isAuditAlertQuoted
             || (!isBossQuoted && qUid && isBlockedUser(qUid))
@@ -742,8 +782,6 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
       const downloaded = await downloadInboundImages(allImages, conn, 3);
       if (downloaded.length > 0) {
         imagePaths = downloaded.map((d) => d.path).filter(Boolean);
-        const imgLines = downloaded.map((d) => `- ${d.path}${d.summary ? ` (${d.summary})` : ""}`);
-        blocks.push(`[IMAGES 对方发送了图片，请调用 read_file 查看以下本地图片后再回复]\n${imgLines.join("\n")}`);
       }
     } catch {}
   }
@@ -760,7 +798,7 @@ function resolveChatModelId(cfg, chatKey) {
   return resolveModelId(cfg);
 }
 
-async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null, { isRestricted = false, isOwner = false, source = "chat" } = {}) {
+async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null, { isRestricted = false, isOwner = false, source = "chat", imagePaths = [] } = {}) {
   const myGen = getChatGen(chatKey);
   return enqueueChat(chatKey, async () => {
     if (getChatGen(chatKey) !== myGen) return { replied: false };
@@ -802,7 +840,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
           text: "收到，正在思考/干活中喵，稍等一下下~",
           isOwner: !isRestricted,
         }).catch(() => {});
-      }, 10000);
+      }, 20000);
     }
 
     try {
@@ -829,6 +867,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
               timeoutMs: turnTimeoutMs,
               isAborted: () => getChatGen(chatKey) !== myGen,
               model,
+              images: imagePaths,
             });
           } catch (acpErr) {
             // Try loading persisted session once after ACP restart
@@ -842,6 +881,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
               timeoutMs: turnTimeoutMs,
               isAborted: () => getChatGen(chatKey) !== myGen,
               model,
+              images: imagePaths,
             });
           }
         } else {
@@ -899,6 +939,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
               timeoutMs: turnTimeoutMs,
               isAborted: () => getChatGen(chatKey) !== myGen,
               model,
+              images: imagePaths,
             });
           } catch (acpErr) {
             // Recover immediately instead of burning a second full timeout after a mid-turn ACP restart.
@@ -913,6 +954,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
               timeoutMs: turnTimeoutMs,
               isAborted: () => getChatGen(chatKey) !== myGen,
               model,
+              images: imagePaths,
             });
           }
         }
@@ -1006,11 +1048,29 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       log(`Silent turn (NO_REPLY) for ${chatKey}`);
       return { replied: false };
     }
+    const drawMatch = rawCleanReply.match(/<draw:([^>]+)>/i);
+    const drawSpec = drawMatch ? drawMatch[1].trim() : "";
+    let strippedReply = rawCleanReply.replace(/<draw:[^>]+>/gi, "").trim();
+    if (drawSpec) {
+      const triggerUserId = relayTarget.atUserId
+        || relayTarget.batchItems?.[relayTarget.batchItems.length - 1]?.senderId
+        || (relayTarget.targetType === "private" ? relayTarget.targetId : "");
+      const isOwnerUser = !isRestricted || (cfg?.ownerQQ && String(triggerUserId) === String(cfg.ownerQQ));
+      const quota = checkAndConsumeDrawQuota(triggerUserId, isOwnerUser);
+      if (quota.allowed) {
+        triggerBackgroundDraw(drawSpec, relayTarget.targetType, relayTarget.targetId);
+      } else {
+        log(`Draw quota exceeded for user ${triggerUserId} (${quota.used}/${quota.limit})`);
+        strippedReply = strippedReply
+          ? `${strippedReply}|||（今天画图额度 ${quota.limit} 张已经用完啦，明天再来找本喵画吧~）`
+          : `今天画图额度 ${quota.limit} 张已经用完啦，明天再来找本喵画吧~`;
+      }
+    }
     const cleanReply = String(chatKey || "").endsWith(":work")
-      ? (/^<reply:[^>]+>/i.test(rawCleanReply)
-        ? rawCleanReply.replace(/^(<reply:[^>]+>)\s*/i, "$1[工作] ")
-        : `[工作] ${rawCleanReply}`)
-      : rawCleanReply;
+      ? (/^<reply:[^>]+>/i.test(strippedReply)
+        ? strippedReply.replace(/^(<reply:[^>]+>)\s*/i, "$1[工作] ")
+        : `[工作] ${strippedReply}`)
+      : strippedReply;
     try {
       const res = await sendFormattedQQMessage({
         targetType: relayTarget.targetType,
@@ -1856,7 +1916,7 @@ async function flushGroupBuffer(groupId) {
         atUserId: undefined,
         batchItems: trimmedItems,
       },
-      { isRestricted: !isOwnerOnly, source: isFollowUpTurn ? "follow_up" : (isChimeInTurn ? "chime_in" : "chat") },
+      { isRestricted: !isOwnerOnly, source: isFollowUpTurn ? "follow_up" : (isChimeInTurn ? "chime_in" : "chat"), imagePaths },
     );
     if (cfg.requireMentionInGroup) {
       if (dispatchRes?.replied && nextFollowUpRemaining > 0) {
@@ -2249,13 +2309,13 @@ async function handleOneBotEvent(evt) {
             targetType: "private",
             targetId: senderId,
           },
-          { isRestricted: !latestIsOwner, isOwner: latestIsOwner },
+          { isRestricted: !latestIsOwner, isOwner: latestIsOwner, imagePaths },
         );
       } catch (err) {
         log(`Failed to dispatch private ${senderId}:`, err?.message || String(err));
       }
     };
-    const delay = Math.max(0, Number.isFinite(Number(cfg.privateDebounceMs)) ? Number(cfg.privateDebounceMs) : 3000);
+    const delay = Math.max(0, Number.isFinite(Number(cfg.privateDebounceMs)) ? Number(cfg.privateDebounceMs) : 5000);
     if (delay === 0 || list.length >= MAX_PRIVATE_BATCH_ITEMS) {
       flushPrivate().catch(() => {});
     } else {

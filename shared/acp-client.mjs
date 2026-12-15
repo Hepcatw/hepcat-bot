@@ -3,9 +3,40 @@
 // streaming `session/update` aggregation, and permission auto-handling.
 
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import readline from "node:readline";
 
 const DEFAULT_TIMEOUT_MS = 90000;
+const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
+
+function guessImageMimeType(filePath) {
+  const ext = path.extname(String(filePath || "")).toLowerCase();
+  if (ext === ".png") return "image/png";
+  if (ext === ".webp") return "image/webp";
+  if (ext === ".gif") return "image/gif";
+  return "image/jpeg";
+}
+
+function buildImagePromptBlocks(images) {
+  if (!Array.isArray(images) || images.length === 0) return [];
+  const blocks = [];
+  for (const item of images) {
+    const filePath = typeof item === "string" ? item : item?.path;
+    if (!filePath) continue;
+    try {
+      const st = fs.statSync(filePath);
+      if (!st.isFile() || st.size === 0 || st.size > MAX_INLINE_IMAGE_BYTES) continue;
+      const buf = fs.readFileSync(filePath);
+      blocks.push({
+        type: "image",
+        data: buf.toString("base64"),
+        mimeType: guessImageMimeType(filePath),
+      });
+    } catch {}
+  }
+  return blocks;
+}
 
 function extractChunkText(params) {
   const upd = params?.update || params;
@@ -302,7 +333,7 @@ export class AcpClient {
     return sessionId;
   }
 
-  async prompt(sessionId, text, { timeoutMs = DEFAULT_TIMEOUT_MS, isAborted = null, model = "" } = {}) {
+  async prompt(sessionId, text, { timeoutMs = DEFAULT_TIMEOUT_MS, isAborted = null, model = "", images = [] } = {}) {
     await this.ensureReady();
     if (model) {
       await this.ensureSessionModel(sessionId, model);
@@ -310,10 +341,11 @@ export class AcpClient {
     const startedAt = Date.now();
     const turn = { chunks: [] };
     this.activeTurns.set(sessionId, turn);
+    const promptBlocks = [{ type: "text", text }, ...buildImagePromptBlocks(images)];
     try {
       const res = await this._sendRequest("session/prompt", {
         sessionId,
-        prompt: [{ type: "text", text }],
+        prompt: promptBlocks,
       }, timeoutMs);
       const durationMs = Date.now() - startedAt;
       if (isAborted && isAborted()) {
