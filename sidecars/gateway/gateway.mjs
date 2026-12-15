@@ -45,6 +45,7 @@ import {
   sendPoke,
   sendPrivateForwardMsg,
   sendPrivateMsg,
+  setMsgEmojiLike,
 } from "../../shared/onebot.mjs";
 import { sendFormattedQQMessage, stripInlineMemoryTags } from "../../shared/outbound.mjs";
 import { isMemoryDistillReady, runMemoryDistillCycle } from "../../shared/memory-distiller.mjs";
@@ -171,6 +172,39 @@ function checkAndConsumeDrawQuota(userId, isOwnerUser) {
   return { allowed: true, used: used + 1, limit: DRAW_DAILY_LIMIT };
 }
 
+const REACTION_EMOJI_MAP = {
+  "㊗️": "12951",
+  "㊗": "12951",
+  "祝": "12951",
+  "猪": "12951",
+  "👍": "76",
+  "赞": "76",
+  "🥺": "50",
+  "委屈": "50",
+  "😱": "26",
+  "吓": "26",
+  "🤬": "11",
+  "怒": "11",
+  "❤️": "66",
+  "❤": "66",
+  "心": "66",
+  "😭": "5",
+  "哭": "5",
+  "🔥": "128293",
+  "火": "128293",
+  "🎉": "127881",
+  "庆祝": "127881",
+  "👀": "128064",
+  "看": "128064",
+};
+
+function resolveReactionEmojiId(raw) {
+  const key = String(raw || "").trim();
+  if (!key) return "";
+  if (/^\d+$/.test(key)) return key;
+  return REACTION_EMOJI_MAP[key] || "";
+}
+
 function triggerBackgroundDraw(drawSpec, targetType, targetId) {
   let prompt = String(drawSpec || "").trim();
   let useRef = false;
@@ -196,6 +230,9 @@ const MAX_MSG_CHARS = 120;
 const MAX_DIRECT_MSG_CHARS = 400;
 const MAX_MEMORIES_PER_TURN = 3;
 const FOLLOW_UP_WINDOW_MS = 5 * 60 * 1000;
+const CHIME_IN_WINDOW_MS = 2 * 3600 * 1000;
+const NO_REPLY_STICKER_PATH = "/root/.hepcat-bot/data/stickers/no-reply-eat-melon.png";
+const NO_REPLY_STICKER_COOLDOWN_MS = 30 * 60 * 1000;
 const DEFAULT_TURN_TIMEOUT_MS = 90000;
 const OWNER_MSG_CHARS = 4000;
 // Owner coding requests (write files, run builds/tests) take far longer than a chat reply.
@@ -227,6 +264,11 @@ const welcomeCooldowns = new Map();
 const auditAlertCooldowns = new Map();
 const pendingStealStickers = new Map(); // `${chatKey}:${senderId}` -> { url, chatKey, expiresAt }
 const groupFollowUpState = new Map(); // groupId -> { remaining: number, expiresAt: number }
+const groupChimeInState = new Map(); // groupId -> { remaining: number, expiresAt: number }
+const groupNoReplyStickerAt = new Map(); // groupId -> lastSentMs
+const GATEWAY_STARTED_TIME_STR = new Date().toTimeString().slice(0, 8);
+const restartNotifiedChats = new Set(); // chatKey -> notified once after this gateway startup
+let ownerStartupNotified = false;
 const activeGroupDispatches = new Set(); // groupId currently running/queued in dispatchToAntigravity
 const processedGroupMsgIds = new Map(); // groupId -> Set<string> (recent dispatched messageIds)
 
@@ -744,7 +786,7 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
             if (qText) {
               const qName = String(quoted.sender?.card || quoted.sender?.nickname || qUid || "未知");
               const qWho = qUid ? `${qName}(${qUid})` : qName;
-              quotedLines.push(`- ${qWho}: ${safeTruncate(qText, 300)}`);
+              quotedLines.push(`- [msg=${it.replyToId}] ${qWho}: ${safeTruncate(qText, 300)}`);
             }
             if (allowRichForItem) {
               for (const qImg of parsedQuoted.images || []) {
@@ -1046,11 +1088,28 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     const rawCleanReply = String(reply.text || "").trim().replace(/(?:^|\n)\s*NO_REPLY\s*(?:\n|$)/g, "\n").trim();
     if (!rawCleanReply || rawCleanReply === "NO_REPLY" || /^NO_REPLY\b/.test(rawCleanReply)) {
       log(`Silent turn (NO_REPLY) for ${chatKey}`);
+      if (relayTarget?.targetType === "group" && !cfg.dryRun && fs.existsSync(NO_REPLY_STICKER_PATH)) {
+        const gid = String(relayTarget.targetId || "");
+        const now = Date.now();
+        const lastAt = groupNoReplyStickerAt.get(gid) || 0;
+        if (gid && now - lastAt >= NO_REPLY_STICKER_COOLDOWN_MS) {
+          groupNoReplyStickerAt.set(gid, now);
+          const conn = resolveOneBotConnection(cfg);
+          sendGroupMsg(conn, gid, [buildImageSegment(NO_REPLY_STICKER_PATH)]).then(() => {
+            log(`Sent NO_REPLY eat-melon sticker to group:${gid}`);
+          }).catch((err) => {
+            log(`Failed to send NO_REPLY eat-melon sticker to group:${gid}:`, err?.message || String(err));
+          });
+        }
+      }
       return { replied: false };
     }
-    const drawMatch = rawCleanReply.match(/<draw:([^>]+)>/i);
-    const drawSpec = drawMatch ? drawMatch[1].trim() : "";
-    let strippedReply = rawCleanReply.replace(/<draw:[^>]+>/gi, "").trim();
+    const drawMatch = rawCleanReply.match(/(?<!`)<draw:([^>]+)>(?!`)/i);
+    const rawDrawSpec = drawMatch ? drawMatch[1].trim() : "";
+    const drawPromptCheck = rawDrawSpec.replace(/^ref\|/i, "").replace(/[\s.…·\-_,，。!?！？]+/g, "");
+    const isPlaceholderDraw = !drawPromptCheck || drawPromptCheck.length < 2 || /^(画面描述|描述|prompt|desc)$/i.test(drawPromptCheck);
+    const drawSpec = isPlaceholderDraw ? "" : rawDrawSpec;
+    let strippedReply = drawSpec ? rawCleanReply.replace(/(?<!`)<draw:[^>]+>(?!`)/gi, "").trim() : rawCleanReply;
     if (drawSpec) {
       const triggerUserId = relayTarget.atUserId
         || relayTarget.batchItems?.[relayTarget.batchItems.length - 1]?.senderId
@@ -1064,6 +1123,36 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         strippedReply = strippedReply
           ? `${strippedReply}|||（今天画图额度 ${quota.limit} 张已经用完啦，明天再来找本喵画吧~）`
           : `今天画图额度 ${quota.limit} 张已经用完啦，明天再来找本喵画吧~`;
+      }
+    }
+    const reactMatches = [...strippedReply.matchAll(/(?<!`)<react:([^>]+)>(?!`)/gi)];
+    if (reactMatches.length > 0) {
+      strippedReply = strippedReply.replace(/(?<!`)<react:[^>]+>(?!`)/gi, "").trim();
+      if (relayTarget.targetType === "group") {
+        const conn = resolveOneBotConnection(cfg);
+        const fallbackMsgId = relayTarget.replyToMessageId
+          || relayTarget.batchItems?.[relayTarget.batchItems.length - 1]?.messageId
+          || "";
+        for (const m of reactMatches.slice(0, 3)) {
+          const spec = String(m[1] || "").trim();
+          if (!spec) continue;
+          let targetMsgId = fallbackMsgId;
+          let rawEmoji = spec;
+          if (spec.includes("|")) {
+            const [left, right] = spec.split("|", 2);
+            if (/^-?\d+$/.test(left.trim())) targetMsgId = left.trim();
+            rawEmoji = (right || "").trim();
+          }
+          const emojiId = resolveReactionEmojiId(rawEmoji);
+          if (targetMsgId && emojiId) {
+            setMsgEmojiLike(conn, { messageId: targetMsgId, emojiId, set: true })
+              .then(() => log(`Reacted to msg ${targetMsgId} with emoji ${emojiId}`))
+              .catch((err) => log(`Failed to react msg ${targetMsgId}:`, err?.message || String(err)));
+          }
+        }
+      }
+      if (!strippedReply) {
+        return { replied: true };
       }
     }
     const cleanReply = String(chatKey || "").endsWith(":work")
@@ -1159,6 +1248,10 @@ async function buildBridgePrompt({
     `[QQ_BRIDGE] ${chatKey} isOwner=${isOwner}`,
     ...personaBlock,
   ];
+  if (isOwner && targetType === "private" && !restartNotifiedChats.has(chatKey)) {
+    restartNotifiedChats.add(chatKey);
+    lines.push(`[GATEWAY_RESTARTED at ${GATEWAY_STARTED_TIME_STR}]`);
+  }
 
   // Inject up to maxRecentContextLines preceding chat messages (deduplicated against current batch and earlier turns)
   let seenLogIds = [];
@@ -1699,6 +1792,7 @@ async function handleOwnerSlashCommand(evt, text, cfg, { replyToId = null, image
       }
       groupBuffers.delete(gid);
       groupFollowUpState.delete(gid);
+      groupChimeInState.delete(gid);
     }
     await replyCommandOutput(
       evt,
@@ -1741,6 +1835,14 @@ async function flushGroupBuffer(groupId) {
       isFollowUpTurn = true;
     } else {
       if (fState) groupFollowUpState.delete(groupId);
+      const cState = groupChimeInState.get(groupId);
+      if (!cState || cState.remaining <= 0 || Date.now() > cState.expiresAt) {
+        if (cState) groupChimeInState.delete(groupId);
+        return;
+      }
+      if (activeGroupDispatches.has(groupId)) {
+        return;
+      }
       const chimeInProb = Math.max(0, Math.min(100, Number(cfg.groupChimeInProbability) || 0));
       const chimeInHit = chimeInProb > 0 && (Math.random() * 100 < chimeInProb);
       if (!chimeInHit) {
@@ -1887,6 +1989,10 @@ async function flushGroupBuffer(groupId) {
   // Suspend follow-up window while this turn is inferring so no concurrent follow-up stacks behind it
   if (cfg.requireMentionInGroup) {
     groupFollowUpState.delete(groupId);
+    if (isChimeInTurn) {
+      groupChimeInState.delete(groupId);
+      log(`Group ${groupId} chime-in quota consumed (1/1 within 2h window)`);
+    }
   }
 
   activeGroupDispatches.add(groupId);
@@ -1923,6 +2029,9 @@ async function flushGroupBuffer(groupId) {
         groupFollowUpState.set(groupId, { remaining: nextFollowUpRemaining, expiresAt: Date.now() + FOLLOW_UP_WINDOW_MS });
       } else {
         groupFollowUpState.delete(groupId);
+      }
+      if (dispatchRes?.replied && !isChimeInTurn) {
+        groupChimeInState.set(groupId, { remaining: 1, expiresAt: Date.now() + CHIME_IN_WINDOW_MS });
       }
     }
   } catch (err) {
@@ -2536,6 +2645,18 @@ async function connectLoop() {
     }
     reconnectDelayMs = 2000;
     log("OneBot WebSocket connected.");
+    if (!ownerStartupNotified) {
+      ownerStartupNotified = true;
+      const startCfg = loadConfig();
+      if (startCfg.ownerQQ && !startCfg.dryRun) {
+        sendFormattedQQMessage({
+          targetType: "private",
+          targetId: String(startCfg.ownerQQ),
+          text: `网关已重启就绪（${GATEWAY_STARTED_TIME_STR}）喵~`,
+          isOwner: true,
+        }).catch(() => {});
+      }
+    }
   });
 
   ws.addEventListener("message", async (msg) => {

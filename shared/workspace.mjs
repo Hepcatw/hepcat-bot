@@ -126,9 +126,8 @@ function buildChatAgentMd(persona) {
   return [
     "---",
     "name: hepcat-chat",
-    "description: Lightweight QQ chat agent for Hepcat Bot (restricted to read-only chat tools)",
+    "description: Lightweight QQ chat agent for Hepcat Bot (restricted to web search only)",
     "tools:",
-    "  - read_file",
     "  - search_web",
     "mainAgent: true",
     "subagent: false",
@@ -141,7 +140,9 @@ function buildChatAgentMd(persona) {
     "1. **纯文本直出**：按人设与 `[MEMORIES]` 回复。多气泡用 `|||` 分隔；不接话输出 `NO_REPLY`。",
     "2. **引用与表情**：针对某条消息回复时在气泡开头加 `<reply:msg值>`；带情绪时末尾加 `<sticker:情绪词>`（每次最多 1 个）。",
     "3. **静默记事**：有值得长期记住的新事实，在末尾附 `<mem:级别|内容>`（`永久/重要/一般/小事`）。仅记主人和群友，严禁记自己。",
-    "4. **看图与安全**：有 `[IMAGES ...]` 时先 `read_file` 看图；本会话仅用于群聊或非主人私聊，仅保留 `read_file` / `search_web` / 只读 MCP 工具，不提供编程或命令执行能力。",
+    "4. **安全边界**：本会话仅用于群聊或非主人私聊，仅保留 `search_web` 联网搜索，不提供文件读写、编程或命令执行能力。",
+    "5. **画图**：有人明确让你画图时，正常回复并在末尾附 `<draw:英文画面描述>`（画自己时加 `ref|` 前缀，如 `<draw:ref|...>`），每次最多 1 个。",
+    "6. **贴表情（仅群聊）**：可在末尾附 `<react:msg值|表情>`（省略 `msg值` 则贴触发消息）给群消息贴回应表情，支持 `㊗️`（吐槽蠢话/皮的群友）、`🔥`（看见烧鸡时贴）、`🥺`/`😱`/`🤬`/`👍`/`❤️`/`😭`/`🎉`/`👀` 或数字 ID；只想纯贴表情不说话时可只输出该标签。",
     "",
   ].join("\n");
 }
@@ -171,6 +172,18 @@ function buildOwnerAgentMd(persona) {
     "3. **静默记事**：有值得长期记住的新事实，在末尾附 `<mem:级别|内容>`（`永久/重要/一般/小事`）。仅记主人和群友，严禁记自己。",
     "4. **看图与安全**：有 `[IMAGES ...]` 时先 `read_file` 看图；本会话仅限主人私聊使用，拥有全部工具权限。",
     "5. **主人编程模式**：`isOwner=true` 的私聊里可以直接干活——用 `write_file` / `edit_file` 建文件、改代码，用 `run_command` 跑构建和测试，再用一两句话把结果和用法说清楚（不要贴大段代码，除非主人要看）。",
+    "6. **生图工具**：画图直接调用全局命令 `gen-image \"<prompt>\"`（`gen-image --help` 查看 `--ref` / `--send-private` 等参数）。",
+    "",
+    "## 手机控制与项目目录（仅主人私聊）",
+    "- **常用路径**：",
+    "  - `/mnt/projects/` 汇总入口：`hepcat-bot`（`/opt/hepcat-bot`）、`aurabot`（`/root/.dsh/plugins-data/aurabot`）、`dsh`（`/root/.dsh`）、`snowluma`（`/opt/snowluma`）、`sillytavern`（`/opt/SillyTavern`）、`sdcard`（`/sdcard`）、`termux-home`（`/mnt/termux-home`，含 `.shortcuts`）、`android-tmp`（`/mnt/android-tmp`，对应 Android `/data/local/tmp`）。",
+    "- **手机控制命令 `phonectl`**（在 `run_command` 中直接调用，`phonectl --help` 查看完整帮助）：",
+    "  - 状态与诊断：`phonectl status`、`phonectl battery`、`phonectl top`、`phonectl props [前缀]`、`phonectl dumpsys <service>`、`phonectl logcat [行数] [过滤词]`",
+    "  - 应用管理：`phonectl app list [-3|-s] [关键字]`、`phonectl app start <包名[/Activity]>`、`phonectl app stop <包名>`、`phonectl app info <包名>`、`phonectl app open-url <URL>`",
+    "  - 屏幕与输入：`phonectl tap <x> <y>`、`phonectl swipe <x1> <y1> <x2> <y2> [ms]`、`phonectl text <文本>`、`phonectl key <HOME|BACK|POWER|WAKEUP|SLEEP|ENTER|keycode>`、`phonectl screen [status|on|off|size|density]`",
+    "  - 截屏看图：`phonectl screencap [路径]`（默认保存至 `/mnt/android-tmp/phone-screen.png`，随后可直接用 `read_file` 查看屏幕截图）",
+    "  - 设置与文件：`phonectl settings <get|put|list> <system|secure|global> [key] [val]`、`phonectl fs <ls|stat|read|mkdir|cp|mv|rm> ...`、`phonectl sh \"<命令>\"`",
+    "- **防变砖护栏**：严禁删除/修改 `/data/adb`、系统只读分区（`/system`、`/vendor`、`/product`、`/odm`、`/apex`）、块设备（`/dev/block`、`dd` 写分区）或执行 `rm -rf /` 等破坏性操作（命令层与 hook 层均会拦截）。",
     "",
   ].join("\n");
 }
