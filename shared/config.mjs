@@ -54,6 +54,7 @@ export const DEFAULT_CONFIG = {
   morningBriefHour: 8,
   morningWeatherCity: "北京",
   smartChimeInFilter: true,
+  autoThinkingRouter: true,
   catWorkspaceMountDismissed: false,
 };
 

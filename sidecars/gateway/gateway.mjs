@@ -3,10 +3,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { AcpClient } from "../../shared/acp-client.mjs";
-import { getDataDir, loadConfig, normalizeModelFamily, resolveModelId, resolveOneBotConnection, saveConfig } from "../../shared/config.mjs";
+import { getDataDir, loadConfig, MODEL_PLACEHOLDER_MAP, normalizeModelFamily, resolveModelId, resolveOneBotConnection, saveConfig } from "../../shared/config.mjs";
 import { truncateText as safeTruncate } from "../../shared/md-to-plain.mjs";
 import { downloadInboundImages } from "../../shared/media.mjs";
 import {
@@ -52,6 +52,7 @@ import { isMemoryDistillReady, runMemoryDistillCycle } from "../../shared/memory
 import {
   buildCountdownReport,
   buildMorningBrief,
+  classifyThinkingTier,
   fetchOpenMeteoWeather,
   shouldChimeInWithDeepSeek,
 } from "../../shared/local-extras.mjs";
@@ -269,6 +270,7 @@ const groupNoReplyStickerAt = new Map(); // groupId -> lastSentMs
 const GATEWAY_STARTED_TIME_STR = new Date().toTimeString().slice(0, 8);
 const restartNotifiedChats = new Set(); // chatKey -> notified once after this gateway startup
 let ownerStartupNotified = false;
+let ownerStartupNotifyInFlight = false;
 const activeGroupDispatches = new Set(); // groupId currently running/queued in dispatchToAntigravity
 const processedGroupMsgIds = new Map(); // groupId -> Set<string> (recent dispatched messageIds)
 
@@ -834,13 +836,146 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
   };
 }
 
+const manualTierLocks = new Map(); // chatKey -> { tier: "low"|"medium"|"high", lockedAt: number }
+const onceTierHints = new Map(); // chatKey -> { tier: "low"|"medium"|"high", expiresAt: number }
+const lastRoutedTier = new Map(); // chatKey -> { tier, source, reason, model, at }
+const TIER_CONTEXT_TTL_MS = 15 * 60 * 1000;
+
+function applyTierToModelId(baseModelId, tier, cfg = {}) {
+  const cleanTier = String(tier || "").trim().toLowerCase();
+  const base = String(baseModelId || resolveModelId(cfg) || "").trim();
+  if (!cleanTier || !["low", "medium", "high", "xhigh"].includes(cleanTier)) {
+    return base || resolveModelId(cfg);
+  }
+  for (const [family, table] of Object.entries(MODEL_PLACEHOLDER_MAP)) {
+    if (Object.values(table).includes(base)) {
+      return table[cleanTier] || table.low || base;
+    }
+  }
+  const stripped = base.replace(/-(low|medium|high|xhigh)$/i, "");
+  const normalizedFamily = normalizeModelFamily(stripped || cfg?.modelFamily || "gemini-4-neon");
+  const mapped = MODEL_PLACEHOLDER_MAP[normalizedFamily]?.[cleanTier];
+  if (mapped) return mapped;
+  return `${stripped || normalizedFamily}-${cleanTier}`;
+}
+
 function resolveChatModelId(cfg, chatKey) {
   const override = cfg?.chatModels && chatKey ? cfg.chatModels[chatKey] : "";
   if (override && typeof override === "string") return override.trim();
   return resolveModelId(cfg);
 }
 
-async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null, { isRestricted = false, isOwner = false, source = "chat", imagePaths = [] } = {}) {
+function buildRouterRecentContext(chatKey, currentMessageIds = [], currentUserText = "", ownerQQ = "") {
+  try {
+    let rows = getRecentChatLog(chatKey, 10) || [];
+    if (String(chatKey || "").endsWith(":work")) {
+      const baseRows = getRecentChatLog(String(chatKey).replace(/:work$/, ""), 10) || [];
+      const mergedById = new Map();
+      for (const r of [...baseRows, ...rows]) {
+        if (r && r.id != null) mergedById.set(r.id, r);
+      }
+      rows = [...mergedById.values()].sort((a, b) => Number(a.id || 0) - Number(b.id || 0));
+    }
+    if (!rows || rows.length === 0) return "";
+    const msgIdSet = new Set((currentMessageIds || []).map((id) => String(id || "")).filter(Boolean));
+    const currentLines = new Set(
+      String(currentUserText || "")
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    );
+    const preceding = [];
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i];
+      const mid = String(r.message_id || "");
+      const txt = String(r.text || "").trim();
+      if (!txt || txt.startsWith("/")) continue;
+      if (preceding.length === 0 && ((mid && msgIdSet.has(mid)) || currentLines.has(txt))) {
+        continue;
+      }
+      preceding.unshift(r);
+      if (preceding.length >= 3) break;
+    }
+    return preceding
+      .map((r) => {
+        const sid = String(r.sender_id || "");
+        const isSelfMsg = sid === "bot" || sid === "self" || (selfId && sid === String(selfId));
+        const who = isSelfMsg
+          ? "小基米"
+          : (ownerQQ && sid === String(ownerQQ) ? "老大" : (r.sender_name || sid));
+        const txt = String(r.text || "").replace(/\s+/g, " ").trim().slice(0, 110);
+        return `${who}: ${txt}`;
+      })
+      .join("\n");
+  } catch {
+    return "";
+  }
+}
+
+async function resolveTurnModelWithRouter(cfg, chatKey, isOwnerPrivate, routeHint = null) {
+  const baseModel = resolveChatModelId(cfg, chatKey);
+  if (!isOwnerPrivate) {
+    return { model: baseModel, routed: null };
+  }
+
+  const lock = manualTierLocks.get(chatKey);
+  if (lock?.tier) {
+    const model = applyTierToModelId(baseModel, lock.tier, cfg);
+    const routed = { tier: lock.tier, source: "manual_lock", reason: "locked", model, at: Date.now() };
+    lastRoutedTier.set(chatKey, routed);
+    return { model, routed };
+  }
+
+  const once = onceTierHints.get(chatKey);
+  if (once) {
+    onceTierHints.delete(chatKey);
+    if (once.tier && Date.now() <= once.expiresAt) {
+      const model = applyTierToModelId(baseModel, once.tier, cfg);
+      const routed = { tier: once.tier, source: "model_once_hint", reason: "next_turn_hint", model, at: Date.now() };
+      lastRoutedTier.set(chatKey, routed);
+      log(`Thinking router ${chatKey}: ${once.tier} via model_once_hint -> ${model}`);
+      return { model, routed };
+    }
+  }
+
+  if (cfg.autoThinkingRouter === false || !routeHint) {
+    return { model: baseModel, routed: null };
+  }
+
+  const prev = lastRoutedTier.get(chatKey);
+  const prevTier = prev && (Date.now() - prev.at <= TIER_CONTEXT_TTL_MS) ? prev.tier : "";
+  const isWorkMode = String(chatKey || "").endsWith(":work");
+  const recentContext = routeHint.isPoke
+    ? ""
+    : buildRouterRecentContext(chatKey, routeHint.messageIds, routeHint.userText, cfg.ownerQQ);
+
+  const decision = await classifyThinkingTier(
+    {
+      userText: routeHint.userText || "",
+      quotedText: routeHint.quotedText || "",
+      recentContext,
+      isPoke: Boolean(routeHint.isPoke),
+      hasImages: Boolean(routeHint.hasImages),
+      isWorkMode,
+      prevTier,
+    },
+    cfg,
+  );
+  const model = applyTierToModelId(baseModel, decision.tier, cfg);
+  const routed = {
+    tier: decision.tier,
+    source: decision.source,
+    reason: decision.reason,
+    model,
+    elapsedMs: decision.elapsedMs,
+    at: Date.now(),
+  };
+  lastRoutedTier.set(chatKey, routed);
+  log(`Thinking router ${chatKey}: ${decision.tier} via ${decision.source} (${decision.reason}) -> ${model} (${decision.elapsedMs}ms)`);
+  return { model, routed };
+}
+
+async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null, { isRestricted = false, isOwner = false, source = "chat", imagePaths = [], routeHint = null } = {}) {
   const myGen = getChatGen(chatKey);
   return enqueueChat(chatKey, async () => {
     if (getChatGen(chatKey) !== myGen) return { replied: false };
@@ -849,7 +984,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     const isOwnerPrivate = Boolean(isOwner && !isRestricted && String(chatKey || "").startsWith("private:"));
     const scopeRestricted = !isOwnerPrivate;
     const turnTimeoutMs = isOwnerPrivate ? OWNER_TURN_TIMEOUT_MS : DEFAULT_TURN_TIMEOUT_MS;
-    const model = resolveChatModelId(cfg, chatKey);
+    const { model } = await resolveTurnModelWithRouter(cfg, chatKey, isOwnerPrivate, routeHint);
     const persona = getPersona(cfg.activePersona || "default");
     try { syncCatWorkspace(persona); } catch {}
     const personaStamp = computePersonaStamp(persona);
@@ -1038,6 +1173,9 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     const cleanReplyCandidate = String(reply?.text || "").trim();
     const isSilentReply = !reply?.alreadySentViaTool && (!cleanReplyCandidate || cleanReplyCandidate === "NO_REPLY" || /^NO_REPLY\b/.test(cleanReplyCandidate));
     if (!reply?.aborted && !reply?.timedOut) {
+      if (isOwnerPrivate && !restartNotifiedChats.has(chatKey)) {
+        restartNotifiedChats.add(chatKey);
+      }
       const u = reply?.usage;
       const dur = Number(reply?.durationMs) || (Date.now() - turnStartedAt);
       if (u && u.totalTokens > 0) {
@@ -1095,9 +1233,13 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         if (gid && now - lastAt >= NO_REPLY_STICKER_COOLDOWN_MS) {
           groupNoReplyStickerAt.set(gid, now);
           const conn = resolveOneBotConnection(cfg);
-          sendGroupMsg(conn, gid, [buildImageSegment(NO_REPLY_STICKER_PATH)]).then(() => {
+          const stickerUri = pathToFileURL(NO_REPLY_STICKER_PATH).href;
+          sendGroupMsg(conn, gid, buildImageSegment(stickerUri)).then(() => {
             log(`Sent NO_REPLY eat-melon sticker to group:${gid}`);
           }).catch((err) => {
+            if (groupNoReplyStickerAt.get(gid) === now) {
+              groupNoReplyStickerAt.delete(gid);
+            }
             log(`Failed to send NO_REPLY eat-melon sticker to group:${gid}:`, err?.message || String(err));
           });
         }
@@ -1110,6 +1252,21 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     const isPlaceholderDraw = !drawPromptCheck || drawPromptCheck.length < 2 || /^(画面描述|描述|prompt|desc)$/i.test(drawPromptCheck);
     const drawSpec = isPlaceholderDraw ? "" : rawDrawSpec;
     let strippedReply = drawSpec ? rawCleanReply.replace(/(?<!`)<draw:[^>]+>(?!`)/gi, "").trim() : rawCleanReply;
+    const thinkMatch = strippedReply.match(/(?<!`)<think:(low|medium|high|auto|default)>(?!`)/i);
+    if (thinkMatch) {
+      strippedReply = strippedReply.replace(/(?<!`)<think:(?:low|medium|high|auto|default)>(?!`)/gi, "").trim();
+      if (isOwnerPrivate) {
+        const tier = thinkMatch[1].toLowerCase();
+        if (tier === "auto" || tier === "default") {
+          manualTierLocks.delete(chatKey);
+          onceTierHints.delete(chatKey);
+          log(`Dynamic thinking tier reset to auto for ${chatKey}`);
+        } else {
+          onceTierHints.set(chatKey, { tier, expiresAt: Date.now() + TIER_CONTEXT_TTL_MS });
+          log(`Dynamic next-turn thinking hint for ${chatKey} -> ${tier}`);
+        }
+      }
+    }
     if (drawSpec) {
       const triggerUserId = relayTarget.atUserId
         || relayTarget.batchItems?.[relayTarget.batchItems.length - 1]?.senderId
@@ -1249,7 +1406,6 @@ async function buildBridgePrompt({
     ...personaBlock,
   ];
   if (isOwner && targetType === "private" && !restartNotifiedChats.has(chatKey)) {
-    restartNotifiedChats.add(chatKey);
     lines.push(`[GATEWAY_RESTARTED at ${GATEWAY_STARTED_TIME_STR}]`);
   }
 
@@ -1567,6 +1723,8 @@ async function handleOwnerSlashCommand(evt, text, cfg, { replyToId = null, image
       const fam = normalizeModelFamily(parts[1]);
       const patch = { modelFamily: fam };
       if (parts[2]) patch.thinkingLevel = parts[2];
+      manualTierLocks.delete(targetKey);
+      onceTierHints.delete(targetKey);
       const updated = saveConfig({ ...cfg, ...patch });
       await replyCommandOutput(evt, `已切换全局默认模型为: ${updated.modelFamily} (${updated.thinkingLevel}) -> ${resolveModelId(updated)}`);
       return true;
@@ -1574,6 +1732,8 @@ async function handleOwnerSlashCommand(evt, text, cfg, { replyToId = null, image
     if (parts[0] === "default" || parts[0] === "reset") {
       const chatModels = { ...(cfg.chatModels || {}) };
       delete chatModels[targetKey];
+      manualTierLocks.delete(targetKey);
+      onceTierHints.delete(targetKey);
       const updated = saveConfig({ ...cfg, chatModels });
       await replyCommandOutput(evt, `当前会话（${targetKey}）已恢复跟随全局模型：${resolveModelId(updated)}`);
       return true;
@@ -1582,8 +1742,60 @@ async function handleOwnerSlashCommand(evt, text, cfg, { replyToId = null, image
     const fam = normalizeModelFamily(rawFam);
     const resolved = resolveModelId({ ...cfg, modelFamily: fam, thinkingLevel: lvl || cfg.thinkingLevel });
     const chatModels = { ...(cfg.chatModels || {}), [targetKey]: resolved };
+    manualTierLocks.delete(targetKey);
+    onceTierHints.delete(targetKey);
     saveConfig({ ...cfg, chatModels });
     await replyCommandOutput(evt, `已为当前会话（${targetKey}）单独切换模型为: ${resolved}（不影响其他会话；发 /model default 恢复全局）`);
+    return true;
+  }
+  if (cmd === "/think" || cmd === "/tier") {
+    if (evt.message_type === "group") {
+      await replyCommandOutput(evt, "思考档位自动路由和 /think 锁档目前仅对主人私聊生效喵~（群聊切模型请用 /model）");
+      return true;
+    }
+    const targetKey = getOwnerPrivateChatKey(evt.user_id, Boolean(cfg.ownerQQ && String(evt.user_id) === String(cfg.ownerQQ)));
+    const sub = String(arg || "").trim().toLowerCase();
+    if (!sub || sub === "status") {
+      const enabled = cfg.autoThinkingRouter !== false;
+      const lock = manualTierLocks.get(targetKey);
+      const last = lastRoutedTier.get(targetKey);
+      const lines = [
+        `思考档位路由状态（${targetKey}）：`,
+        `· 自动前置路由：${enabled ? "开启" : "关闭"}`,
+        `· 手动锁档：${lock ? lock.tier : "无（自动）"}`,
+        `· 基准模型：${resolveChatModelId(cfg, targetKey)}`,
+      ];
+      if (last) {
+        lines.push(`· 上轮结果：${last.tier} -> ${last.model}（${last.source}: ${last.reason}）`);
+      }
+      lines.push("用法：/think auto | low | medium | high | on | off");
+      await replyCommandOutput(evt, lines.join("\n"));
+      return true;
+    }
+    if (sub === "auto" || sub === "default" || sub === "unlock") {
+      manualTierLocks.delete(targetKey);
+      onceTierHints.delete(targetKey);
+      await replyCommandOutput(evt, `已解除 ${targetKey} 的手动锁档，恢复自动前置路由喵~`);
+      return true;
+    }
+    if (sub === "on" || sub === "enable") {
+      saveConfig({ ...cfg, autoThinkingRouter: true });
+      await replyCommandOutput(evt, "已开启主人私聊自动思考档位前置路由喵~");
+      return true;
+    }
+    if (sub === "off" || sub === "disable") {
+      saveConfig({ ...cfg, autoThinkingRouter: false });
+      await replyCommandOutput(evt, "已关闭自动思考档位前置路由（将固定使用当前基准模型）。");
+      return true;
+    }
+    if (sub === "low" || sub === "medium" || sub === "high") {
+      manualTierLocks.set(targetKey, { tier: sub, lockedAt: Date.now() });
+      onceTierHints.delete(targetKey);
+      const nextModel = applyTierToModelId(resolveChatModelId(cfg, targetKey), sub, cfg);
+      await replyCommandOutput(evt, `已手动锁定 ${targetKey} 思考档位为 ${sub}（${nextModel}）；发 /think auto 恢复自动路由喵~`);
+      return true;
+    }
+    await replyCommandOutput(evt, "用法：/think [status|auto|low|medium|high|on|off]");
     return true;
   }
   if (cmd === "/记忆" || cmd === "/memories") {
@@ -1780,6 +1992,8 @@ async function handleOwnerSlashCommand(evt, text, cfg, { replyToId = null, image
       : getOwnerPrivateChatKey(evt.user_id, Boolean(cfg.ownerQQ && String(evt.user_id) === String(cfg.ownerQQ)));
     const oldConvId = getChatSession(targetKey)?.conversationId;
     const deleted = deleteChatSession(targetKey);
+    onceTierHints.delete(targetKey);
+    lastRoutedTier.delete(targetKey);
     abortChatInFlight(targetKey);
     if (oldConvId) {
       cleanupOldConversation(oldConvId).catch(() => {});
@@ -2041,6 +2255,111 @@ async function flushGroupBuffer(groupId) {
   }
 }
 
+function enqueuePrivateBufferedItem(senderId, item, cfg) {
+  const list = privateBuffers.get(senderId) || [];
+  if (item.isPoke && list.length > 0 && list[list.length - 1]?.isPoke && list[list.length - 1]?.basePokeText === item.text) {
+    const prev = list[list.length - 1];
+    prev.pokeCount = (prev.pokeCount || 1) + 1;
+    prev.text = `${prev.basePokeText.replace(/\]$/, "")} x${prev.pokeCount}]`;
+  } else {
+    list.push(item.isPoke ? { ...item, basePokeText: item.text, pokeCount: 1 } : item);
+  }
+  privateBuffers.set(senderId, list);
+  if (privateTimers.has(senderId)) {
+    clearTimeout(privateTimers.get(senderId));
+    privateTimers.delete(senderId);
+  }
+  const flushPrivate = async () => {
+    privateTimers.delete(senderId);
+    const items = privateBuffers.get(senderId);
+    privateBuffers.delete(senderId);
+    if (!items || !items.length) return;
+    const latestCfg = loadConfig();
+    const latestIsOwner = Boolean(latestCfg.ownerQQ && String(senderId) === String(latestCfg.ownerQQ));
+    if (!latestIsOwner && !latestCfg.allowPrivateNonOwner) return;
+    const pChatKey = getOwnerPrivateChatKey(senderId, latestIsOwner);
+    const allPokes = items.every((it) => Boolean(it.isPoke));
+    try {
+      const { extraContext, quotedText, imagePaths } = allPokes
+        ? { extraContext: "", quotedText: "", imagePaths: [] }
+        : await resolveExtraContext(items, latestCfg, { isGroup: false });
+      if (!latestIsOwner && !allPokes && isSafetyAuditReady(latestCfg)) {
+        const combinedText = items.map((it) => it.text).filter(Boolean).join("\n");
+        const auditInput = quotedText ? `${combinedText}\n[QUOTED]\n${quotedText}` : combinedText;
+        const audit = await auditWithDeepSeek(auditInput, latestCfg, imagePaths);
+        if (audit.blocked) {
+          if (audit.category !== "audit_error") {
+            const oldSess = getChatSession(pChatKey);
+            if (oldSess?.conversationId) {
+              cleanupOldConversation(oldSess.conversationId).catch(() => {});
+              deleteChatSession(pChatKey);
+            }
+            try {
+              purgeChatLogMessages(pChatKey, items.map((it) => it.messageId).filter(Boolean), [senderId]);
+            } catch {}
+            notifyOwnerSafetyAuditAlert(latestCfg, {
+              chatKey: pChatKey,
+              suspects: items.map((it) => ({ senderId: it.senderId, senderName: it.senderName, text: it.text })),
+              category: audit.category,
+              reason: audit.reason,
+              preview: auditInput,
+            }).catch(() => {});
+          }
+          log(`DeepSeek audit blocked ${pChatKey} (category=${audit.category}, reason=${audit.reason})`);
+          return;
+        }
+      }
+      const routeItems = allPokes ? items : items.filter((it) => !it.isPoke);
+      await dispatchToAntigravity(
+        pChatKey,
+        ({ includePersona, persona, personaUpdated, convId }) =>
+          buildBridgePrompt({
+            chatKey: pChatKey,
+            targetType: "private",
+            targetId: senderId,
+            isOwner: latestIsOwner,
+            ownerQQ: latestCfg.ownerQQ,
+            botName: latestCfg.botName,
+            items,
+            includePersona,
+            persona,
+            personaUpdated,
+            extraContext,
+            convId,
+          }),
+        {
+          targetType: "private",
+          targetId: senderId,
+          batchItems: items,
+        },
+        {
+          isRestricted: !latestIsOwner,
+          isOwner: latestIsOwner,
+          source: allPokes ? "poke" : "chat",
+          imagePaths,
+          routeHint: {
+            userText: routeItems.map((it) => it.text).filter(Boolean).join("\n"),
+            quotedText,
+            messageIds: routeItems.map((it) => it.messageId).filter(Boolean),
+            isPoke: allPokes,
+            hasImages: imagePaths.length > 0,
+          },
+        },
+      );
+    } catch (err) {
+      log(`Failed to dispatch private ${senderId}:`, err?.message || String(err));
+    }
+  };
+  const cfgDelay = Math.max(0, Number.isFinite(Number(cfg.privateDebounceMs)) ? Number(cfg.privateDebounceMs) : 5000);
+  const allPokesNow = list.every((it) => Boolean(it.isPoke));
+  const delay = allPokesNow ? Math.max(2000, Math.min(cfgDelay || 2500, 3000)) : cfgDelay;
+  if (delay === 0 || list.length >= MAX_PRIVATE_BATCH_ITEMS) {
+    flushPrivate().catch(() => {});
+  } else {
+    privateTimers.set(senderId, setTimeout(() => { flushPrivate().catch(() => {}); }, delay));
+  }
+}
+
 async function handleOneBotEvent(evt) {
   if (!evt || typeof evt !== "object") return;
   if (evt.post_type === "meta_event") return;
@@ -2140,19 +2459,46 @@ async function handleOneBotEvent(evt) {
         return;
       }
 
+      const extractPokeText = (e) => {
+        if (Array.isArray(e?.raw_info) && e.raw_info.length > 0) {
+          const parts = e.raw_info
+            .map((seg) => (seg && typeof seg === "object" && seg.txt ? String(seg.txt).trim() : ""))
+            .filter(Boolean);
+          if (parts.length > 0) return `[${parts.join("")}]`;
+        }
+        const act = String(e?.action || "").trim();
+        const suf = String(e?.suffix || "").trim();
+        if (act || suf) return `[${act || "戳了戳"}你${suf}]`;
+        return "[戳了戳你]";
+      };
+      const pokeText = extractPokeText(evt);
+
       if (groupId) {
         const list = groupBuffers.get(groupId) || [];
         list.push({
           messageId: "",
           senderId,
           senderName: senderId,
-          text: "[戳了戳你]",
+          text: pokeText,
           mentionedSelf: true,
           replyToId: null,
         });
         groupBuffers.set(groupId, list);
         if (groupTimers.has(groupId)) clearTimeout(groupTimers.get(groupId));
         groupTimers.set(groupId, setTimeout(() => flushGroupBuffer(groupId), Math.max(500, cfg.groupDebounceMs || 3000)));
+      } else {
+        const pokeItem = {
+          messageId: "",
+          senderId,
+          senderName: isOwner ? "老大" : senderId,
+          text: pokeText,
+          mentionedSelf: true,
+          replyToId: null,
+          images: [],
+          forwardIds: [],
+          isPoke: true,
+        };
+        enqueuePrivateBufferedItem(senderId, pokeItem, cfg);
       }
     }
     return;
@@ -2344,92 +2690,21 @@ async function handleOneBotEvent(evt) {
     if (!isOwner && !cfg.allowPrivateNonOwner) {
       return;
     }
-    const list = privateBuffers.get(senderId) || [];
-    list.push({
-      messageId: evt.message_id ? String(evt.message_id) : "",
+    enqueuePrivateBufferedItem(
       senderId,
-      senderName,
-      text,
-      mentionedSelf: true,
-      replyToId,
-      images,
-      forwardIds,
-    });
-    privateBuffers.set(senderId, list);
-    if (privateTimers.has(senderId)) {
-      clearTimeout(privateTimers.get(senderId));
-      privateTimers.delete(senderId);
-    }
-    const flushPrivate = async () => {
-      privateTimers.delete(senderId);
-      const items = privateBuffers.get(senderId);
-      privateBuffers.delete(senderId);
-      if (!items || !items.length) return;
-      const latestCfg = loadConfig();
-      const latestIsOwner = Boolean(latestCfg.ownerQQ && String(senderId) === String(latestCfg.ownerQQ));
-      if (!latestIsOwner && !latestCfg.allowPrivateNonOwner) return;
-      const pChatKey = getOwnerPrivateChatKey(senderId, latestIsOwner);
-      try {
-        const { extraContext, quotedText, imagePaths } = await resolveExtraContext(items, latestCfg, { isGroup: false });
-        if (!latestIsOwner && isSafetyAuditReady(latestCfg)) {
-          const combinedText = items.map((it) => it.text).filter(Boolean).join("\n");
-          const auditInput = quotedText ? `${combinedText}\n[QUOTED]\n${quotedText}` : combinedText;
-          const audit = await auditWithDeepSeek(auditInput, latestCfg, imagePaths);
-          if (audit.blocked) {
-            if (audit.category !== "audit_error") {
-              const oldSess = getChatSession(pChatKey);
-              if (oldSess?.conversationId) {
-                cleanupOldConversation(oldSess.conversationId).catch(() => {});
-                deleteChatSession(pChatKey);
-              }
-              try {
-                purgeChatLogMessages(pChatKey, items.map((it) => it.messageId).filter(Boolean), [senderId]);
-              } catch {}
-              notifyOwnerSafetyAuditAlert(latestCfg, {
-                chatKey: pChatKey,
-                suspects: items.map((it) => ({ senderId: it.senderId, senderName: it.senderName, text: it.text })),
-                category: audit.category,
-                reason: audit.reason,
-                preview: auditInput,
-              }).catch(() => {});
-            }
-            log(`DeepSeek audit blocked ${pChatKey} (category=${audit.category}, reason=${audit.reason})`);
-            return;
-          }
-        }
-        await dispatchToAntigravity(
-          pChatKey,
-          ({ includePersona, persona, personaUpdated, convId }) =>
-            buildBridgePrompt({
-              chatKey: pChatKey,
-              targetType: "private",
-              targetId: senderId,
-              isOwner: latestIsOwner,
-              ownerQQ: latestCfg.ownerQQ,
-              botName: latestCfg.botName,
-              items,
-              includePersona,
-              persona,
-              personaUpdated,
-              extraContext,
-              convId,
-            }),
-          {
-            targetType: "private",
-            targetId: senderId,
-          },
-          { isRestricted: !latestIsOwner, isOwner: latestIsOwner, imagePaths },
-        );
-      } catch (err) {
-        log(`Failed to dispatch private ${senderId}:`, err?.message || String(err));
-      }
-    };
-    const delay = Math.max(0, Number.isFinite(Number(cfg.privateDebounceMs)) ? Number(cfg.privateDebounceMs) : 5000);
-    if (delay === 0 || list.length >= MAX_PRIVATE_BATCH_ITEMS) {
-      flushPrivate().catch(() => {});
-    } else {
-      privateTimers.set(senderId, setTimeout(() => { flushPrivate().catch(() => {}); }, delay));
-    }
+      {
+        messageId: evt.message_id ? String(evt.message_id) : "",
+        senderId,
+        senderName,
+        text,
+        mentionedSelf: true,
+        replyToId,
+        images,
+        forwardIds,
+        isPoke: false,
+      },
+      cfg,
+    );
     return;
   }
 
@@ -2645,8 +2920,8 @@ async function connectLoop() {
     }
     reconnectDelayMs = 2000;
     log("OneBot WebSocket connected.");
-    if (!ownerStartupNotified) {
-      ownerStartupNotified = true;
+    if (!ownerStartupNotified && !ownerStartupNotifyInFlight) {
+      ownerStartupNotifyInFlight = true;
       const startCfg = loadConfig();
       if (startCfg.ownerQQ && !startCfg.dryRun) {
         sendFormattedQQMessage({
@@ -2654,7 +2929,13 @@ async function connectLoop() {
           targetId: String(startCfg.ownerQQ),
           text: `网关已重启就绪（${GATEWAY_STARTED_TIME_STR}）喵~`,
           isOwner: true,
-        }).catch(() => {});
+        }).then((res) => {
+          if (res?.ok) ownerStartupNotified = true;
+        }).catch(() => {}).finally(() => {
+          ownerStartupNotifyInFlight = false;
+        });
+      } else {
+        ownerStartupNotifyInFlight = false;
       }
     }
   });

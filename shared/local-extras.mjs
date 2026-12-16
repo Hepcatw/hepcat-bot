@@ -225,3 +225,184 @@ export async function shouldChimeInWithDeepSeek(messagesText, cfg = {}) {
     return { checked: false, chimeIn: false, reason: `error: ${err?.message || err}` };
   }
 }
+
+const THINKING_ROUTER_SYSTEM_PROMPT = [
+  "你是主人私聊AI助手的思考档位路由器。根据最近对话、引用内容和当前消息，为本轮回复选择最合适的思考档位：",
+  "- low：日常闲聊、撒娇斗嘴、开玩笑、发图吐槽、画图请求、纯情绪回应、简短寒暄、简单手机操作（如看电量/截屏）。",
+  "- medium：一般技术讨论、方案对比、总结整理、多步查资料、轻度改配置或中等复杂度分析。",
+  "- high：写/改代码、修bug、排障查日志、深度审查方案或代码漏洞、复杂架构设计、多文件改动、以及上一轮正在做高难技术任务时主人发的简短继续/执行指令（如“开搞”“改吧”“继续”“行”“试试看”）。",
+  '只输出纯 JSON：{"tier":"low"|"medium"|"high","reason":"10字内理由"}',
+].join("\n");
+
+const HARD_TECH_FILE_RE = /(?:```|\/(?:opt|root|etc|mnt|var|usr|home|tmp|data|sdcard)\/[^\s]+|\b[\w.-]+\.(?:mjs|cjs|js|ts|tsx|jsx|py|sh|json|sql|ya?ml|toml|conf|ini|go|rs|java|cpp|c|h|md|css|html|vue|svelte|log)\b)/i;
+const HARD_TECH_ACTION_RE = /(?:(?:写|改|修|重构|优化|审查|评审|排查|调试|分析|设计|实现|加个|加上|新增|删掉|移除|检查|补上|重写).{0,8}(?:代码|脚本|函数|接口|插件|网关|路由|配置|bug|报错|错误|异常|日志|逻辑|方案|功能|命令|架构|内存|sql|数据库|正则|提示词|钩子|hook|acp|api)|(?:查|看|翻).{0,6}(?:日志|报错|源码|代码|进程|端口|内存|配置|堆栈|trace)|(?:推|push|同步|发).{0,6}(?:github|release|tag|仓库|git)|(?:高档位|切(?:成|到|换)?\s*high|开(?:成|到)?\s*high|深度思考|仔细想想|认真分析)|\b(?:git\s+(?:push|pull|commit|diff|status|merge|rebase)|npm\s+|pnpm\s+|node\s+|systemctl|docker|phonectl|curl\s+-|grep\s+-|traceback|stack\s*trace|failed_precondition|econnrefused|syntaxerror|typeerror|referenceerror)\b)/i;
+const PURE_DRAW_RE = /^(?:帮我|给我|请|再)?画(?:一张|个|幅|一下|点)?/i;
+const PURE_CHAT_SHORT_RE = /^(?:早|早安|早上好|晚安|午安|睡了|睡觉|摸摸|贴贴|抱抱|蹭蹭|亲亲|拍拍|揉揉|哈哈+|嘿嘿+|嘻嘻+|呜呜+|啊啊+|嗯+|哦+|好耶|收到|好哒|好的|猪|笨蛋|小笨猫|猫猫|小基米|在吗|在不在|来啦|来了|唉|哎|无语|笑死|草|离谱|何意味|牛逼|nb|666|ok|okay|nice|good|bye|拜拜|撒花|辛苦了|谢啦|谢谢|谢谢喵|爱你|么么哒)$/i;
+const CONTINUATION_HINT_RE = /(?:开搞|开干|动手|改吧|写吧|修吧|继续|接着|试试|试一下|看看|咋回事|怎么回事|为什么|怎么改|怎么弄|行吧|可以|走起|安排|搞起|推吧|重启|测一下|跑一下)/i;
+
+function normalizeTierValue(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "high" || s === "medium" || s === "low") return s;
+  return "";
+}
+
+function stripPlaceholdersForRoute(text) {
+  return String(text || "")
+    .replace(/\[(?:图片|语音|视频|文件|表情|商城表情|动画表情|戳一戳)(?::[^\]]*)?\]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export async function classifyThinkingTier(
+  {
+    userText = "",
+    quotedText = "",
+    recentContext = "",
+    isPoke = false,
+    hasImages = false,
+    isWorkMode = false,
+    prevTier = "",
+  } = {},
+  cfg = {},
+) {
+  const startedAt = Date.now();
+  const cleanUser = stripPlaceholdersForRoute(userText);
+  const cleanQuoted = stripPlaceholdersForRoute(quotedText);
+  const combinedForTech = cleanQuoted ? `${cleanUser}\n${cleanQuoted}` : cleanUser;
+  const fallbackTier = isWorkMode ? "medium" : "low";
+
+  // 0. Pure poke fast-path (0ms, 0 token)
+  if (isPoke) {
+    return { tier: "low", source: "rule:poke", reason: "poke", elapsedMs: Date.now() - startedAt };
+  }
+
+  // 1. Explicit hard-tech / coding / debugging fast-path (0ms, 0 token)
+  const cleanUserNoUrls = cleanUser.replace(/https?:\/\/\S+/gi, " ");
+  const cleanQuotedNoUrls = cleanQuoted.replace(/https?:\/\/\S+/gi, " ");
+  if (HARD_TECH_FILE_RE.test(cleanUserNoUrls) || HARD_TECH_ACTION_RE.test(cleanUser)) {
+    return { tier: "high", source: "rule:hard_tech", reason: "code_or_ops_keyword", elapsedMs: Date.now() - startedAt };
+  }
+  if (cleanQuoted && (HARD_TECH_FILE_RE.test(cleanQuotedNoUrls) || HARD_TECH_ACTION_RE.test(cleanQuoted)) && CONTINUATION_HINT_RE.test(cleanUser)) {
+    return { tier: "high", source: "rule:quoted_tech", reason: "quoted_tech_followup", elapsedMs: Date.now() - startedAt };
+  }
+
+  // 2. Strict low fast-path (0ms, 0 token): only when NOT in work mode, NOT right after high, and no quoted text
+  const safeForFastLow = !isWorkMode && prevTier !== "high" && !cleanQuoted;
+  if (safeForFastLow) {
+    if (!cleanUser && hasImages) {
+      return { tier: "low", source: "rule:image_only", reason: "image_only_casual", elapsedMs: Date.now() - startedAt };
+    }
+    const strippedPunct = cleanUser.replace(/[\s~～!！?？.。…·,，、'"“”‘’()（）\[\]【】<>《》\-—_]+/g, "");
+    if (!strippedPunct || PURE_CHAT_SHORT_RE.test(strippedPunct)) {
+      return { tier: "low", source: "rule:casual_short", reason: "casual_chatter", elapsedMs: Date.now() - startedAt };
+    }
+    if (PURE_DRAW_RE.test(cleanUser) && !HARD_TECH_ACTION_RE.test(combinedForTech)) {
+      return { tier: "low", source: "rule:draw", reason: "draw_request", elapsedMs: Date.now() - startedAt };
+    }
+  }
+
+  // 3. Ambiguous / context-dependent -> DeepSeek semantic router
+  if (!isDeepSeekFilterReady(cfg)) {
+    return { tier: fallbackTier, source: "fallback:no_deepseek", reason: "deepseek_not_ready", elapsedMs: Date.now() - startedAt };
+  }
+
+  const endpoint = buildChatCompletionsUrl(cfg.safetyAuditBaseUrl);
+  const apiKey = String(cfg?.safetyAuditApiKey || "").trim();
+  const model = String(cfg.safetyAuditModel || "deepseek-chat").trim() || "deepseek-chat";
+  const isOfficialDeepSeek = /^https:\/\/api\.deepseek\.com\b/i.test(endpoint);
+  const headers = { "Content-Type": "application/json" };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+  const sections = [];
+  if (isWorkMode) sections.push("[模式] 工作模式（偏重技术与执行）");
+  if (prevTier) sections.push(`[上轮档位] ${prevTier}`);
+  if (recentContext) sections.push(`[最近对话]\n${String(recentContext).slice(0, 420)}`);
+  if (cleanQuoted) sections.push(`[引用消息]\n${cleanQuoted.slice(0, 180)}`);
+  const userDesc = cleanUser
+    ? `${cleanUser.slice(0, 320)}${hasImages ? " (附带图片)" : ""}`
+    : (hasImages ? "(仅发送图片，无文字)" : String(userText || "").slice(0, 120));
+  sections.push(`[当前消息]\n${userDesc}`);
+
+  const reqBody = {
+    model,
+    temperature: 0,
+    max_tokens: 48,
+    messages: [
+      { role: "system", content: THINKING_ROUTER_SYSTEM_PROMPT },
+      { role: "user", content: sections.join("\n") },
+    ],
+  };
+  if (isOfficialDeepSeek) {
+    reqBody.response_format = { type: "json_object" };
+  } else {
+    reqBody.reasoning_effort = "none";
+  }
+
+  const postOnce = async () => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3500);
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(reqBody),
+        signal: ctrl.signal,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.json();
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  try {
+    let data;
+    try {
+      data = await postOnce();
+    } catch (firstErr) {
+      if (isLocalUrl(cfg.safetyAuditBaseUrl) && cfg.safetyAuditAutoStartScript) {
+        const started = await ensureLocalAuditProxy(cfg);
+        if (started) data = await postOnce();
+        else throw firstErr;
+      } else {
+        throw firstErr;
+      }
+    }
+    const raw = String(data?.choices?.[0]?.message?.content || "").trim();
+    let tier = "";
+    let reason = "";
+    const jsonMatch = raw.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      try {
+        const parsed = JSON.parse(jsonMatch[0]);
+        tier = normalizeTierValue(parsed?.tier);
+        reason = String(parsed?.reason || "").trim();
+      } catch {}
+    }
+    if (!tier) {
+      const wordMatch = raw.match(/\b(high|medium|low)\b/i);
+      if (wordMatch) tier = normalizeTierValue(wordMatch[1]);
+    }
+    if (!tier) {
+      return {
+        tier: prevTier === "high" || isWorkMode ? "medium" : "low",
+        source: "fallback:parse",
+        reason: `unparsed:${raw.slice(0, 30)}`,
+        elapsedMs: Date.now() - startedAt,
+      };
+    }
+    return {
+      tier,
+      source: `deepseek:${model}`,
+      reason: reason || "classified",
+      elapsedMs: Date.now() - startedAt,
+    };
+  } catch (err) {
+    return {
+      tier: prevTier === "high" || isWorkMode ? "medium" : "low",
+      source: "fallback:error",
+      reason: String(err?.message || err).slice(0, 40),
+      elapsedMs: Date.now() - startedAt,
+    };
+  }
+}
