@@ -5,10 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { AcpClient } from "../../shared/acp-client.mjs";
+import { AcpClient, MAX_INLINE_VIDEO_BYTES } from "../../shared/acp-client.mjs";
 import { getDataDir, loadConfig, MODEL_PLACEHOLDER_MAP, normalizeModelFamily, resolveModelId, resolveOneBotConnection, saveConfig } from "../../shared/config.mjs";
 import { truncateText as safeTruncate } from "../../shared/md-to-plain.mjs";
-import { downloadInboundImages } from "../../shared/media.mjs";
+import { downloadInboundImages, downloadInboundVideos } from "../../shared/media.mjs";
 import {
   appendChatLog,
   deleteChatSession,
@@ -282,7 +282,9 @@ const MAX_DIRECT_MSG_CHARS = 400;
 const MAX_MEMORIES_PER_TURN = 3;
 const FOLLOW_UP_WINDOW_MS = 5 * 60 * 1000;
 const CHIME_IN_WINDOW_MS = 2 * 3600 * 1000;
-const NO_REPLY_STICKER_PATH = "/root/.hepcat-bot/data/stickers/no-reply-eat-melon.png";
+const NO_REPLY_STICKER_PATH = fs.existsSync("/root/.hepcat-bot/data/stickers/no-reply-eat-melon.gif")
+  ? "/root/.hepcat-bot/data/stickers/no-reply-eat-melon.gif"
+  : "/root/.hepcat-bot/data/stickers/no-reply-eat-melon.png";
 const NO_REPLY_STICKER_COOLDOWN_MS = 30 * 60 * 1000;
 const DEFAULT_TURN_TIMEOUT_MS = 90000;
 const OWNER_MSG_CHARS = 4000;
@@ -760,15 +762,16 @@ function registerConversationScope(convId, isRestricted) {
   } catch {}
 }
 
-async function extractForwardLines(conn, forwardId, maxNodes = 12, maxChars = 800, maxImages = 3) {
+async function extractForwardLines(conn, forwardId, maxNodes = 12, maxChars = 800, maxImages = 3, maxVideos = 1) {
   try {
     const res = await getForwardMsg(conn, forwardId);
     const rawNodes = Array.isArray(res?.messages)
       ? res.messages
       : (Array.isArray(res?.message) ? res.message : (Array.isArray(res) ? res : []));
-    if (rawNodes.length === 0) return { lines: [], images: [] };
+    if (rawNodes.length === 0) return { lines: [], images: [], videos: [] };
     const lines = [];
     const images = [];
+    const videos = [];
     let totalChars = 0;
     for (let i = 0; i < rawNodes.length && lines.length < maxNodes; i++) {
       const node = rawNodes[i];
@@ -780,11 +783,17 @@ async function extractForwardLines(conn, forwardId, maxNodes = 12, maxChars = 80
       const parsed = extractEventTextAndMentions(fakeEvt, selfId);
       const lineText = String(parsed.text || "").replace(/\s+/g, " ").trim();
       // Extra safeguard: never expand our own DeepSeek safety audit alerts
-      if (i === 0 && /^⚠️\s*DeepSeek\s*外审拦截/.test(lineText)) return { lines: [], images: [] };
+      if (i === 0 && /^⚠️\s*DeepSeek\s*外审拦截/.test(lineText)) return { lines: [], images: [], videos: [] };
       if (images.length < maxImages && Array.isArray(parsed.images)) {
         for (const img of parsed.images) {
           if (images.length >= maxImages) break;
           images.push(img);
+        }
+      }
+      if (videos.length < maxVideos && Array.isArray(parsed.videos)) {
+        for (const vid of parsed.videos) {
+          if (videos.length >= maxVideos) break;
+          videos.push(vid);
         }
       }
       if (!lineText) continue;
@@ -793,16 +802,17 @@ async function extractForwardLines(conn, forwardId, maxNodes = 12, maxChars = 80
       lines.push(row);
       totalChars += row.length;
     }
-    return { lines, images };
+    return { lines, images, videos };
   } catch {
-    return { lines: [], images: [] };
+    return { lines: [], images: [], videos: [] };
   }
 }
 
-async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
+async function resolveExtraContext(items, cfg, { isGroup = false, isOwnerPrivate = false } = {}) {
   const blocks = [];
   const conn = resolveOneBotConnection(cfg);
   const allImages = [];
+  const allVideos = [];
   const quotedLines = [];
   const forwardLines = [];
   const seenReplyIds = new Set();
@@ -814,6 +824,11 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
       for (const img of it.images || []) {
         allImages.push(img);
       }
+      if (isOwnerPrivate) {
+        for (const vid of it.videos || []) {
+          allVideos.push(vid);
+        }
+      }
       // Expand forward messages sent by others (never expand bot's own forwards)
       const isFromBot = selfId && String(it.senderId || "") === String(selfId);
       if (!isFromBot) {
@@ -823,6 +838,7 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
           const fw = await extractForwardLines(conn, fid);
           if (fw.lines.length > 0) forwardLines.push(...fw.lines);
           if (fw.images.length > 0) allImages.push(...fw.images);
+          if (isOwnerPrivate && fw.videos.length > 0) allVideos.push(...fw.videos);
         }
       }
     }
@@ -852,6 +868,11 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
               for (const qImg of parsedQuoted.images || []) {
                 allImages.push(qImg);
               }
+              if (isOwnerPrivate) {
+                for (const qVid of parsedQuoted.videos || []) {
+                  allVideos.push(qVid);
+                }
+              }
               // Only expand quoted forward if it was NOT sent by the bot itself
               const isBotQuoted = Boolean(selfId && qUid && qUid === String(selfId));
               if (!isBotQuoted) {
@@ -863,6 +884,12 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
                   for (const fImg of fw.images) {
                     if (allImages.length >= 3) break;
                     allImages.push(fImg);
+                  }
+                  if (isOwnerPrivate) {
+                    for (const fVid of fw.videos) {
+                      if (allVideos.length >= 1) break;
+                      allVideos.push(fVid);
+                    }
                   }
                 }
               }
@@ -887,10 +914,42 @@ async function resolveExtraContext(items, cfg, { isGroup = false } = {}) {
       }
     } catch {}
   }
+  let videoPaths = [];
+  if (isOwnerPrivate && allVideos.length > 0) {
+    try {
+      const downloadedVideos = await downloadInboundVideos(allVideos, conn, { maxCount: 1 });
+      if (downloadedVideos.length > 0) {
+        const useAcp = isAcpBackend(cfg);
+        const inlineMeta = [];
+        const fallbackLines = [];
+        for (const v of downloadedVideos) {
+          const sizeLabel = v.sizeBytes >= 1024 * 1024
+            ? `${(v.sizeBytes / (1024 * 1024)).toFixed(1)}MB`
+            : `${Math.max(1, Math.round(v.sizeBytes / 1024))}KB`;
+          const meta = [v.fileName, sizeLabel, v.durationSec ? `${v.durationSec}s` : ""].filter(Boolean).join(", ");
+          if (useAcp && v.path && v.sizeBytes > 0 && v.sizeBytes <= MAX_INLINE_VIDEO_BYTES) {
+            videoPaths.push(v.path);
+            inlineMeta.push(meta || v.fileName || "video");
+          } else if (v.path) {
+            fallbackLines.push(`- ${v.path}${meta ? ` (${meta})` : ""}`);
+          }
+        }
+        if (inlineMeta.length > 0) {
+          blocks.push(`[VIDEOS 视频已随本轮消息直接内联附带（${inlineMeta.join("；")}），请直接观看画面与声音作答，无需再调用 read_file]`);
+        }
+        if (fallbackLines.length > 0) {
+          blocks.push(`[VIDEOS 对方发送了较大视频，请调用 read_file 查看以下本地视频后再回复]\n${fallbackLines.join("\n")}`);
+        }
+      } else {
+        blocks.push("[VIDEOS 对方发送了视频，但下载失败或超过 30MB 上限，未能保存到本地]");
+      }
+    } catch {}
+  }
   return {
     extraContext: blocks.join("\n"),
     quotedText: [...quotedLines, ...forwardLines].join("\n"),
     imagePaths,
+    videoPaths,
   };
 }
 
@@ -1033,7 +1092,7 @@ async function resolveTurnModelWithRouter(cfg, chatKey, isOwnerPrivate, routeHin
   return { model, routed };
 }
 
-async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null, { isRestricted = false, isOwner = false, source = "chat", imagePaths = [], routeHint = null } = {}) {
+async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null, { isRestricted = false, isOwner = false, source = "chat", imagePaths = [], videoPaths = [], routeHint = null } = {}) {
   const myGen = getChatGen(chatKey);
   return enqueueChat(chatKey, async () => {
     if (getChatGen(chatKey) !== myGen) return { replied: false };
@@ -1112,6 +1171,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
               isAborted: () => getChatGen(chatKey) !== myGen,
               model,
               images: imagePaths,
+              videos: videoPaths,
             });
           } catch (acpErr) {
             // Try loading persisted session once after ACP restart
@@ -1126,6 +1186,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
               isAborted: () => getChatGen(chatKey) !== myGen,
               model,
               images: imagePaths,
+              videos: videoPaths,
             });
           }
         } else {
@@ -1187,6 +1248,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
               isAborted: () => getChatGen(chatKey) !== myGen,
               model,
               images: imagePaths,
+              videos: videoPaths,
             });
           } catch (acpErr) {
             // Recover immediately instead of burning a second full timeout after a mid-turn ACP restart.
@@ -1202,6 +1264,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
               isAborted: () => getChatGen(chatKey) !== myGen,
               model,
               images: imagePaths,
+              videos: videoPaths,
             });
           }
         }
@@ -1629,6 +1692,114 @@ async function resolveStealImageSource(evt, cfg, replyToId) {
   return "";
 }
 
+function formatQuotaResetTime(isoText) {
+  const s = String(isoText || "").trim();
+  if (!s) return "";
+  const dt = new Date(s);
+  if (Number.isNaN(dt.getTime())) return s;
+  const partsOf = (d) => {
+    const map = {};
+    for (const p of new Intl.DateTimeFormat("zh-CN", {
+      timeZone: "Asia/Shanghai",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(d)) {
+      map[p.type] = p.value;
+    }
+    return map;
+  };
+  const nowP = partsOf(new Date());
+  const tgtP = partsOf(dt);
+  const hm = `${tgtP.hour}:${tgtP.minute}`;
+  if (nowP.year === tgtP.year && nowP.month === tgtP.month && nowP.day === tgtP.day) {
+    return `今天 ${hm} 重置`;
+  }
+  const tomorrow = new Date(Date.now() + 86400_000);
+  const tomP = partsOf(tomorrow);
+  if (tomP.year === tgtP.year && tomP.month === tgtP.month && tomP.day === tgtP.day) {
+    return `明天 ${hm} 重置`;
+  }
+  return `${tgtP.month}-${tgtP.day} ${hm} 重置`;
+}
+
+function formatQuotaOutput(raw) {
+  const lines = String(raw || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return "";
+
+  const mapModelGroup = (name) => {
+    const low = name.toLowerCase();
+    if (low === "gemini models") return "Gemini 模型";
+    if (low === "claude and gpt models") return "Claude / GPT 模型";
+    return name.replace(/\bmodels\b/gi, "模型").replace(/\band\b/gi, "/").trim();
+  };
+
+  const mapMetric = (metric) => {
+    const low = metric.toLowerCase();
+    if (low.includes("five hour") || low.includes("5-hour") || low.includes("5 hour")) {
+      return { label: "5小时剩余", order: 1 };
+    }
+    if (low.includes("daily") || low.includes("day")) {
+      return { label: "今日剩余", order: 2 };
+    }
+    if (low.includes("weekly") || low.includes("week")) {
+      return { label: "本周剩余", order: 3 };
+    }
+    if (low.includes("monthly") || low.includes("month")) {
+      return { label: "本月剩余", order: 4 };
+    }
+    const translated = metric
+      .replace(/limit\s+remaining/gi, "限额剩余")
+      .replace(/remaining/gi, "剩余")
+      .replace(/limit/gi, "限额")
+      .trim();
+    return { label: translated || metric, order: 9 };
+  };
+
+  const groups = new Map();
+  const fallbackLines = [];
+
+  for (const line of lines) {
+    const cols = line.includes("\t")
+      ? line.split("\t").map((c) => c.trim())
+      : line.split(/\s{2,}/).map((c) => c.trim());
+    if (cols.length >= 3) {
+      const groupName = mapModelGroup(cols[0]);
+      const { label, order } = mapMetric(cols[1]);
+      const value = cols[2];
+      const resetText = formatQuotaResetTime(cols[3] || "");
+      if (!groups.has(groupName)) groups.set(groupName, []);
+      groups.get(groupName).push({ label, order, value, resetText });
+    } else {
+      fallbackLines.push(line);
+    }
+  }
+
+  if (groups.size === 0) {
+    return `📈 模型剩余额度\n${fallbackLines.join("\n")}`;
+  }
+
+  const out = ["📈 模型剩余额度"];
+  for (const [groupName, items] of groups.entries()) {
+    items.sort((a, b) => a.order - b.order);
+    out.push(`【${groupName}】`);
+    for (const item of items) {
+      const resetPart = item.resetText ? `（${item.resetText}）` : "";
+      out.push(`· ${item.label}：${item.value}${resetPart}`);
+    }
+  }
+  if (fallbackLines.length > 0) {
+    out.push(...fallbackLines);
+  }
+  return out.join("\n");
+}
+
 async function handleOwnerSlashCommand(evt, text, cfg, { replyToId = null, images = [] } = {}) {
   const trimmed = String(text || "")
     .replace(/\[(?:图片|商城表情|表情)(?::[^\]]+)?\]/g, "")
@@ -2032,7 +2203,8 @@ async function handleOwnerSlashCommand(evt, text, cfg, { replyToId = null, image
         env: { ...process.env, PATH: "/usr/local/bin:/usr/bin:/bin" },
       });
       const raw = String(stdout || stderr || "").trim();
-      await replyCommandOutput(evt, raw ? `📈 模型额度\n${raw}` : "未获取到额度信息，请稍后再试。");
+      const formatted = raw ? formatQuotaOutput(raw) : "";
+      await replyCommandOutput(evt, formatted || "未获取到额度信息，请稍后再试。");
     } catch (err) {
       await replyCommandOutput(evt, `查询额度失败：${err?.message || String(err)}`);
     }
@@ -2220,7 +2392,7 @@ async function flushGroupBuffer(groupId) {
   const lastTrigger = explicitMention
     || [...trimmedItems].reverse().find((m) => cfg.botName && m.text.includes(cfg.botName))
     || trimmedItems[trimmedItems.length - 1];
-  const { extraContext, quotedText, imagePaths } = await resolveExtraContext(trimmedItems, cfg, { isGroup: true });
+  const { extraContext, quotedText, imagePaths } = await resolveExtraContext(trimmedItems, cfg, { isGroup: true, isOwnerPrivate: false });
 
   // Layer 2: Optional DeepSeek / OpenAI-compatible multimodal semantic safety audit (text + quoted + forwards + images)
   if (!isOwnerOnly && isSafetyAuditReady(cfg)) {
@@ -2352,9 +2524,9 @@ function enqueuePrivateBufferedItem(senderId, item, cfg) {
     const pChatKey = getOwnerPrivateChatKey(senderId, latestIsOwner);
     const allPokes = items.every((it) => Boolean(it.isPoke));
     try {
-      const { extraContext, quotedText, imagePaths } = allPokes
-        ? { extraContext: "", quotedText: "", imagePaths: [] }
-        : await resolveExtraContext(items, latestCfg, { isGroup: false });
+      const { extraContext, quotedText, imagePaths, videoPaths } = allPokes
+        ? { extraContext: "", quotedText: "", imagePaths: [], videoPaths: [] }
+        : await resolveExtraContext(items, latestCfg, { isGroup: false, isOwnerPrivate: latestIsOwner });
       if (!latestIsOwner && !allPokes && isSafetyAuditReady(latestCfg)) {
         const combinedText = items.map((it) => it.text).filter(Boolean).join("\n");
         const auditInput = quotedText ? `${combinedText}\n[QUOTED]\n${quotedText}` : combinedText;
@@ -2409,12 +2581,13 @@ function enqueuePrivateBufferedItem(senderId, item, cfg) {
           isOwner: latestIsOwner,
           source: allPokes ? "poke" : "chat",
           imagePaths,
+          videoPaths,
           routeHint: {
             userText: routeItems.map((it) => it.text).filter(Boolean).join("\n"),
             quotedText,
             messageIds: routeItems.map((it) => it.messageId).filter(Boolean),
             isPoke: allPokes,
-            hasImages: imagePaths.length > 0,
+            hasImages: imagePaths.length > 0 || videoPaths.length > 0,
           },
         },
       );
@@ -2582,7 +2755,7 @@ async function handleOneBotEvent(evt) {
 
   const cfg = loadConfig();
   const senderName = String(evt.sender?.card || evt.sender?.nickname || senderId);
-  const { text, mentionedSelf, replyToId, images, forwardIds } = extractEventTextAndMentions(evt, selfId);
+  const { text, mentionedSelf, replyToId, images, videos, forwardIds } = extractEventTextAndMentions(evt, selfId);
   const isOwner = Boolean(cfg.ownerQQ && senderId === cfg.ownerQQ);
   if (isOwner) {
     lastOwnerActivityAt = Date.now();
@@ -2776,6 +2949,7 @@ async function handleOneBotEvent(evt) {
         mentionedSelf: true,
         replyToId,
         images,
+        videos,
         forwardIds,
         isPoke: false,
       },
@@ -2798,6 +2972,7 @@ async function handleOneBotEvent(evt) {
       mentionedSelf,
       replyToId,
       images,
+      videos,
       forwardIds,
     });
     groupBuffers.set(groupId, list);

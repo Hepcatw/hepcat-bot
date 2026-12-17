@@ -6,9 +6,11 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
+import { pathToFileURL } from "node:url";
 
 const DEFAULT_TIMEOUT_MS = 90000;
 const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
+export const MAX_INLINE_VIDEO_BYTES = 12 * 1024 * 1024;
 
 function guessImageMimeType(filePath) {
   const ext = path.extname(String(filePath || "")).toLowerCase();
@@ -16,6 +18,14 @@ function guessImageMimeType(filePath) {
   if (ext === ".webp") return "image/webp";
   if (ext === ".gif") return "image/gif";
   return "image/jpeg";
+}
+
+function guessVideoMimeType(filePath) {
+  const ext = path.extname(String(filePath || "")).toLowerCase();
+  if (ext === ".webm") return "video/webm";
+  if (ext === ".mov") return "video/quicktime";
+  if (ext === ".mkv") return "video/x-matroska";
+  return "video/mp4";
 }
 
 function buildImagePromptBlocks(images) {
@@ -32,6 +42,29 @@ function buildImagePromptBlocks(images) {
         type: "image",
         data: buf.toString("base64"),
         mimeType: guessImageMimeType(filePath),
+      });
+    } catch {}
+  }
+  return blocks;
+}
+
+function buildVideoPromptBlocks(videos) {
+  if (!Array.isArray(videos) || videos.length === 0) return [];
+  const blocks = [];
+  for (const item of videos) {
+    const filePath = typeof item === "string" ? item : item?.path;
+    if (!filePath) continue;
+    try {
+      const st = fs.statSync(filePath);
+      if (!st.isFile() || st.size === 0 || st.size > MAX_INLINE_VIDEO_BYTES) continue;
+      const buf = fs.readFileSync(filePath);
+      blocks.push({
+        type: "resource",
+        resource: {
+          uri: pathToFileURL(filePath).href,
+          mimeType: guessVideoMimeType(filePath),
+          blob: buf.toString("base64"),
+        },
       });
     } catch {}
   }
@@ -333,7 +366,7 @@ export class AcpClient {
     return sessionId;
   }
 
-  async prompt(sessionId, text, { timeoutMs = DEFAULT_TIMEOUT_MS, isAborted = null, model = "", images = [] } = {}) {
+  async prompt(sessionId, text, { timeoutMs = DEFAULT_TIMEOUT_MS, isAborted = null, model = "", images = [], videos = [] } = {}) {
     await this.ensureReady();
     if (model) {
       await this.ensureSessionModel(sessionId, model);
@@ -341,7 +374,7 @@ export class AcpClient {
     const startedAt = Date.now();
     const turn = { chunks: [] };
     this.activeTurns.set(sessionId, turn);
-    const promptBlocks = [{ type: "text", text }, ...buildImagePromptBlocks(images)];
+    const promptBlocks = [{ type: "text", text }, ...buildImagePromptBlocks(images), ...buildVideoPromptBlocks(videos)];
     try {
       const res = await this._sendRequest("session/prompt", {
         sessionId,

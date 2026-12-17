@@ -13,7 +13,7 @@
 - **原生 `agy acp` 双进程硬隔离（免桌面 IDE）**：
   - 通过 [shared/acp-client.mjs](./shared/acp-client.mjs) 长驻 `agy acp --stdio --include-default-customizations=false` 子进程，JSON-RPC 流式收发回复，零文件轮询延迟。
   - 自动拆分两个独立 ACP 进程与 Agent 配置：
-    - **`hepcat-owner`**（仅限主人私聊）：开放完整读写文件、执行命令等编程与运维工具，可挂载工作区目录（`HEPCAT_ACP_ADD_DIRS`），直接在 QQ 私聊里写代码、改配置、查日志。
+    - **`hepcat-owner`**（仅限主人私聊）：开放完整读写文件、执行命令等编程与运维工具，可挂载工作区目录（`HEPCAT_ACP_ADD_DIRS`），直接在 QQ 私聊里写代码、改配置、查日志；支持**主人私聊视频一轮直传读取**（≤12MB 通过 ACP `resource` 原画+原声一轮直读，12~30MB 自动回退 `read_file`；群聊自动忽略视频以省流量与 Token）。
     - **`hepcat-chat`**（群聊与非主人私聊）：仅开放 `read_file`（看图）与 `search_web`（搜网），彻底裁掉写文件与终端工具，与主人私聊物理隔离。
 - **极致 Token 与缓存优化**：
   - **默认关闭 ACP MCP 挂载**：网关每轮已自动注入 `[RECENT]`、`[PROFILES]`、`[MEMORIES]`，默认不再挂载只读 MCP（省去 3 个 MCP 调度工具 schema 与常驻 `mcp/server.mjs` 子进程；如需按需启用可设 `HEPCAT_ACP_ENABLE_MCP=1`）。
@@ -25,7 +25,7 @@
 - **本地 ONNX 语义记忆 + 混合检索**：
   - SQLite FTS5 全文检索结合本地 ONNX（`onnxruntime-node` + `bge-small-zh-v1.5`）向量语义检索，后台定时任务自动蒸馏记忆并补算向量。
 - **实用斜杠指令与手机端 Web 控制面板（`http://127.0.0.1:8091`）**：
-  - 内置主人专属 `/重启`（`/restart`）一键安全重启网关、`/额度`（`/quota`，30s 超时防误断）查询模型剩余额度、`/token` 实时查看 Token 消耗与缓存命中率（群聊自动按当前群隔离，保护隐私）。
+  - 内置主人专属 `/重启`（`/restart`）一键安全重启网关、`/额度`（`/quota`，30s 超时防误断，自动中文化分组并转换北京时间重置提示）查询模型剩余额度、`/token` 实时查看 Token 消耗与缓存命中率（群聊自动按当前群隔离，保护隐私）。
   - 通过 [app/web-panel.mjs](./app/web-panel.mjs) 提供移动端自适应控制面板（[app/panel.html](./app/panel.html)），支持可视化配置群白名单、人设卡热切换、长期记忆库与群友档案（已解除展示条数上限）、偷图表情包、DeepSeek 后台记忆整理，以及「Token 用量」分析看板。
 - **支持与 DSH / Aurabot 多账号共存**：
   - 配合 SnowLuma 多账号 OneBot v11 端口（例如主号 `3000`/`3001`，小号 `3002`/`3003`），可在同一台手机上互不干扰地同时运行两套机器人。

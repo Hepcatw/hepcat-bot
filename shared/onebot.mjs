@@ -75,6 +75,14 @@ export async function sendPoke(conn, { userId, groupId }) {
   return callOneBotApi(conn, "send_poke", params);
 }
 
+export async function setMsgEmojiLike(conn, { messageId, emojiId, set = true }) {
+  return callOneBotApi(conn, "set_msg_emoji_like", {
+    message_id: Number(messageId) || String(messageId),
+    emoji_id: String(emojiId),
+    set: Boolean(set),
+  });
+}
+
 export async function setGroupBan(conn, { groupId, userId, durationSec = 600 }) {
   return callOneBotApi(conn, "set_group_ban", {
     group_id: Number(groupId) || String(groupId),
@@ -231,6 +239,8 @@ export function extractEventTextAndMentions(evt, selfId) {
         parts.push(!isGeneric ? `[商城表情:${sum}]` : "[商城表情]");
       } else if (seg.type === "record") {
         parts.push("[语音]");
+      } else if (seg.type === "video") {
+        parts.push("[视频]");
       } else if (seg.type === "forward") {
         parts.push("[合并转发]");
       } else {
@@ -249,12 +259,14 @@ export function extractEventTextAndMentions(evt, selfId) {
         return `@${q}`;
       }
       if (m.startsWith("[CQ:image")) return "[图片]";
+      if (m.startsWith("[CQ:video")) return "[视频]";
       if (m.startsWith("[CQ:face")) return "[表情]";
       return "";
     }).trim();
   }
 
   const images = [];
+  const videos = [];
   const forwardIds = [];
   if (rawSegments) {
     for (const seg of rawSegments) {
@@ -262,6 +274,20 @@ export function extractEventTextAndMentions(evt, selfId) {
       if (seg.type === "forward") {
         const fid = String(seg.data?.id || seg.data?.resid || seg.data?.res_id || "").trim();
         if (fid) forwardIds.push(fid);
+        continue;
+      }
+      if (seg.type === "video") {
+        const d = seg.data && typeof seg.data === "object" ? seg.data : {};
+        const url = String(d.url || "").trim();
+        const file = String(d.file || "").trim();
+        const pathStr = String(d.path || "").trim();
+        if (url || pathStr || file) {
+          videos.push({
+            url: url || (/^https?:\/\//i.test(file) ? file : ""),
+            file,
+            path: pathStr,
+          });
+        }
         continue;
       }
       if (seg.type === "image" || seg.type === "mface") {
@@ -278,7 +304,21 @@ export function extractEventTextAndMentions(evt, selfId) {
         }
       }
     }
+  } else {
+    const raw = typeof evt?.message === "string" ? evt.message : String(evt?.raw_message || "");
+    const cqVidRe = /\[CQ:video,([^\]]+)\]/gi;
+    let m;
+    while ((m = cqVidRe.exec(raw)) !== null) {
+      const body = m[1] || "";
+      const urlMatch = body.match(/(?:^|,)url=([^,\]]+)/i);
+      const fileMatch = body.match(/(?:^|,)file=([^,\]]+)/i);
+      const url = urlMatch ? urlMatch[1].replace(/&amp;/g, "&").trim() : "";
+      const file = fileMatch ? fileMatch[1].replace(/&amp;/g, "&").trim() : "";
+      if (url || file) {
+        videos.push({ url, file, path: "" });
+      }
+    }
   }
 
-  return { text, mentionedSelf, replyToId, images, forwardIds };
+  return { text, mentionedSelf, replyToId, images, videos, forwardIds };
 }
