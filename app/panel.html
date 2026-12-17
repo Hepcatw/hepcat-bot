@@ -1271,7 +1271,7 @@
               <option value="xhigh">XHigh（极高思考）</option>
             </select>
           </label>
-          <label class="field">主动搭话间隔 (分钟)<input id="proactiveInterval" type="number" min="10" max="1440" /></label>
+          <label class="field">主动搭话最短间隔 (分钟，之后随机触发)<input id="proactiveInterval" type="number" min="10" max="1440" /></label>
           <label class="field">免打扰开始 (小时)<input id="quietStart" type="number" min="0" max="23" /></label>
           <label class="field">免打扰结束 (小时)<input id="quietEnd" type="number" min="0" max="23" /></label>
         </div>
@@ -1311,6 +1311,7 @@
           <label class="check"><input id="safetyAuditFailClosed" type="checkbox" /><span>审核 API 故障/超时时拦截非主人消息（严格模式）</span></label>
           <label class="check"><input id="memoryDistillEnabled" type="checkbox" /><span>复用该 API 后台整理长期记忆（0 主模型消耗）</span></label>
           <label class="check"><input id="smartChimeInFilter" type="checkbox" /><span>复用该 API 筛选群聊智能插话（不值得则不唤醒主模型）</span></label>
+          <label class="check"><input id="autoThinkingRouter" type="checkbox" /><span>主人私聊自动切换思考档位（规则快通道 + 复用该 API 按难度当轮秒切 low/medium/high）</span></label>
         </div>
         <div class="grid">
           <label class="field">API Base URL<input id="safetyAuditBaseUrl" type="text" /></label>
@@ -2679,7 +2680,7 @@
       $('proactiveEnabled').checked = Boolean(cfg.proactiveEnabled);
       $('allowAllGroups').checked = Boolean(cfg.allowAllGroups);
       $('allowPrivateNonOwner').checked = Boolean(cfg.allowPrivateNonOwner);
-      $('proactiveInterval').value = cfg.proactiveIntervalMin || 60;
+      $('proactiveInterval').value = cfg.proactiveIntervalMin || 120;
       $('quietStart').value = cfg.proactiveQuietStart ?? 23;
       $('quietEnd').value = cfg.proactiveQuietEnd ?? 8;
       if ($('safetyAuditEnabled')) $('safetyAuditEnabled').checked = Boolean(cfg.safetyAuditEnabled);
@@ -2688,6 +2689,7 @@
       if ($('memoryDistillMinMessages')) $('memoryDistillMinMessages').value = cfg.memoryDistillMinMessages ?? 40;
       if ($('memoryDistillIntervalMin')) $('memoryDistillIntervalMin').value = cfg.memoryDistillIntervalMin ?? 30;
       if ($('smartChimeInFilter')) $('smartChimeInFilter').checked = cfg.smartChimeInFilter !== false;
+      if ($('autoThinkingRouter')) $('autoThinkingRouter').checked = cfg.autoThinkingRouter !== false;
       if ($('instantPokeBack')) $('instantPokeBack').checked = cfg.instantPokeBack !== false;
       if ($('pokeCooldownSec')) $('pokeCooldownSec').value = cfg.pokeCooldownSec ?? 10;
       if ($('pokeBackProbability')) $('pokeBackProbability').value = cfg.pokeBackProbability ?? 65;
@@ -3012,7 +3014,7 @@
         proactiveEnabled: $('proactiveEnabled').checked,
         allowAllGroups: $('allowAllGroups').checked,
         allowPrivateNonOwner: $('allowPrivateNonOwner').checked,
-        proactiveIntervalMin: Number($('proactiveInterval').value) || 60,
+        proactiveIntervalMin: Number($('proactiveInterval').value) || 120,
         proactiveQuietStart: Number($('quietStart').value) || 23,
         proactiveQuietEnd: Number($('quietEnd').value) || 8,
         groupFollowUpReplies: Math.max(0, Math.min(10, Number($('groupFollowUpReplies')?.value ?? 0))),
@@ -3084,6 +3086,7 @@
         memoryDistillMinMessages: Number($('memoryDistillMinMessages')?.value) || 40,
         memoryDistillIntervalMin: Number($('memoryDistillIntervalMin')?.value) || 30,
         smartChimeInFilter: $('smartChimeInFilter') ? $('smartChimeInFilter').checked : true,
+        autoThinkingRouter: $('autoThinkingRouter') ? $('autoThinkingRouter').checked : true,
         safetyAuditBaseUrl: $('safetyAuditBaseUrl').value.trim() || 'https://api.deepseek.com',
         safetyAuditModel: $('safetyAuditModel').value.trim() || 'deepseek-chat',
         safetyAuditAutoStartScript: $('safetyAuditAutoStartScript')?.value.trim() || '',

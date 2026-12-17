@@ -31,6 +31,7 @@ import {
   listMemories,
   setNoMemoryUser,
   upsertChatSession,
+  getLastChatContextTokens,
 } from "../../shared/memory.mjs";
 import {
   buildImageSegment,
@@ -151,10 +152,59 @@ function buildAcpMcpServers({ isOwnerPrivate = false } = {}) {
   ];
 }
 
-const MAX_SESSION_TURNS = 50;
-const LAZY_ROTATE_TURNS = 10;
-const LAZY_ROTATE_IDLE_MS = 0; // disabled temporarily to measure real KV cache TTL
-const MAX_SESSION_IDLE_MS = 4 * 3600 * 1000;
+// Private (owner) session rotation policy (based on measured KV cache TTL curve)
+const PRIVATE_SOFT_MAX_TURNS = 60;
+const PRIVATE_SOFT_TURN_IDLE_MS = 15 * 60 * 1000;
+const PRIVATE_HARD_MAX_TURNS = 120;
+const PRIVATE_FAT_CTX_TOKENS = 150_000;
+const PRIVATE_FAT_IDLE_MS = 50 * 60 * 1000;
+const PRIVATE_MAX_IDLE_MS = 2 * 3600 * 1000;
+
+// Group session rotation policy
+const GROUP_SOFT_MAX_TURNS = 100;
+const GROUP_SOFT_CTX_TOKENS = 60_000;
+const GROUP_SOFT_IDLE_MS = 20 * 60 * 1000;
+const GROUP_HARD_MAX_TURNS = 150;
+const GROUP_HARD_CTX_TOKENS = 100_000;
+const GROUP_MAX_IDLE_MS = 2 * 3600 * 1000;
+
+const chatLastContextTokens = new Map(); // chatKey -> last prompt tokens (input + cachedRead)
+
+function getTrackedChatContextTokens(chatKey) {
+  if (chatLastContextTokens.has(chatKey)) {
+    return chatLastContextTokens.get(chatKey) || 0;
+  }
+  const fromDb = getLastChatContextTokens(chatKey);
+  if (fromDb > 0) chatLastContextTokens.set(chatKey, fromDb);
+  return fromDb;
+}
+
+function evaluateSessionRotation({ existing, isOwnerPrivate, idleMs, lastCtxTokens, personaChanged, useAcp, cfg }) {
+  if (!existing?.conversationId) return { shouldRotate: true, reason: "no_session" };
+  if (personaChanged && (useAcp || cfg.personaHotRotate !== false)) {
+    return { shouldRotate: true, reason: "persona_changed" };
+  }
+  const turns = Number(existing.turnCount) || 0;
+  if (isOwnerPrivate) {
+    if (idleMs > PRIVATE_MAX_IDLE_MS) return { shouldRotate: true, reason: "private_idle_2h" };
+    if (lastCtxTokens >= PRIVATE_FAT_CTX_TOKENS && idleMs >= PRIVATE_FAT_IDLE_MS) {
+      return { shouldRotate: true, reason: "private_fat_idle" };
+    }
+    if (turns >= PRIVATE_SOFT_MAX_TURNS && idleMs >= PRIVATE_SOFT_TURN_IDLE_MS) {
+      return { shouldRotate: true, reason: "private_soft_turns_idle" };
+    }
+    if (turns >= PRIVATE_HARD_MAX_TURNS) return { shouldRotate: true, reason: "private_hard_turns" };
+    return { shouldRotate: false, reason: "" };
+  }
+  if (idleMs > GROUP_MAX_IDLE_MS) return { shouldRotate: true, reason: "group_idle_2h" };
+  if ((turns >= GROUP_SOFT_MAX_TURNS || lastCtxTokens >= GROUP_SOFT_CTX_TOKENS) && idleMs >= GROUP_SOFT_IDLE_MS) {
+    return { shouldRotate: true, reason: "group_soft_limit_idle" };
+  }
+  if (turns >= GROUP_HARD_MAX_TURNS || lastCtxTokens >= GROUP_HARD_CTX_TOKENS) {
+    return { shouldRotate: true, reason: "group_hard_limit" };
+  }
+  return { shouldRotate: false, reason: "" };
+}
 const DRAW_DAILY_LIMIT = 3;
 const DEFAULT_DRAW_REF = "/root/.hepcat-bot/data/refs/gemini-zipzippipe.jpg";
 const drawDailyUsage = new Map(); // "YYYY-MM-DD:userId" -> count
@@ -258,6 +308,14 @@ let lastMismatchLogAt = 0;
 let reconnectDelayMs = 2000;
 let lastOwnerActivityAt = Date.now();
 let lastProactiveAt = 0;
+let nextProactiveAt = 0;
+let proactiveSentSinceOwner = false;
+
+function scheduleNextProactive(baseMs, cfg) {
+  const minIntervalMs = Math.max(10, Number(cfg?.proactiveIntervalMin) || 120) * 60000;
+  const jitterMs = Math.floor(Math.random() * minIntervalMs);
+  return baseMs + minIntervalMs + jitterMs;
+}
 let lastMorningBriefDate = "";
 let lastDistillTickAt = 0;
 const pokeCooldowns = new Map();
@@ -982,6 +1040,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     const turnStartedAt = Date.now();
     const cfg = loadConfig();
     const isOwnerPrivate = Boolean(isOwner && !isRestricted && String(chatKey || "").startsWith("private:"));
+    const isProactive = source === "proactive";
     const scopeRestricted = !isOwnerPrivate;
     const turnTimeoutMs = isOwnerPrivate ? OWNER_TURN_TIMEOUT_MS : DEFAULT_TURN_TIMEOUT_MS;
     const { model } = await resolveTurnModelWithRouter(cfg, chatKey, isOwnerPrivate, routeHint);
@@ -995,11 +1054,19 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     const personaChanged = Boolean(existingPid && existingPid !== personaStamp && !isLegacyNoHashSamePersona);
     const useAcp = isAcpBackend(cfg);
     const idleMs = existing?.lastActiveAt ? (Date.now() - existing.lastActiveAt) : 0;
-    const shouldRotate = !existing?.conversationId
-      || existing.turnCount >= MAX_SESSION_TURNS
-      || idleMs > MAX_SESSION_IDLE_MS
-      || (LAZY_ROTATE_IDLE_MS > 0 && existing.turnCount >= LAZY_ROTATE_TURNS && idleMs > LAZY_ROTATE_IDLE_MS)
-      || (personaChanged && (useAcp || cfg.personaHotRotate !== false));
+    const lastCtxTokens = existing?.conversationId ? getTrackedChatContextTokens(chatKey) : 0;
+    const { shouldRotate, reason: rotateReason } = evaluateSessionRotation({
+      existing,
+      isOwnerPrivate,
+      idleMs,
+      lastCtxTokens,
+      personaChanged,
+      useAcp,
+      cfg,
+    });
+    if (shouldRotate && existing?.conversationId) {
+      log(`Rotating session for ${chatKey} (reason=${rotateReason}, turns=${existing.turnCount || 0}, ctx=${Math.round(lastCtxTokens / 1000)}k, idle=${Math.round(idleMs / 60000)}m)`);
+    }
 
     let convId = null;
     let prevMaxStep = -1;
@@ -1064,7 +1131,9 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         } else {
           await runAgentApi(["send-message", "--as-user", `--model=${model}`, existing.conversationId, promptText]);
         }
-        upsertChatSession(chatKey, existing.conversationId, personaStamp, existing.turnCount + 1);
+        const nextTurnCount = isProactive ? existing.turnCount : (existing.turnCount + 1);
+        const preservedActiveAt = isProactive ? (existing.lastActiveAt || null) : null;
+        upsertChatSession(chatKey, existing.conversationId, personaStamp, nextTurnCount, preservedActiveAt);
         convId = existing.conversationId;
         if (pendingSeenLogIds.length > 0) {
           const s = getSeenSet(convId);
@@ -1078,7 +1147,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
           const pm = getSeenProfileMap(convId);
           for (const [uid, sig] of pendingSeenProfiles) pm.set(uid, sig);
         }
-        log(`Forwarded to ${convId} (${chatKey}, turn=${existing.turnCount + 1}, backend=${useAcp ? "acp" : "agentapi"}, model=${model}${personaChanged ? ", personaHotReload" : ""})`);
+        log(`Forwarded to ${convId} (${chatKey}, turn=${nextTurnCount}, backend=${useAcp ? "acp" : "agentapi"}, model=${model}${personaChanged ? ", personaHotReload" : ""}${isProactive ? ", proactive-no-touch" : ""})`);
       } catch (err) {
         directReply = null;
         log(`${useAcp ? "acp prompt" : "send-message"} failed for ${existing.conversationId}, rotating:`, err?.message || String(err));
@@ -1110,6 +1179,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
             cleanupOldConversation(existing.conversationId).catch(() => {});
           }
           registerConversationScope(convId, scopeRestricted);
+          chatLastContextTokens.delete(chatKey);
           upsertChatSession(chatKey, convId, personaStamp, 1);
           try {
             directReply = await acp.prompt(convId, promptText, {
@@ -1143,6 +1213,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
             cleanupOldConversation(existing.conversationId).catch(() => {});
           }
           registerConversationScope(convId, isRestricted);
+          chatLastContextTokens.delete(chatKey);
           upsertChatSession(chatKey, convId, personaStamp, 1);
         } else {
           log(`Created conversation for ${chatKey} (ID not parsed from stdout: ${stdout.slice(0, 120)})`);
@@ -1179,6 +1250,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       const u = reply?.usage;
       const dur = Number(reply?.durationMs) || (Date.now() - turnStartedAt);
       if (u && u.totalTokens > 0) {
+        chatLastContextTokens.set(chatKey, (Number(u.inputTokens) || 0) + (Number(u.cachedReadTokens) || 0));
         recordTokenUsage({
           chatKey,
           model,
@@ -2512,7 +2584,11 @@ async function handleOneBotEvent(evt) {
   const senderName = String(evt.sender?.card || evt.sender?.nickname || senderId);
   const { text, mentionedSelf, replyToId, images, forwardIds } = extractEventTextAndMentions(evt, selfId);
   const isOwner = Boolean(cfg.ownerQQ && senderId === cfg.ownerQQ);
-  if (isOwner) lastOwnerActivityAt = Date.now();
+  if (isOwner) {
+    lastOwnerActivityAt = Date.now();
+    proactiveSentSinceOwner = false;
+    nextProactiveAt = scheduleNextProactive(lastOwnerActivityAt, cfg);
+  }
 
   if (!text) return;
 
@@ -2743,16 +2819,37 @@ async function checkProactiveTick() {
   try {
     const cfg = loadConfig();
     if (!cfg.proactiveEnabled || cfg.paused || cfg.dryRun || !cfg.ownerQQ) return;
-    const hour = new Date().getHours();
-    if (isQuietHour(hour, Number(cfg.proactiveQuietStart ?? 23), Number(cfg.proactiveQuietEnd ?? 8))) {
-      return;
-    }
-    const intervalMs = Math.max(10, Number(cfg.proactiveIntervalMin) || 60) * 60000;
+    if (proactiveSentSinceOwner) return;
+
     const now = Date.now();
-    if (now - lastOwnerActivityAt < intervalMs || now - lastProactiveAt < intervalMs) {
+    const hour = new Date(now).getHours();
+    if (isQuietHour(hour, Number(cfg.proactiveQuietStart ?? 23), Number(cfg.proactiveQuietEnd ?? 8))) {
+      if (nextProactiveAt && now >= nextProactiveAt) {
+        nextProactiveAt = 0;
+      }
       return;
     }
+
+    const minIntervalMs = Math.max(10, Number(cfg.proactiveIntervalMin) || 120) * 60000;
+    if (!nextProactiveAt) {
+      if (now - lastOwnerActivityAt >= minIntervalMs) {
+        // Exited quiet hours or already past min interval: add a small random delay (5~60m)
+        nextProactiveAt = now + (5 + Math.floor(Math.random() * 55)) * 60000;
+      } else {
+        nextProactiveAt = scheduleNextProactive(lastOwnerActivityAt, cfg);
+      }
+      log(`Proactive scheduled for ${new Date(nextProactiveAt).toLocaleTimeString("zh-CN", { hour12: false })}`);
+      return;
+    }
+
+    if (now - lastOwnerActivityAt < minIntervalMs || now < nextProactiveAt) {
+      return;
+    }
+
     lastProactiveAt = now;
+    proactiveSentSinceOwner = true;
+    nextProactiveAt = 0;
+    log(`Proactive trigger firing (idle ${Math.round((now - lastOwnerActivityAt) / 60000)}m)`);
     const chatKey = `private:${cfg.ownerQQ}`;
     await dispatchToAntigravity(
       chatKey,

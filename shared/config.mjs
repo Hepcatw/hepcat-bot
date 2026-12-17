@@ -28,7 +28,7 @@ export const DEFAULT_CONFIG = {
   groupAdminEnabled: false,
   stickerSendProbability: 25,
   proactiveEnabled: false,
-  proactiveIntervalMin: 60,
+  proactiveIntervalMin: 120,
   proactiveQuietStart: 23,
   proactiveQuietEnd: 8,
   snowlumaConfigDir: "",

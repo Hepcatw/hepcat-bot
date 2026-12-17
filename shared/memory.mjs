@@ -246,9 +246,9 @@ export function getChatSession(chatKey) {
     : null;
 }
 
-export function upsertChatSession(chatKey, conversationId, personaId = "", turnCount = 1) {
+export function upsertChatSession(chatKey, conversationId, personaId = "", turnCount = 1, lastActiveAt = null) {
   const db = getDb();
-  const now = Date.now();
+  const ts = Number.isFinite(Number(lastActiveAt)) && Number(lastActiveAt) > 0 ? Number(lastActiveAt) : Date.now();
   db.prepare(
     `INSERT INTO chat_sessions (chat_key, conversation_id, last_active_at, turn_count, persona_id)
      VALUES (?, ?, ?, ?, ?)
@@ -257,7 +257,7 @@ export function upsertChatSession(chatKey, conversationId, personaId = "", turnC
        last_active_at = excluded.last_active_at,
        turn_count = excluded.turn_count,
        persona_id = excluded.persona_id`,
-  ).run(String(chatKey), String(conversationId), now, Math.max(1, Number(turnCount) || 1), String(personaId || ""));
+  ).run(String(chatKey), String(conversationId), ts, Math.max(1, Number(turnCount) || 1), String(personaId || ""));
 }
 
 export function deleteChatSession(chatKey) {
@@ -953,6 +953,31 @@ export function supersedeMemory(id) {
   return { ok: true, id: numId, obsolete: 1 };
 }
 
+export function pruneExpiredMemories(now = Date.now()) {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT id, tier, created_at, last_accessed_at, access_count
+       FROM memories
+       WHERE obsolete = 0 AND tier != 0 AND source != 'diary'`,
+    )
+    .all();
+  const expiredIds = [];
+  for (const r of rows) {
+    const days = tierDays(r.tier);
+    if (!Number.isFinite(days) || days <= 0) continue;
+    const ttlMs = days * 24 * 3600 * 1000;
+    const lastTs = Math.max(Number(r.last_accessed_at || 0), Number(r.created_at || 0));
+    if (lastTs > 0 && now - lastTs > ttlMs) {
+      expiredIds.push(r.id);
+    }
+  }
+  if (expiredIds.length === 0) return { pruned: 0 };
+  const stmt = db.prepare("UPDATE memories SET obsolete = 1 WHERE id = ?");
+  for (const id of expiredIds) stmt.run(id);
+  return { pruned: expiredIds.length };
+}
+
 export function promoteMemoryTier(id, nextTier = 0) {
   const db = getDb();
   const numId = Number(id);
@@ -1133,6 +1158,26 @@ export function estimateTokensRough(text) {
   }
   const other = s.length - cjk;
   return Math.max(1, Math.round(cjk * 1.5 + other * 0.35));
+}
+
+export function getLastChatContextTokens(chatKey) {
+  if (!chatKey) return 0;
+  try {
+    const db = getDb();
+    const row = db
+      .prepare(
+        `SELECT input_tokens, cached_read_tokens
+         FROM token_usage
+         WHERE chat_key = ? AND estimated = 0
+         ORDER BY ts DESC
+         LIMIT 1`,
+      )
+      .get(String(chatKey));
+    if (!row) return 0;
+    return (Number(row.input_tokens) || 0) + (Number(row.cached_read_tokens) || 0);
+  } catch {
+    return 0;
+  }
 }
 
 export function recordTokenUsage({
