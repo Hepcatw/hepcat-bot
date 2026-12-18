@@ -209,6 +209,12 @@ export const MODEL_PLACEHOLDER_MAP = {
     high: "gemini-4-hydrogen-high",
     xhigh: "gemini-4-hydrogen-xhigh",
   },
+  "gemini-helium": {
+    low: "gemini-helium-low",
+    medium: "gemini-helium-medium",
+    high: "gemini-helium-high",
+    xhigh: "gemini-helium-xhigh",
+  },
   "gemini-4-carbon": {
     low: "gemini-4-carbon-low",
     medium: "gemini-4-carbon-medium",
@@ -242,6 +248,10 @@ const MODEL_FAMILY_ALIASES = {
   hydrogen: "gemini-4-hydrogen",
   hydro: "gemini-4-hydrogen",
   g4h: "gemini-4-hydrogen",
+  helium: "gemini-helium",
+  "gemini-4-helium": "gemini-helium",
+  he: "gemini-helium",
+  g4he: "gemini-helium",
   carbon: "gemini-4-carbon",
   g4c: "gemini-4-carbon",
   opus: "claude-opus-5.5",
