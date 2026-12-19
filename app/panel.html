@@ -1337,17 +1337,13 @@
           <h2 class="card-title">✦ 0 Token 轻量本地互动与播报</h2>
           <button id="saveLocalExtrasBtn" class="btn primary sm">保存本地互动</button>
         </div>
-        <div class="muted" style="font-size:12px;">以下功能全部在本地运行（不消耗主模型 Token）；支持指令 <code>/收图 标签</code>、<code>/天气 城市</code>、<code>/倒计时</code>。</div>
+        <div class="muted" style="font-size:12px;">以下功能全部在本地运行（不消耗主模型 Token）；支持指令 <code>/收图 标签</code>、<code>/天气 城市</code>。</div>
         <div class="row" style="gap:14px;">
-          <label class="check"><input id="instantPokeBack" type="checkbox" /><span>秒级本地反戳 / 甩傲娇表情包</span></label>
           <label class="check"><input id="groupWelcomeEnabled" type="checkbox" /><span>新人入群自动欢迎 + 表情包</span></label>
         </div>
         <div class="grid">
-          <label class="field">反戳冷却时间（秒，0=无冷却）
+          <label class="field">戳一戳冷却时间（秒，0=无冷却）
             <input id="pokeCooldownSec" type="number" min="0" max="600" />
-          </label>
-          <label class="field">反戳概率（%，其余概率甩傲娇表情）
-            <input id="pokeBackProbability" type="number" min="0" max="100" />
           </label>
           <label class="field">入群欢迎防刷屏冷却（秒）
             <input id="welcomeCooldownSec" type="number" min="0" max="600" />
@@ -2687,9 +2683,7 @@
       if ($('memoryDistillIntervalMin')) $('memoryDistillIntervalMin').value = cfg.memoryDistillIntervalMin ?? 30;
       if ($('smartChimeInFilter')) $('smartChimeInFilter').checked = cfg.smartChimeInFilter !== false;
       if ($('autoThinkingRouter')) $('autoThinkingRouter').checked = cfg.autoThinkingRouter !== false;
-      if ($('instantPokeBack')) $('instantPokeBack').checked = cfg.instantPokeBack !== false;
       if ($('pokeCooldownSec')) $('pokeCooldownSec').value = cfg.pokeCooldownSec ?? 10;
-      if ($('pokeBackProbability')) $('pokeBackProbability').value = cfg.pokeBackProbability ?? 65;
       if ($('groupWelcomeEnabled')) $('groupWelcomeEnabled').checked = cfg.groupWelcomeEnabled !== false;
       if ($('welcomeCooldownSec')) $('welcomeCooldownSec').value = cfg.welcomeCooldownSec ?? 5;
       if ($('morningWeatherCity')) $('morningWeatherCity').value = cfg.morningWeatherCity || '北京';
@@ -3096,9 +3090,7 @@
 
     $('saveLocalExtrasBtn')?.addEventListener('click', async () => {
       await callTool('qq_config_update', {
-        instantPokeBack: $('instantPokeBack') ? $('instantPokeBack').checked : true,
         pokeCooldownSec: Number($('pokeCooldownSec')?.value ?? 10),
-        pokeBackProbability: Number($('pokeBackProbability')?.value ?? 65),
         groupWelcomeEnabled: $('groupWelcomeEnabled') ? $('groupWelcomeEnabled').checked : true,
         welcomeCooldownSec: Number($('welcomeCooldownSec')?.value ?? 5),
         morningWeatherCity: $('morningWeatherCity')?.value.trim() || '北京',

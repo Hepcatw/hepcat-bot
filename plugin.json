@@ -1,12 +1,12 @@
 {
   "name": "hepcat-bot-mobile",
   "displayName": "Hepcat Bot Mobile",
-  "version": "1.0.0",
+  "version": "1.5.1",
   "description": "Standalone mobile/Linux ARM64 QQ Bot powered by Antigravity CLI (agy acp), lightweight custom chat agent, read-only chat MCP, mobile-responsive Web UI, and OneBot v11 / SnowLuma.",
   "logo": "assets/logo.png",
   "suggestedPrompts": [
     "Open the Hepcat Bot control panel to check status, grouped memories, and profiles",
     "Configure DeepSeek safety audit, background memory distillation, and smart chime-in filter",
-    "Adjust instant poke-back, group welcome, weather city, or manage custom stolen stickers"
+    "Adjust poke cooldown, group welcome, weather city, or manage custom stolen stickers"
   ]
 }

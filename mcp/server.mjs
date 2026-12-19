@@ -421,9 +421,7 @@ const TOOLS = [
         memoryDistillEnabled: { type: "boolean" },
         memoryDistillMinMessages: { type: "integer" },
         memoryDistillIntervalMin: { type: "integer" },
-        instantPokeBack: { type: "boolean" },
         pokeCooldownSec: { type: "integer" },
-        pokeBackProbability: { type: "integer" },
         groupWelcomeEnabled: { type: "boolean" },
         welcomeCooldownSec: { type: "integer" },
         morningWeatherCity: { type: "string" },
@@ -748,9 +746,7 @@ async function collectStatusSnapshot() {
       memoryDistillEnabled: cfg.memoryDistillEnabled !== false,
       memoryDistillMinMessages: Number(cfg.memoryDistillMinMessages ?? 40),
       memoryDistillIntervalMin: Number(cfg.memoryDistillIntervalMin ?? 30),
-      instantPokeBack: cfg.instantPokeBack !== false,
       pokeCooldownSec: Number(cfg.pokeCooldownSec ?? 10),
-      pokeBackProbability: Number(cfg.pokeBackProbability ?? 65),
       groupWelcomeEnabled: cfg.groupWelcomeEnabled !== false,
       welcomeCooldownSec: Number(cfg.welcomeCooldownSec ?? 5),
       morningWeatherCity: cfg.morningWeatherCity || "北京",
@@ -1143,7 +1139,7 @@ async function handleToolCall(name, args = {}) {
       return { ok: true, unblocked: ok, userId: args.unblockUserId.trim() };
     }
     const patch = {};
-    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "safetyAuditEnabled", "safetyAuditFailClosed", "memoryDistillEnabled", "instantPokeBack", "groupWelcomeEnabled", "smartChimeInFilter", "autoThinkingRouter", "catWorkspaceMountDismissed"]) {
+    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "safetyAuditEnabled", "safetyAuditFailClosed", "memoryDistillEnabled", "groupWelcomeEnabled", "smartChimeInFilter", "autoThinkingRouter", "catWorkspaceMountDismissed"]) {
       if (typeof args[k] === "boolean") patch[k] = args[k];
     }
     for (const k of ["botQQ", "ownerQQ", "botName", "modelFamily", "thinkingLevel", "activePersona", "safetyAuditBaseUrl", "safetyAuditModel", "safetyAuditAutoStartScript", "morningWeatherCity", "snowlumaConfigDir", "onebotHttpUrl", "onebotWsUrl"]) {
@@ -1210,9 +1206,6 @@ async function handleToolCall(name, args = {}) {
     }
     if (Number.isFinite(Number(args.pokeCooldownSec))) {
       patch.pokeCooldownSec = Math.max(0, Math.min(600, Math.round(Number(args.pokeCooldownSec))));
-    }
-    if (Number.isFinite(Number(args.pokeBackProbability))) {
-      patch.pokeBackProbability = Math.max(0, Math.min(100, Math.round(Number(args.pokeBackProbability))));
     }
     if (Number.isFinite(Number(args.welcomeCooldownSec))) {
       patch.welcomeCooldownSec = Math.max(0, Math.min(600, Math.round(Number(args.welcomeCooldownSec))));

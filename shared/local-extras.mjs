@@ -95,45 +95,6 @@ export async function fetchOpenMeteoWeather(cityName = "北京") {
   }
 }
 
-export function buildCountdownReport(_cfg = {}, now = new Date()) {
-  const parts = {};
-  for (const p of new Intl.DateTimeFormat("zh-CN", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "numeric",
-    day: "numeric",
-    hour: "numeric",
-    minute: "numeric",
-    weekday: "short",
-    hour12: false,
-  }).formatToParts(now)) {
-    parts[p.type] = p.value;
-  }
-  const shYear = Number(parts.year);
-  const shMonth = Number(parts.month);
-  const shDay = Number(parts.day);
-  const shDate = new Date(Date.UTC(shYear, shMonth - 1, shDay));
-  const day = shDate.getUTCDay(); // 0=Sun, 6=Sat in Asia/Shanghai
-  const weekdayNames = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
-  const dateStr = `${shMonth}月${shDay}日 ${weekdayNames[day]}`;
-
-  let weekendLine = "";
-  if (day === 0 || day === 6) {
-    const daysToMon = day === 6 ? 2 : 1;
-    // Monday 09:00 CST = Monday 01:00 UTC
-    const monMs = Date.UTC(shYear, shMonth - 1, shDay + daysToMon, 1, 0, 0, 0);
-    const hoursLeft = Math.max(1, Math.round((monMs - now.getTime()) / 3600000));
-    weekendLine = `今天是周末啦！距离周一还剩约 ${hoursLeft} 小时，珍惜余额喵~`;
-  } else {
-    const daysToSat = 6 - day;
-    weekendLine = daysToSat === 1
-      ? "明天就是周六啦！最后坚持一天喵！"
-      : `距离周末还有 ${daysToSat} 天`;
-  }
-
-  return `📅 ${dateStr}\n🏖️ ${weekendLine}`;
-}
-
 export function isDeepSeekFilterReady(cfg = {}) {
   return isAuxApiReady(cfg);
 }
