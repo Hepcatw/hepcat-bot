@@ -18,7 +18,7 @@ export const FACT_TIERS = Object.freeze([
   Object.freeze({ id: 1, label: "琐碎", days: 7 }),
   Object.freeze({ id: 5, label: "小事", days: 15 }),
   Object.freeze({ id: 2, label: "一般", days: 30, followUp: true }),
-  Object.freeze({ id: 3, label: "重要", days: 90, followUp: true }),
+  Object.freeze({ id: 3, label: "重要", days: 60, followUp: true }),
   Object.freeze({ id: 0, label: "永久", days: null }),
 ]);
 
@@ -56,7 +56,7 @@ export function tierFromImportance(importance) {
   const n = Number(importance);
   if (!Number.isFinite(n)) return 2;
   if (n >= 5) return 0; // 永久
-  if (n >= 4) return 3; // 重要 90天
+  if (n >= 4) return 3; // 重要 60天
   if (n >= 3) return 2; // 一般 30天
   if (n >= 2) return 5; // 小事 15天
   return 1; // 琐碎 7天
@@ -113,6 +113,7 @@ export function getDb() {
   const db = new DatabaseSync(dbPath);
   db.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS chat_sessions (
       chat_key TEXT PRIMARY KEY,
       conversation_id TEXT NOT NULL,
@@ -195,6 +196,7 @@ export function getDb() {
     CREATE INDEX IF NOT EXISTS idx_token_usage_chat_ts ON token_usage(chat_key, ts DESC);
     CREATE INDEX IF NOT EXISTS idx_chat_log_key_time ON chat_log(chat_key, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_chat_log_key_id ON chat_log(chat_key, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_memories_scope_obs_access ON memories(scope, obsolete, last_accessed_at DESC);
     CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
       subject,
       content,
@@ -266,24 +268,35 @@ export function deleteChatSession(chatKey) {
   return Number(res.changes || 0) > 0;
 }
 
-export function listChatSessions() {
+export function listChatSessions(selfId = "") {
   const db = getDb();
+  const botId = String(selfId || "").trim() || String(loadConfig()?.botQQ || "").trim();
   const activeRows = db
     .prepare("SELECT chat_key, conversation_id, last_active_at, turn_count, persona_id FROM chat_sessions")
     .all();
-  const logRows = db
-    .prepare(
-      `SELECT chat_key,
-              COUNT(*) AS total_messages,
-              MAX(created_at) AS last_log_at,
-              (SELECT sender_name FROM chat_log l2
-               WHERE l2.chat_key = chat_log.chat_key
-                 AND l2.sender_id != 'bot'
-               ORDER BY l2.id DESC LIMIT 1) AS last_sender_name
-       FROM chat_log
-       GROUP BY chat_key`,
-    )
-    .all();
+  const logRows = botId
+    ? db.prepare(
+        `SELECT chat_key,
+                COUNT(*) AS total_messages,
+                MAX(created_at) AS last_log_at,
+                (SELECT sender_name FROM chat_log l2
+                 WHERE l2.chat_key = chat_log.chat_key
+                   AND l2.sender_id != 'bot' AND l2.sender_id != ?
+                 ORDER BY l2.id DESC LIMIT 1) AS last_sender_name
+         FROM chat_log
+         GROUP BY chat_key`,
+      ).all(botId)
+    : db.prepare(
+        `SELECT chat_key,
+                COUNT(*) AS total_messages,
+                MAX(created_at) AS last_log_at,
+                (SELECT sender_name FROM chat_log l2
+                 WHERE l2.chat_key = chat_log.chat_key
+                   AND l2.sender_id != 'bot'
+                 ORDER BY l2.id DESC LIMIT 1) AS last_sender_name
+         FROM chat_log
+         GROUP BY chat_key`,
+      ).all();
 
   const merged = new Map();
   for (const r of activeRows) {
@@ -327,13 +340,13 @@ function formatMemoryTimestamp(ts = Date.now()) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function getAppMeta(key) {
+export function getAppMeta(key) {
   const db = getDb();
   const row = db.prepare("SELECT value FROM app_meta WHERE key = ?").get(String(key));
   return row ? String(row.value) : "";
 }
 
-function setAppMeta(key, value) {
+export function setAppMeta(key, value) {
   const db = getDb();
   db.prepare(
     "INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -350,18 +363,18 @@ function isGroupAllowedForHistory(groupId, cfg = loadConfig()) {
 
 export function appendChatLog({ chatKey, senderId, senderName, messageId = "", text }) {
   const cleanKey = String(chatKey || "").trim();
-  if (!cleanKey) return false;
+  if (!cleanKey) return 0;
   if (cleanKey.startsWith("group:")) {
     const gid = cleanKey.slice(6);
     if (!isGroupAllowedForHistory(gid)) {
-      return false;
+      return 0;
     }
   }
   const db = getDb();
-  db.prepare(
+  const res = db.prepare(
     "INSERT INTO chat_log (chat_key, sender_id, sender_name, message_id, text, created_at) VALUES (?, ?, ?, ?, ?, ?)",
   ).run(cleanKey, String(senderId), String(senderName || senderId), String(messageId || ""), String(text || ""), Date.now());
-  return true;
+  return Number(res?.lastInsertRowid) || 1;
 }
 
 export function clearChatLogs({ chatKey = "", olderThanMs = 0 } = {}) {
@@ -402,14 +415,23 @@ export function runWeeklyChatLogClearIfDue(cfg = loadConfig()) {
   const now = Date.now();
   const prunedNonAllowed = pruneNonWhitelistedGroupChatLogs(cfg).deleted;
   const lastClearAt = Number(getAppMeta("last_weekly_chat_log_clear_at")) || 0;
-  if (!lastClearAt) {
+  if (!lastClearAt || now - lastClearAt >= WEEKLY_CHAT_LOG_CLEAR_MS) {
+    // Rolling retention: delete logs older than 7 days instead of wiping the whole table
+    // so recent context and undistilled chat windows stay intact.
     const aged = clearChatLogs({ olderThanMs: WEEKLY_CHAT_LOG_CLEAR_MS }).deleted;
+    // Also physically purge very old obsolete memories & token stats (>90 days) to bound DB size.
+    const db = getDb();
+    const ninetyDaysAgo = now - 90 * 24 * 3600 * 1000;
+    try {
+      db.prepare("DELETE FROM memories WHERE obsolete = 1 AND MAX(last_accessed_at, created_at) < ?").run(ninetyDaysAgo);
+      db.prepare("DELETE FROM token_usage WHERE ts < ?").run(ninetyDaysAgo);
+    } catch {}
     setAppMeta("last_weekly_chat_log_clear_at", String(now));
-    return { ran: aged > 0 || prunedNonAllowed > 0, mode: "init_prune", deleted: aged + prunedNonAllowed };
-  }
-  if (now - lastClearAt >= WEEKLY_CHAT_LOG_CLEAR_MS) {
-    const cleared = clearChatLogs().deleted;
-    return { ran: true, mode: "weekly_clear", deleted: cleared + prunedNonAllowed };
+    return {
+      ran: aged > 0 || prunedNonAllowed > 0,
+      mode: lastClearAt ? "rolling_prune" : "init_prune",
+      deleted: aged + prunedNonAllowed,
+    };
   }
   return { ran: prunedNonAllowed > 0, mode: "noop", deleted: prunedNonAllowed };
 }
@@ -470,10 +492,31 @@ export function updateDistillCursor(chatKey, lastLogId) {
   ).run(String(chatKey), Math.max(0, Number(lastLogId) || 0), now);
 }
 
-export function listDistillCandidates(minNewMessages = 16, maxChats = 3) {
+export function listDistillCandidates(minNewMessages = 16, maxChats = 3, { idleFallbackMs = 0, minIdleMessages = 10 } = {}) {
   const db = getDb();
-  const safeMin = Math.max(1, Math.min(200, Number(minNewMessages) || 16));
+  const safeMin = Math.max(1, Math.min(2000, Number(minNewMessages) || 16));
   const safeMax = Math.max(1, Math.min(20, Number(maxChats) || 3));
+  const safeIdleMs = Math.max(0, Number(idleFallbackMs) || 0);
+  if (safeIdleMs > 0) {
+    const safeIdleMin = Math.max(1, Math.min(safeMin, Number(minIdleMessages) || 10));
+    const cutoff = Date.now() - safeIdleMs;
+    return db
+      .prepare(
+        `SELECT l.chat_key AS chatKey,
+                COUNT(*) AS newCount,
+                MAX(l.id) AS maxLogId,
+                COALESCE(c.last_log_id, 0) AS lastLogId,
+                COALESCE(c.last_run_at, 0) AS lastRunAt
+         FROM chat_log l
+         LEFT JOIN memory_distill_cursors c ON c.chat_key = l.chat_key
+         WHERE l.id > COALESCE(c.last_log_id, 0)
+         GROUP BY l.chat_key
+         HAVING COUNT(*) >= ? OR (COUNT(*) >= ? AND COALESCE(c.last_run_at, 0) <= ?)
+         ORDER BY COALESCE(c.last_run_at, 0) ASC, COUNT(*) DESC, MAX(l.id) DESC
+         LIMIT ?`,
+      )
+      .all(safeMin, safeIdleMin, cutoff, safeMax);
+  }
   return db
     .prepare(
       `SELECT l.chat_key AS chatKey,
@@ -486,7 +529,7 @@ export function listDistillCandidates(minNewMessages = 16, maxChats = 3) {
        WHERE l.id > COALESCE(c.last_log_id, 0)
        GROUP BY l.chat_key
        HAVING COUNT(*) >= ?
-       ORDER BY COUNT(*) DESC, MAX(l.id) DESC
+       ORDER BY COALESCE(c.last_run_at, 0) ASC, COUNT(*) DESC, MAX(l.id) DESC
        LIMIT ?`,
     )
     .all(safeMin, safeMax);
@@ -506,20 +549,46 @@ export function getChatLogsAfter(chatKey, afterLogId = 0, limit = 60) {
     .all(String(chatKey), Math.max(0, Number(afterLogId) || 0), safeLimit);
 }
 
-export function listScopeMemoriesForDistill(scopes = ["global"], limit = 18) {
+export function listScopeMemoriesForDistill(scopes = ["global"], limit = 40, { participantIds = [] } = {}) {
   const db = getDb();
   const cleanScopes = Array.isArray(scopes) && scopes.length > 0 ? scopes.map((s) => String(s)) : ["global"];
   const placeholders = cleanScopes.map(() => "?").join(", ");
-  const safeLimit = Math.max(1, Math.min(40, Number(limit) || 18));
-  return db
-    .prepare(
-      `SELECT id, scope, subject, content, tier, importance, about_qq, about_name
-       FROM memories
-       WHERE obsolete = 0 AND scope IN (${placeholders}) AND source != 'diary'
-       ORDER BY CASE WHEN tier = 0 THEN 0 ELSE 1 END, importance DESC, last_accessed_at DESC
-       LIMIT ?`,
-    )
-    .all(...cleanScopes, safeLimit);
+  const safeLimit = Math.max(1, Math.min(80, Number(limit) || 40));
+  const cleanParticipants = [...new Set((Array.isArray(participantIds) ? participantIds : []).map((x) => String(x || "").trim()).filter(Boolean))];
+  const picked = new Map();
+
+  // Prioritize existing memories about participants in the current batch so supersede/dedup actually sees them.
+  if (cleanParticipants.length > 0) {
+    const pPlaceholders = cleanParticipants.map(() => "?").join(", ");
+    const relRows = db
+      .prepare(
+        `SELECT id, scope, subject, content, tier, importance, about_qq, about_name
+         FROM memories
+         WHERE obsolete = 0 AND scope IN (${placeholders}) AND source != 'diary'
+           AND about_qq IN (${pPlaceholders})
+         ORDER BY CASE WHEN tier = 0 THEN 0 ELSE 1 END, last_accessed_at DESC, id DESC
+         LIMIT ?`,
+      )
+      .all(...cleanScopes, ...cleanParticipants, safeLimit);
+    for (const r of relRows) picked.set(r.id, r);
+  }
+
+  if (picked.size < safeLimit) {
+    const restRows = db
+      .prepare(
+        `SELECT id, scope, subject, content, tier, importance, about_qq, about_name
+         FROM memories
+         WHERE obsolete = 0 AND scope IN (${placeholders}) AND source != 'diary'
+         ORDER BY CASE WHEN tier = 0 THEN 0 ELSE 1 END, importance DESC, last_accessed_at DESC
+         LIMIT ?`,
+      )
+      .all(...cleanScopes, safeLimit);
+    for (const r of restRows) {
+      if (picked.size >= safeLimit) break;
+      if (!picked.has(r.id)) picked.set(r.id, r);
+    }
+  }
+  return [...picked.values()];
 }
 
 export function getTodayChatExcerpt(maxLines = 60, selfId = "") {
@@ -537,6 +606,11 @@ export function getTodayChatExcerpt(maxLines = 60, selfId = "") {
       return `${t} ${who}：${String(r.text || "").slice(0, 120)}`;
     })
     .join("\n");
+}
+
+export function getNoMemoryUserSet() {
+  const db = getDb();
+  return new Set(db.prepare("SELECT user_id FROM no_memory_users").all().map((r) => String(r.user_id)));
 }
 
 export function isNoMemoryUser(userId) {
@@ -768,14 +842,15 @@ export function saveMemory({
     ? Number(tier)
     : tierFromImportance(safeImp);
 
-  // Deduplicate exact same fact in the same scope (ignoring leading [YYYY-MM-DD HH:mm] timestamp)
+  // Deduplicate exact same fact in the same scope (ignoring leading [YYYY-MM-DD HH:mm] timestamp, escaping LIKE wildcards)
+  const escapedBase = baseContent.replace(/[\\%_]/g, "\\$&");
   const dup = db
     .prepare(
       `SELECT id, tier, importance FROM memories
-       WHERE obsolete = 0 AND scope = ? AND (content = ? OR content LIKE ?)
+       WHERE obsolete = 0 AND scope = ? AND (content = ? OR content LIKE ? ESCAPE '\\')
        LIMIT 1`,
     )
-    .get(cleanScope, baseContent, `%] ${baseContent}`);
+    .get(cleanScope, baseContent, `%] ${escapedBase}`);
   if (dup) {
     const promotedTier = strongerTier(dup.tier, resolvedTier);
     const nextImp = Math.max(Number(dup.importance) || 3, safeImp);
@@ -902,17 +977,18 @@ export async function searchMemoriesHybrid({
          FROM memories
          WHERE scope IN (${placeholders}) ${obsClause} ${diaryClause} AND embedding IS NOT NULL
          ORDER BY last_accessed_at DESC
-         LIMIT 400`,
+         LIMIT 2000`,
       )
       .all(...scopes);
 
+    const noMemSet = getNoMemoryUserSet();
     const now = Date.now();
     const merged = new Map();
     for (const r of kwRows) {
       merged.set(r.id, { row: r, score: 0.72 + (Number(r.importance) || 3) * 0.04 });
     }
     for (const c of candidates) {
-      if (c.about_qq && isNoMemoryUser(c.about_qq)) continue;
+      if (c.about_qq && noMemSet.has(String(c.about_qq))) continue;
       const vec = bufferToFloat32(c.embedding);
       if (!vec) continue;
       const sim = cosineSimilarity(qVec, vec);
@@ -1037,20 +1113,23 @@ export function listAllMemories(limit = 0, includeObsolete = false) {
   return rows.map((r) => enrichMemoryRow(r, now));
 }
 
+const FTS5_RESERVED_WORDS = new Set(["AND", "OR", "NOT", "NEAR"]);
+
 function buildFtsQuery(raw) {
   const tokens = String(raw || "")
     .trim()
     .split(/\s+/)
-    .map((t) => t.replace(/["'*():^]/g, "").trim())
-    .filter(Boolean);
+    .map((t) => t.replace(/["'*():^+\-]/g, "").trim())
+    .filter((t) => t && !FTS5_RESERVED_WORDS.has(t.toUpperCase()));
   if (tokens.length === 0) return "";
   return tokens.map((t) => `"${t}"`).join(" OR ");
 }
 
 function scoreAndTouchMemories(db, rows, touch = true) {
+  const noMemSet = getNoMemoryUserSet();
   const now = Date.now();
   const scored = rows
-    .filter((r) => !r.about_qq || !isNoMemoryUser(r.about_qq))
+    .filter((r) => !r.about_qq || !noMemSet.has(String(r.about_qq)))
     .map((r) => {
       const ret = retentionOf(r, now);
       const imp = (Number(r.importance) || 3) / 5;
@@ -1100,15 +1179,30 @@ export function searchMemories({ query = "", allowedScopes = ["global"], limit =
   const clean = String(query || "").trim();
   const obsPlain = includeObsolete ? "" : "AND obsolete = 0";
   if (clean) {
-    const like = `%${clean}%`;
+    // Include compact CJK/word terms so long unspaced Chinese queries still hit keyword fallback.
+    const terms = [clean];
+    const subMatches = clean.match(/[\u4e00-\u9fff]{2,6}|[a-zA-Z0-9_.-]{2,}/g) || [];
+    for (const sm of subMatches) {
+      if (terms.length >= 6) break;
+      if (!terms.includes(sm)) terms.push(sm);
+      if (/^[\u4e00-\u9fff]{4,6}$/.test(sm) && terms.length < 6) {
+        const bi = sm.slice(0, 2);
+        if (!terms.includes(bi)) terms.push(bi);
+      }
+    }
+    const likeClauses = terms.map(() => "(content LIKE ? OR subject LIKE ? OR about_name LIKE ?)").join(" OR ");
+    const likeParams = terms.flatMap((t) => {
+      const esc = `%${t.replace(/[\\%_]/g, "\\$&")}%`;
+      return [esc, esc, esc];
+    });
     const sql = `
       SELECT id, scope, subject, content, importance, access_count, last_accessed_at, created_at, tier, about_qq, about_name, source, tags
       FROM memories
-      WHERE scope IN (${placeholders}) ${obsPlain} ${diaryClausePlain} AND (content LIKE ? OR subject LIKE ? OR about_name LIKE ?)
+      WHERE scope IN (${placeholders}) ${obsPlain} ${diaryClausePlain} AND (${likeClauses})
       ORDER BY importance DESC, created_at DESC
       LIMIT ?
     `;
-    const liked = db.prepare(sql).all(...scopes, like, like, like, safeLimit);
+    const liked = db.prepare(sql).all(...scopes, ...likeParams, safeLimit);
     if (liked.length > 0 || strictMatch) return scoreAndTouchMemories(db, liked, touch);
   }
   if (strictMatch) return [];
@@ -1146,7 +1240,7 @@ export function listMemories({ scope = "", limit = 30, offset = 0, includeObsole
   return { total: totalRow?.cnt || 0, memories: rows };
 }
 
-const BG_TOKEN_SOURCES = new Set(["memory_distill", "safety_audit", "chime_filter", "diary", "morning_brief"]);
+const BG_TOKEN_SOURCES = new Set(["memory_distill", "safety_audit", "chime_filter", "thinking_router", "diary", "morning_brief"]);
 
 export function estimateTokensRough(text) {
   const s = String(text || "");
@@ -1158,6 +1252,26 @@ export function estimateTokensRough(text) {
   }
   const other = s.length - cjk;
   return Math.max(1, Math.round(cjk * 1.5 + other * 0.35));
+}
+
+export function getLastTokenUsage(chatKey) {
+  if (!chatKey) return null;
+  try {
+    const db = getDb();
+    return db
+      .prepare(
+        `SELECT ts, chat_key, model, backend, source, is_silent,
+                input_tokens, cached_read_tokens, cached_write_tokens,
+                output_tokens, thought_tokens, total_tokens, estimated, duration_ms
+         FROM token_usage
+         WHERE chat_key = ?
+         ORDER BY ts DESC
+         LIMIT 1`,
+      )
+      .get(String(chatKey)) || null;
+  } catch {
+    return null;
+  }
 }
 
 export function getLastChatContextTokens(chatKey) {
@@ -1281,12 +1395,13 @@ export function getTokenUsageStats({ rangeHours = 24, chatKey = "" } = {}) {
   const currentHourStart = Math.floor(now / 3600_000) * 3600_000;
   const firstBucketStart = currentHourStart - (bucketCount - 1) * 3600_000;
   const trend = [];
+  const hourFmt = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour: "2-digit", hour12: false });
   for (let i = 0; i < bucketCount; i++) {
     const startMs = firstBucketStart + i * 3600_000;
-    const d = new Date(startMs);
+    const hh = hourFmt.format(new Date(startMs)).padStart(2, "0");
     trend.push({
       startMs,
-      label: `${String(d.getHours()).padStart(2, "0")}:00`,
+      label: `${hh}:00`,
       replyTokens: 0,
       silentTokens: 0,
       bgTokens: 0,
@@ -1434,8 +1549,11 @@ export function getTokenUsageStats({ rangeHours = 24, chatKey = "" } = {}) {
   };
 }
 
-export function clearTokenUsage() {
+export function clearTokenUsage({ chatKey = "" } = {}) {
   const db = getDb();
-  const res = db.prepare("DELETE FROM token_usage").run();
-  return { deleted: Number(res?.changes || 0) };
+  const cleanChatKey = String(chatKey || "").trim();
+  const res = cleanChatKey
+    ? db.prepare("DELETE FROM token_usage WHERE chat_key = ?").run(cleanChatKey)
+    : db.prepare("DELETE FROM token_usage").run();
+  return { deleted: Number(res?.changes || 0), chatKey: cleanChatKey };
 }

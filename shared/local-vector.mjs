@@ -155,18 +155,20 @@ export async function embedLocalText(text) {
     token_type_ids: toTensor(ids.map(() => 0)),
   });
   const first = out[Object.keys(out)[0]];
-  const v = Float32Array.from(first.data);
   const dims = Array.isArray(first.dims) ? first.dims : [];
   cachedDim = Number(dims[dims.length - 1]) || 512;
 
+  const rawData = first.data;
+  const clsLen = Math.min(cachedDim, rawData.length);
   const pooled = new Float32Array(cachedDim);
   let norm = 0;
-  for (let d = 0; d < cachedDim; d++) {
-    pooled[d] = v[d];
-    norm += pooled[d] * pooled[d];
+  for (let d = 0; d < clsLen; d++) {
+    const val = rawData[d];
+    pooled[d] = val;
+    norm += val * val;
   }
   norm = Math.sqrt(norm) || 1;
-  for (let d = 0; d < cachedDim; d++) pooled[d] /= norm;
+  for (let d = 0; d < clsLen; d++) pooled[d] /= norm;
   return pooled;
 }
 
@@ -178,6 +180,9 @@ export function float32ToBuffer(vec) {
 export function bufferToFloat32(buf) {
   if (!buf || buf.byteLength === 0 || buf.byteLength % 4 !== 0) return null;
   const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  if (u8.byteOffset % 4 === 0) {
+    return new Float32Array(u8.buffer, u8.byteOffset, u8.byteLength / 4);
+  }
   const copy = new Uint8Array(u8.byteLength);
   copy.set(u8);
   return new Float32Array(copy.buffer);

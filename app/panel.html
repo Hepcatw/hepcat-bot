@@ -1146,7 +1146,7 @@
             <select id="memTierFilter" style="width:110px;">
               <option value="all">全部档位</option>
               <option value="0">永久</option>
-              <option value="3">重要 (90天)</option>
+              <option value="3">重要 (60天)</option>
               <option value="2">一般 (30天)</option>
               <option value="5">小事 (15天)</option>
               <option value="1">琐碎 (7天)</option>
@@ -1162,7 +1162,7 @@
           <label class="field">保留档位
             <select id="newMemTier">
               <option value="0">永久（永不过期）</option>
-              <option value="3">重要（90天）</option>
+              <option value="3">重要（60天）</option>
               <option value="2" selected>一般（30天）</option>
               <option value="5">小事（15天）</option>
               <option value="1">琐碎（7天）</option>
@@ -1337,11 +1337,10 @@
           <h2 class="card-title">✦ 0 Token 轻量本地互动与播报</h2>
           <button id="saveLocalExtrasBtn" class="btn primary sm">保存本地互动</button>
         </div>
-        <div class="muted" style="font-size:12px;">以下功能全部在本地运行（不消耗主模型 Token）；支持指令 <code>/收图 标签</code>、<code>/天气 城市</code>、<code>/倒计时</code>、<code>/早报</code>。</div>
+        <div class="muted" style="font-size:12px;">以下功能全部在本地运行（不消耗主模型 Token）；支持指令 <code>/收图 标签</code>、<code>/天气 城市</code>、<code>/倒计时</code>。</div>
         <div class="row" style="gap:14px;">
           <label class="check"><input id="instantPokeBack" type="checkbox" /><span>秒级本地反戳 / 甩傲娇表情包</span></label>
           <label class="check"><input id="groupWelcomeEnabled" type="checkbox" /><span>新人入群自动欢迎 + 表情包</span></label>
-          <label class="check"><input id="morningBriefEnabled" type="checkbox" /><span>每日定时早安天气 &amp; 摸鱼倒计时</span></label>
         </div>
         <div class="grid">
           <label class="field">反戳冷却时间（秒，0=无冷却）
@@ -1355,9 +1354,6 @@
           </label>
           <label class="field">默认天气城市（Open-Meteo 免费接口）
             <input id="morningWeatherCity" type="text" />
-          </label>
-          <label class="field">早安播报时间（0~23点）
-            <input id="morningBriefHour" type="number" min="0" max="23" />
           </label>
         </div>
       </div>
@@ -2659,7 +2655,7 @@
       // Config form
       $('ownerQQ').value = cfg.ownerQQ || '';
       $('botName').value = cfg.botName || '';
-      $('modelFamily').value = cfg.modelFamily || 'gemini-4-hydrogen';
+      $('modelFamily').value = cfg.modelFamily || 'gemini-helium';
       $('thinkingLevel').value = cfg.thinkingLevel || 'low';
       $('debounceMs').value = cfg.groupDebounceMs || 3000;
       if ($('groupFollowUpReplies')) $('groupFollowUpReplies').value = cfg.groupFollowUpReplies ?? 0;
@@ -2696,9 +2692,7 @@
       if ($('pokeBackProbability')) $('pokeBackProbability').value = cfg.pokeBackProbability ?? 65;
       if ($('groupWelcomeEnabled')) $('groupWelcomeEnabled').checked = cfg.groupWelcomeEnabled !== false;
       if ($('welcomeCooldownSec')) $('welcomeCooldownSec').value = cfg.welcomeCooldownSec ?? 5;
-      if ($('morningBriefEnabled')) $('morningBriefEnabled').checked = Boolean(cfg.morningBriefEnabled);
       if ($('morningWeatherCity')) $('morningWeatherCity').value = cfg.morningWeatherCity || '北京';
-      if ($('morningBriefHour')) $('morningBriefHour').value = cfg.morningBriefHour ?? 8;
       if ($('safetyAuditBaseUrl')) $('safetyAuditBaseUrl').value = cfg.safetyAuditBaseUrl || 'https://api.deepseek.com';
       if ($('safetyAuditModel')) $('safetyAuditModel').value = cfg.safetyAuditModel || 'deepseek-chat';
       if ($('safetyAuditAutoStartScript')) $('safetyAuditAutoStartScript').value = cfg.safetyAuditAutoStartScript || '';
@@ -3107,12 +3101,10 @@
         pokeBackProbability: Number($('pokeBackProbability')?.value ?? 65),
         groupWelcomeEnabled: $('groupWelcomeEnabled') ? $('groupWelcomeEnabled').checked : true,
         welcomeCooldownSec: Number($('welcomeCooldownSec')?.value ?? 5),
-        morningBriefEnabled: $('morningBriefEnabled') ? $('morningBriefEnabled').checked : false,
         morningWeatherCity: $('morningWeatherCity')?.value.trim() || '北京',
-        morningBriefHour: Number($('morningBriefHour')?.value ?? 8),
       });
       await refreshStatus();
-      toast('本地互动与播报设置已保存');
+      toast('本地互动设置已保存');
     });
 
     $('stickerProb').addEventListener('input', () => {

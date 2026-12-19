@@ -98,6 +98,7 @@ const TOOLS = [
       properties: {
         action: { type: "string", enum: ["stats", "clear"], description: "stats (default) or clear." },
         rangeHours: { type: "number", description: "Time window in hours (24, 168, 720, or 0 for all time)." },
+        chatKey: { type: "string", description: "Optional chat key filter (e.g. group:123456 or private:123456)." },
       },
     },
     _meta: APP_CALLABLE_META,
@@ -257,7 +258,7 @@ const TOOLS = [
   },
   {
     name: "qq_memory_promote",
-    description: "Change a memory's retention tier (0=永久, 3=重要90天, 2=一般30天, 5=小事15天, 1=琐碎7天, 4=短暂1天).",
+    description: "Change a memory's retention tier (0=永久, 3=重要60天, 2=一般30天, 5=小事15天, 1=琐碎7天, 4=短暂1天).",
     inputSchema: {
       type: "object",
       properties: {
@@ -425,10 +426,9 @@ const TOOLS = [
         pokeBackProbability: { type: "integer" },
         groupWelcomeEnabled: { type: "boolean" },
         welcomeCooldownSec: { type: "integer" },
-        morningBriefEnabled: { type: "boolean" },
-        morningBriefHour: { type: "integer" },
         morningWeatherCity: { type: "string" },
         smartChimeInFilter: { type: "boolean" },
+        autoThinkingRouter: { type: "boolean" },
         catWorkspaceMountDismissed: { type: "boolean" },
         snowlumaConfigDir: { type: "string", description: "Custom SnowLuma root or config directory path (e.g. E:\\SnowLuma or E:\\SnowLuma\\config)." },
         onebotHttpUrl: { type: "string", description: "Manual OneBot v11 HTTP API URL (e.g. http://127.0.0.1:3000) for NapCat/LLOneBot/Lagrange/remote SnowLuma." },
@@ -716,7 +716,7 @@ async function collectStatusSnapshot() {
       botQQ: cfg.botQQ || "",
       ownerQQ: cfg.ownerQQ,
       botName: cfg.botName,
-      modelFamily: cfg.modelFamily || "gemini-4-hydrogen",
+      modelFamily: cfg.modelFamily || "gemini-helium",
       thinkingLevel: cfg.thinkingLevel || "low",
       resolvedModelId: resolveModelId(cfg),
       activePersona: active?.id || "default",
@@ -753,10 +753,9 @@ async function collectStatusSnapshot() {
       pokeBackProbability: Number(cfg.pokeBackProbability ?? 65),
       groupWelcomeEnabled: cfg.groupWelcomeEnabled !== false,
       welcomeCooldownSec: Number(cfg.welcomeCooldownSec ?? 5),
-      morningBriefEnabled: Boolean(cfg.morningBriefEnabled),
-      morningBriefHour: Number(cfg.morningBriefHour ?? 8),
       morningWeatherCity: cfg.morningWeatherCity || "北京",
       smartChimeInFilter: cfg.smartChimeInFilter !== false,
+      autoThinkingRouter: cfg.autoThinkingRouter !== false,
       snowlumaConfigDir: cfg.snowlumaConfigDir || "",
       onebotHttpUrl: cfg.onebotHttpUrl || "",
       onebotWsUrl: cfg.onebotWsUrl || "",
@@ -1144,7 +1143,7 @@ async function handleToolCall(name, args = {}) {
       return { ok: true, unblocked: ok, userId: args.unblockUserId.trim() };
     }
     const patch = {};
-    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "safetyAuditEnabled", "safetyAuditFailClosed", "memoryDistillEnabled", "instantPokeBack", "groupWelcomeEnabled", "morningBriefEnabled", "smartChimeInFilter", "catWorkspaceMountDismissed"]) {
+    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "safetyAuditEnabled", "safetyAuditFailClosed", "memoryDistillEnabled", "instantPokeBack", "groupWelcomeEnabled", "smartChimeInFilter", "autoThinkingRouter", "catWorkspaceMountDismissed"]) {
       if (typeof args[k] === "boolean") patch[k] = args[k];
     }
     for (const k of ["botQQ", "ownerQQ", "botName", "modelFamily", "thinkingLevel", "activePersona", "safetyAuditBaseUrl", "safetyAuditModel", "safetyAuditAutoStartScript", "morningWeatherCity", "snowlumaConfigDir", "onebotHttpUrl", "onebotWsUrl"]) {
@@ -1218,9 +1217,6 @@ async function handleToolCall(name, args = {}) {
     if (Number.isFinite(Number(args.welcomeCooldownSec))) {
       patch.welcomeCooldownSec = Math.max(0, Math.min(600, Math.round(Number(args.welcomeCooldownSec))));
     }
-    if (Number.isFinite(Number(args.morningBriefHour))) {
-      patch.morningBriefHour = Math.max(0, Math.min(23, Math.round(Number(args.morningBriefHour))));
-    }
     const updated = saveConfig({ ...current, ...patch });
     if (patch.activePersona) {
       try { syncCatWorkspace(); } catch {}
@@ -1230,11 +1226,12 @@ async function handleToolCall(name, args = {}) {
 
   if (name === "qq_token_usage") {
     const action = String(args.action || "stats").trim();
+    const chatKey = String(args.chatKey || "").trim();
     if (action === "clear") {
-      return { ok: true, ...clearTokenUsage() };
+      return { ok: true, ...clearTokenUsage({ chatKey }) };
     }
     const rangeHours = args.rangeHours !== undefined ? Number(args.rangeHours) : 24;
-    return { ok: true, ...getTokenUsageStats({ rangeHours }) };
+    return { ok: true, ...getTokenUsageStats({ rangeHours, chatKey }) };
   }
 
   throw new Error(`Unknown tool: ${name}`);

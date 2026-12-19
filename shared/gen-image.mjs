@@ -34,9 +34,18 @@ export async function generateImage(prompt, opts = {}) {
   const url = `https://${host}/v1/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(location)}/publishers/google/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const reqParts = [];
-  if (opts.refImage && fs.existsSync(opts.refImage)) {
-    const refBuf = fs.readFileSync(opts.refImage);
-    const refExt = path.extname(opts.refImage).toLowerCase();
+  const refList = [];
+  if (Array.isArray(opts.refImages)) {
+    for (const r of opts.refImages) {
+      if (r && fs.existsSync(r)) refList.push(r);
+    }
+  }
+  if (opts.refImage && fs.existsSync(opts.refImage) && !refList.includes(opts.refImage)) {
+    refList.push(opts.refImage);
+  }
+  for (const refPath of refList) {
+    const refBuf = fs.readFileSync(refPath);
+    const refExt = path.extname(refPath).toLowerCase();
     const refMime = refExt === ".png" ? "image/png" : refExt === ".webp" ? "image/webp" : "image/jpeg";
     reqParts.push({ inlineData: { mimeType: refMime, data: refBuf.toString("base64") } });
   }
@@ -53,7 +62,7 @@ export async function generateImage(prompt, opts = {}) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(90000),
+    signal: AbortSignal.timeout(180000),
   });
 
   if (!res.ok) {
@@ -103,6 +112,39 @@ export async function sendImageToQQ(filePath, { userId, groupId } = {}) {
   return json;
 }
 
+export async function sendTextToQQ(text, { userId, groupId } = {}) {
+  const botCfg = JSON.parse(fs.readFileSync(BOT_CONFIG_PATH, "utf8"));
+  const baseUrl = String(botCfg.onebotHttpUrl || "http://127.0.0.1:3002").replace(/\/+$/, "");
+  const token = String(botCfg.onebotHttpToken || "");
+  const endpoint = groupId ? `${baseUrl}/send_group_msg` : `${baseUrl}/send_private_msg`;
+  const payload = groupId
+    ? { group_id: Number(groupId), message: [{ type: "text", data: { text: String(text) } }] }
+    : { user_id: Number(userId), message: [{ type: "text", data: { text: String(text) } }] };
+
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(10000),
+  });
+  const json = await res.json();
+  if (!res.ok || json.status !== "ok") {
+    throw new Error(`OneBot send text failed (${res.status}): ${JSON.stringify(json)}`);
+  }
+  return json;
+}
+
+function summarizeDrawError(err) {
+  const raw = String(err?.message || err || "未知错误");
+  if (/timeout|aborted/i.test(raw)) return "生图超时了，稍后再试试吧";
+  if (/429|quota|RESOURCE_EXHAUSTED/i.test(raw)) return "生图额度暂时满了，稍后再试";
+  if (/SAFETY|PROHIBITED|BLOCK|No image returned/i.test(raw)) return "这张图被安全过滤拦下来了，没吐出画面";
+  return raw.length > 100 ? raw.slice(0, 100) + "…" : raw;
+}
+
 if (process.argv[1] && import.meta.url === `file://${fs.realpathSync(process.argv[1])}`) {
   const args = process.argv.slice(2);
   if (args.includes("--bg")) {
@@ -117,25 +159,35 @@ if (process.argv[1] && import.meta.url === `file://${fs.realpathSync(process.arg
   let prompt = "";
   let userId = "";
   let groupId = "";
-  let refImage = "";
+  const refImages = [];
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--help" || args[i] === "-h") {
-      console.log("Usage: gen-image [--bg] <prompt> [--ref <imagePath>] [--send-private <qq>] [--send-group <group>]");
+      console.log("Usage: gen-image [--bg] <prompt> [--ref <imagePath> ...] [--send-private <qq>] [--send-group <group>]");
       process.exit(0);
     }
     else if (args[i] === "--send-private") { userId = args[++i] || ""; }
     else if (args[i] === "--send-group") { groupId = args[++i] || ""; }
-    else if (args[i] === "--ref") { refImage = args[++i] || ""; }
+    else if (args[i] === "--ref") { const p = args[++i] || ""; if (p) refImages.push(p); }
     else { prompt = prompt ? `${prompt} ${args[i]}` : args[i]; }
   }
   if (!prompt) {
-    console.error("Usage: gen-image [--bg] <prompt> [--ref <imagePath>] [--send-private <qq>] [--send-group <group>]");
+    console.error("Usage: gen-image [--bg] <prompt> [--ref <imagePath> ...] [--send-private <qq>] [--send-group <group>]");
     process.exit(1);
   }
-  const result = await generateImage(prompt, { refImage });
-  console.log(JSON.stringify(result));
-  if (userId || groupId) {
-    const sent = await sendImageToQQ(result.filePath, { userId, groupId });
-    console.log("SENT:", JSON.stringify(sent));
+  try {
+    const result = await generateImage(prompt, { refImages });
+    console.log(JSON.stringify(result));
+    if (userId || groupId) {
+      const sent = await sendImageToQQ(result.filePath, { userId, groupId });
+      console.log("SENT:", JSON.stringify(sent));
+    }
+  } catch (err) {
+    console.error(`[${new Date().toISOString()}] DRAW_ERROR:`, err?.message || String(err));
+    if (userId || groupId) {
+      await sendTextToQQ(`画图失败啦：${summarizeDrawError(err)}`, { userId, groupId }).catch((notifyErr) => {
+        console.error(`[${new Date().toISOString()}] NOTIFY_ERROR:`, notifyErr?.message || String(notifyErr));
+      });
+    }
+    process.exit(1);
   }
 }

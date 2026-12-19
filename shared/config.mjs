@@ -8,7 +8,7 @@ export const DEFAULT_CONFIG = {
   ownerQQ: "",
   botQQ: "",
   botName: "Hepcat",
-  modelFamily: "gemini-4-hydrogen",
+  modelFamily: "gemini-helium",
   thinkingLevel: "low",
   agentBackend: "auto",
   activePersona: "default",
@@ -50,8 +50,6 @@ export const DEFAULT_CONFIG = {
   pokeBackProbability: 65,
   groupWelcomeEnabled: true,
   welcomeCooldownSec: 5,
-  morningBriefEnabled: false,
-  morningBriefHour: 8,
   morningWeatherCity: "北京",
   smartChimeInFilter: true,
   autoThinkingRouter: true,
@@ -117,20 +115,36 @@ export function getConfigPath() {
   return path.join(getDataDir(), "bot-config.json");
 }
 
-function readRawConfigFile() {
+let configCache = { path: "", mtimeMs: -1, raw: null, merged: null };
+
+function readRawConfigFile({ throwOnCorrupt = false } = {}) {
   const cfgPath = getConfigPath();
   if (!fs.existsSync(cfgPath)) return null;
+  const raw = fs.readFileSync(cfgPath, "utf8").replace(/^\uFEFF/, "").trim();
+  if (!raw) return {};
   try {
-    const raw = fs.readFileSync(cfgPath, "utf8").trim();
-    if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch (err) {
+    if (throwOnCorrupt) {
+      throw new Error(`bot-config.json is corrupted (${err?.message || err}); refusing to overwrite.`);
+    }
+    if (configCache.path === cfgPath && configCache.raw) {
+      return configCache.raw;
+    }
     return {};
   }
 }
 
 export function loadConfig() {
+  const cfgPath = getConfigPath();
+  let mtimeMs = -1;
+  try {
+    mtimeMs = fs.existsSync(cfgPath) ? fs.statSync(cfgPath).mtimeMs : -1;
+  } catch {}
+  if (mtimeMs >= 0 && configCache.path === cfgPath && configCache.mtimeMs === mtimeMs && configCache.merged) {
+    return configCache.merged;
+  }
   let parsed = readRawConfigFile();
   if (parsed === null) {
     saveConfig(DEFAULT_CONFIG);
@@ -155,13 +169,17 @@ export function loadConfig() {
   merged.allowedGroups = Array.isArray(merged.allowedGroups)
     ? merged.allowedGroups.map((g) => String(g).trim()).filter(Boolean)
     : [];
+  try {
+    mtimeMs = fs.existsSync(cfgPath) ? fs.statSync(cfgPath).mtimeMs : -1;
+  } catch {}
+  configCache = { path: cfgPath, mtimeMs, raw: parsed, merged };
   return merged;
 }
 
 export function saveConfig(nextCfg) {
   const cfgPath = getConfigPath();
   fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
-  const prevRaw = readRawConfigFile() || {};
+  const prevRaw = readRawConfigFile({ throwOnCorrupt: true }) || {};
   const prevQQ = String(prevRaw?.botQQ || "").trim();
   const nextQQ = String(nextCfg?.botQQ ?? prevQQ).trim();
   const accounts = {
@@ -197,8 +215,14 @@ export function saveConfig(nextCfg) {
       : [],
   };
   const tmpPath = `${cfgPath}.tmp.${process.pid}`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
+  fs.writeFileSync(tmpPath, `${JSON.stringify(merged, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
   fs.renameSync(tmpPath, cfgPath);
+  try { fs.chmodSync(cfgPath, 0o600); } catch {}
+  try {
+    configCache = { path: cfgPath, mtimeMs: fs.statSync(cfgPath).mtimeMs, raw: merged, merged };
+  } catch {
+    configCache = { path: "", mtimeMs: -1, raw: null, merged: null };
+  }
   return merged;
 }
 
@@ -260,9 +284,22 @@ const MODEL_FAMILY_ALIASES = {
   "claude-sonnet": "claude-sonnet-5.5",
 };
 
+export const VALID_THINKING_LEVELS = Object.freeze(["low", "medium", "high", "xhigh"]);
+
+export function isValidThinkingLevel(raw) {
+  return VALID_THINKING_LEVELS.includes(String(raw || "").trim().toLowerCase());
+}
+
+export function isKnownModelFamily(raw) {
+  const key = String(raw || "").trim().toLowerCase();
+  if (!key) return false;
+  if (MODEL_PLACEHOLDER_MAP[key] || MODEL_FAMILY_ALIASES[key]) return true;
+  return Object.keys(MODEL_PLACEHOLDER_MAP).some((fullName) => fullName.includes(key));
+}
+
 export function normalizeModelFamily(raw) {
   const key = String(raw || "").trim().toLowerCase();
-  if (!key) return "gemini-4-hydrogen";
+  if (!key) return "gemini-helium";
   if (MODEL_PLACEHOLDER_MAP[key]) return key;
   if (MODEL_FAMILY_ALIASES[key]) return MODEL_FAMILY_ALIASES[key];
   for (const fullName of Object.keys(MODEL_PLACEHOLDER_MAP)) {
@@ -272,13 +309,13 @@ export function normalizeModelFamily(raw) {
 }
 
 export function resolveModelId(cfg = loadConfig()) {
-  const family = normalizeModelFamily(cfg.modelFamily || "gemini-4-hydrogen");
+  const family = normalizeModelFamily(cfg.modelFamily || "gemini-helium");
   const level = String(cfg.thinkingLevel || "low").trim().toLowerCase();
   const table = MODEL_PLACEHOLDER_MAP[family];
   if (table) {
-    return table[level] || table.low || "gemini-4-hydrogen-low";
+    return table[level] || table.low || "gemini-helium-low";
   }
-  return "gemini-4-hydrogen-low";
+  return "gemini-helium-low";
 }
 
 function normalizeWsPath(p) {

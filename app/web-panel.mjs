@@ -16,6 +16,52 @@ const MCP_SERVER_PATH = path.join(PLUGIN_ROOT, "mcp", "server.mjs");
 
 const HOST = (process.env.HEPCAT_WEB_HOST || "127.0.0.1").trim();
 const PORT = Math.max(1024, Math.min(65535, Number(process.env.HEPCAT_WEB_PORT) || 8091));
+const WEB_TOKEN = String(process.env.HEPCAT_WEB_TOKEN || "").trim();
+
+function isAllowedHostHeader(hostHeader) {
+  if (!hostHeader) return true;
+  const h = String(hostHeader).trim().toLowerCase();
+  const hostname = h.startsWith("[") ? h.slice(0, h.indexOf("]") + 1) : h.split(":")[0];
+  if (hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]" || hostname === HOST.toLowerCase()) {
+    return true;
+  }
+  if (HOST === "0.0.0.0" || HOST === "::") {
+    return /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|127\.)/.test(hostname) || /^\[?(?:fc|fd|fe80:)/i.test(hostname);
+  }
+  return false;
+}
+
+function isSameOriginRequest(req) {
+  if (!isAllowedHostHeader(req.headers.host)) return false;
+  const origin = String(req.headers.origin || "").trim();
+  if (origin) {
+    try {
+      const o = new URL(origin);
+      const reqHost = String(req.headers.host || "").trim().toLowerCase();
+      if (reqHost && o.host.toLowerCase() !== reqHost) return false;
+    } catch {
+      return false;
+    }
+  }
+  const referer = String(req.headers.referer || "").trim();
+  if (!origin && referer) {
+    try {
+      const r = new URL(referer);
+      const reqHost = String(req.headers.host || "").trim().toLowerCase();
+      if (reqHost && r.host.toLowerCase() !== reqHost) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isAuthorizedRequest(req) {
+  if (!WEB_TOKEN) return true;
+  const auth = String(req.headers.authorization || "").trim();
+  const headerTok = String(req.headers["x-hepcat-token"] || "").trim();
+  return auth === `Bearer ${WEB_TOKEN}` || headerTok === WEB_TOKEN;
+}
 
 const WEB_APP_SHIM = `
 class App {
@@ -162,6 +208,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "POST" && url.pathname === "/api/tool") {
+    if (!isSameOriginRequest(req) || !isAuthorizedRequest(req)) {
+      res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ isError: true, content: [{ type: "text", text: "Forbidden: cross-origin or unauthorized request" }] }));
+      return;
+    }
     try {
       const body = await readJsonBody(req);
       const result = await bridge.callTool(String(body?.name || ""), body?.arguments || {});

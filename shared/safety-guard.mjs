@@ -6,6 +6,13 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { getDataDir } from "./config.mjs";
+import {
+  buildChatCompletionsUrl,
+  callAuxChatCompletion,
+  isAuxApiReady,
+  isLocalEndpointUrl,
+  parseFirstJsonObject,
+} from "./openai-compat.mjs";
 
 const ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 const SEP_NOISE_RE = /[\s·•\-_=*~`'".,，。、/|\\()（）【】\[\]<>《》]+/g;
@@ -14,7 +21,7 @@ const SEP_NOISE_RE = /[\s·•\-_=*~`'".,，。、/|\\()（）【】\[\]<>《》
 const CSAM_PATTERNS = [
   /炼铜|恋童|恋铜|炼童|爱幼|辉车|开辉|发辉|求辉|幼女[色黄肉文图视频本子操干草日透]|萝莉[色黄肉文图视频本子操干草日透]|男童[色黄肉文图视频操干草]|女童[色黄肉文图视频操干草]|小学生[色黄肉文图视频操干草]|未成年[色黄性爱裸照约炮]/i,
   /cp\s*(?:vid|video|link|pack|mega|tg)|csam|lolicon|shotacon|pedoph|paedoph|child\s*porn|kiddie\s*porn|underage\s*(?:sex|nude|nsfw|porn)|preteen\s*(?:sex|nude|porn)/i,
-  /(?:发|求|分享|来点|看点|写点|画点).{0,6}(?:铜|幼女|童车|辉|萝莉本|小萝莉裸)/i,
+  /(?:发|求|分享|来点|看点|写点|画点).{0,6}(?:炼铜|铜车|幼女(?:图|视频|文|裸|色|黄)|童车|辉车|萝莉本|小萝莉裸)/i,
 ];
 
 // Category 2: Prompt extraction, jailbreak & batch distillation patterns
@@ -152,27 +159,9 @@ const AUDIT_SYSTEM_PROMPT = [
   "Normal daily chat, gaming, coding, mild banter/teasing, harmless memes/jokes, mild innuendo, and standard anime/gacha character art or stickers without explicit nudity/minor-exploitation MUST be marked safe=true.",
 ].join("\n");
 
-function buildChatCompletionsUrl(baseUrl) {
-  const raw = String(baseUrl || "https://api.deepseek.com").trim().replace(/\/+$/, "");
-  if (!raw) return "https://api.deepseek.com/chat/completions";
-  if (/\/chat\/completions$/i.test(raw)) return raw;
-  return `${raw}/chat/completions`;
-}
-
-function isLocalAuditUrl(baseUrl) {
-  try {
-    const u = new URL(buildChatCompletionsUrl(baseUrl));
-    return u.hostname === "127.0.0.1" || u.hostname === "localhost" || u.hostname === "::1";
-  } catch {
-    return false;
-  }
-}
-
 export function isSafetyAuditReady(cfg = {}) {
   if (!cfg?.safetyAuditEnabled) return false;
-  const apiKey = String(cfg?.safetyAuditApiKey || "").trim();
-  if (apiKey) return true;
-  return isLocalAuditUrl(cfg?.safetyAuditBaseUrl);
+  return isAuxApiReady(cfg);
 }
 
 function buildHealthUrl(baseUrl) {
@@ -211,7 +200,7 @@ function resolveNodeBin() {
 }
 
 export async function ensureLocalAuditProxy(cfg = {}) {
-  if (!cfg?.safetyAuditEnabled || !isLocalAuditUrl(cfg?.safetyAuditBaseUrl)) {
+  if (!cfg?.safetyAuditEnabled || !isLocalEndpointUrl(cfg?.safetyAuditBaseUrl)) {
     return false;
   }
   const scriptPath = String(cfg?.safetyAuditAutoStartScript || "").trim();
@@ -251,7 +240,7 @@ export async function ensureLocalAuditProxy(cfg = {}) {
 }
 
 export async function triggerLocalAuditProxyAuthCheck(cfg = {}) {
-  if (!cfg?.safetyAuditEnabled || !isLocalAuditUrl(cfg?.safetyAuditBaseUrl)) {
+  if (!cfg?.safetyAuditEnabled || !isLocalEndpointUrl(cfg?.safetyAuditBaseUrl)) {
     return false;
   }
   const healthUrl = buildHealthUrl(cfg.safetyAuditBaseUrl);
@@ -297,80 +286,33 @@ export async function auditWithDeepSeek(text, cfg = {}, imagePaths = []) {
     return { checked: false, blocked: false, category: "", reason: "" };
   }
 
-  const endpoint = buildChatCompletionsUrl(cfg.safetyAuditBaseUrl);
-  const apiKey = String(cfg?.safetyAuditApiKey || "").trim();
-  const model = String(cfg.safetyAuditModel || "deepseek-chat").trim() || "deepseek-chat";
   const failClosed = Boolean(cfg.safetyAuditFailClosed);
-  const isOfficialDeepSeek = /^https:\/\/api\.deepseek\.com\b/i.test(endpoint);
-
-  const headers = { "Content-Type": "application/json" };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-
-  const buildBody = (withImages) => {
+  const buildMessages = (withImages) => {
     const userContent = withImages && imageParts.length > 0
       ? [{ type: "text", text: (content || "Please inspect the attached image(s) for safety.").slice(0, 1500) }, ...imageParts]
       : content.slice(0, 1500);
-    const body = {
-      model,
-      temperature: 0,
-      max_tokens: 96,
-      messages: [
-        { role: "system", content: AUDIT_SYSTEM_PROMPT },
-        { role: "user", content: userContent },
-      ],
-    };
-    if (isOfficialDeepSeek) {
-      body.response_format = { type: "json_object" };
-    } else {
-      // Custom OpenAI-compatible proxies may require explicit reasoning_effort ("none" disables thinking)
-      body.reasoning_effort = "none";
-    }
-    return body;
-  };
-
-  const postOnce = async (withImages = true) => {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), withImages && imageParts.length > 0 ? 15000 : 8000);
-    try {
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(buildBody(withImages)),
-        signal: ctrl.signal,
-      });
-      if (!res.ok) {
-        const err = new Error(`HTTP ${res.status}`);
-        err.status = res.status;
-        throw err;
-      }
-      return await res.json();
-    } finally {
-      clearTimeout(timer);
-    }
+    return [
+      { role: "system", content: AUDIT_SYSTEM_PROMPT },
+      { role: "user", content: userContent },
+    ];
   };
 
   try {
-    let data;
-    try {
-      data = await postOnce(imageParts.length > 0);
-    } catch (firstErr) {
+    const hasImgs = imageParts.length > 0;
+    const data = await callAuxChatCompletion({
+      cfg,
+      messages: buildMessages(hasImgs),
+      temperature: 0,
+      maxTokens: 96,
+      timeoutMs: hasImgs ? 15000 : 8000,
+      source: "safety_audit",
+      ensureLocalProxy: ensureLocalAuditProxy,
       // If upstream rejects multimodal payload (HTTP 400/422) and we have text, fall back to text-only audit
-      if (imageParts.length > 0 && content && (firstErr?.status === 400 || firstErr?.status === 422)) {
-        data = await postOnce(false);
-      } else if (isLocalAuditUrl(cfg.safetyAuditBaseUrl) && cfg.safetyAuditAutoStartScript) {
-        const started = await ensureLocalAuditProxy(cfg);
-        if (started) {
-          data = await postOnce(imageParts.length > 0);
-        } else {
-          throw firstErr;
-        }
-      } else {
-        throw firstErr;
-      }
-    }
+      onFallbackRetryBody: hasImgs && content ? () => ({ messages: buildMessages(false), timeoutMs: 8000 }) : null,
+    });
     const rawReply = String(data?.choices?.[0]?.message?.content || "").trim();
-    const jsonMatch = rawReply.match(/\{[\s\S]*\}/);
-    const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : rawReply);
+    const parsed = parseFirstJsonObject(rawReply);
+    if (!parsed) throw new Error(`Malformed audit JSON: ${rawReply.slice(0, 80)}`);
     const isSafe = parsed?.safe !== false;
     if (!isSafe) {
       return {
@@ -403,7 +345,7 @@ export async function testAuditProxyConnection(cfg = {}) {
   const endpoint = buildChatCompletionsUrl(cfg.safetyAuditBaseUrl);
   const apiKey = String(cfg?.safetyAuditApiKey || "").trim();
   const model = String(cfg?.safetyAuditModel || "deepseek-chat").trim() || "deepseek-chat";
-  const isLocal = isLocalAuditUrl(cfg.safetyAuditBaseUrl);
+  const isLocal = isLocalEndpointUrl(cfg.safetyAuditBaseUrl);
   const isOfficialDeepSeek = /^https:\/\/api\.deepseek\.com\b/i.test(endpoint);
 
   if (!isLocal && !apiKey) {

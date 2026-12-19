@@ -1,8 +1,8 @@
 // Zero-main-LLM-token utilities:
 // 1. Free Open-Meteo weather forecast (no API key needed)
-// 2. Weekend / off-work countdown calculator
-// 3. DeepSeek-powered smart group chime-in filter (reuses safetyAudit API)
+// 2. DeepSeek-powered smart group chime-in filter & owner thinking-tier router
 
+import { callAuxChatCompletion, isAuxApiReady, parseFirstJsonObject } from "./openai-compat.mjs";
 import { ensureLocalAuditProxy } from "./safety-guard.mjs";
 
 const WEATHER_CODE_ZH = {
@@ -30,6 +30,7 @@ const WEATHER_CODE_ZH = {
 };
 
 const cityGeoCache = new Map();
+const MAX_CITY_GEO_CACHE = 200;
 
 export async function fetchOpenMeteoWeather(cityName = "北京") {
   const city = String(cityName || "北京").trim() || "北京";
@@ -50,6 +51,10 @@ export async function fetchOpenMeteoWeather(cityName = "北京") {
         lat: first.latitude,
         lon: first.longitude,
       };
+      if (cityGeoCache.size >= MAX_CITY_GEO_CACHE) {
+        const oldestKey = cityGeoCache.keys().next().value;
+        if (oldestKey !== undefined) cityGeoCache.delete(oldestKey);
+      }
       cityGeoCache.set(city, geo);
     } finally {
       clearTimeout(timer);
@@ -91,16 +96,33 @@ export async function fetchOpenMeteoWeather(cityName = "北京") {
 }
 
 export function buildCountdownReport(_cfg = {}, now = new Date()) {
-  const day = now.getDay(); // 0=Sun, 6=Sat
+  const parts = {};
+  for (const p of new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+    weekday: "short",
+    hour12: false,
+  }).formatToParts(now)) {
+    parts[p.type] = p.value;
+  }
+  const shYear = Number(parts.year);
+  const shMonth = Number(parts.month);
+  const shDay = Number(parts.day);
+  const shDate = new Date(Date.UTC(shYear, shMonth - 1, shDay));
+  const day = shDate.getUTCDay(); // 0=Sun, 6=Sat in Asia/Shanghai
   const weekdayNames = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
-  const dateStr = `${now.getMonth() + 1}月${now.getDate()}日 ${weekdayNames[day]}`;
+  const dateStr = `${shMonth}月${shDay}日 ${weekdayNames[day]}`;
 
   let weekendLine = "";
   if (day === 0 || day === 6) {
-    const mon = new Date(now);
-    mon.setDate(now.getDate() + (day === 6 ? 2 : 1));
-    mon.setHours(9, 0, 0, 0);
-    const hoursLeft = Math.max(1, Math.round((mon.getTime() - now.getTime()) / 3600000));
+    const daysToMon = day === 6 ? 2 : 1;
+    // Monday 09:00 CST = Monday 01:00 UTC
+    const monMs = Date.UTC(shYear, shMonth - 1, shDay + daysToMon, 1, 0, 0, 0);
+    const hoursLeft = Math.max(1, Math.round((monMs - now.getTime()) / 3600000));
     weekendLine = `今天是周末啦！距离周一还剩约 ${hoursLeft} 小时，珍惜余额喵~`;
   } else {
     const daysToSat = 6 - day;
@@ -112,39 +134,8 @@ export function buildCountdownReport(_cfg = {}, now = new Date()) {
   return `📅 ${dateStr}\n🏖️ ${weekendLine}`;
 }
 
-export async function buildMorningBrief(cfg = {}) {
-  const lines = ["早安喵！本大小姐来播报今天的摸鱼情报啦~"];
-  const city = String(cfg.morningWeatherCity || "").trim();
-  if (city) {
-    try {
-      const w = await fetchOpenMeteoWeather(city);
-      if (w?.summary) lines.push(`🌤️ ${w.summary}`);
-    } catch {}
-  }
-  lines.push(buildCountdownReport(cfg));
-  return lines.join("\n");
-}
-
-function buildChatCompletionsUrl(baseUrl) {
-  const raw = String(baseUrl || "https://api.deepseek.com").trim().replace(/\/+$/, "");
-  if (!raw) return "https://api.deepseek.com/chat/completions";
-  if (/\/chat\/completions$/i.test(raw)) return raw;
-  return `${raw}/chat/completions`;
-}
-
-function isLocalUrl(baseUrl) {
-  try {
-    const u = new URL(buildChatCompletionsUrl(baseUrl));
-    return u.hostname === "127.0.0.1" || u.hostname === "localhost" || u.hostname === "::1";
-  } catch {
-    return false;
-  }
-}
-
 export function isDeepSeekFilterReady(cfg = {}) {
-  const apiKey = String(cfg?.safetyAuditApiKey || "").trim();
-  if (apiKey) return true;
-  return isLocalUrl(cfg?.safetyAuditBaseUrl);
+  return isAuxApiReady(cfg);
 }
 
 const CHIME_SYSTEM_PROMPT = [
@@ -159,70 +150,32 @@ export async function shouldChimeInWithDeepSeek(messagesText, cfg = {}) {
     return { checked: false, chimeIn: true, reason: "deepseek_not_ready" };
   }
   const text = String(messagesText || "").trim();
-  if (!text) return { checked: false, chimeIn: false, reason: "empty" };
-
-  const endpoint = buildChatCompletionsUrl(cfg.safetyAuditBaseUrl);
-  const apiKey = String(cfg?.safetyAuditApiKey || "").trim();
-  const model = String(cfg.safetyAuditModel || "deepseek-chat").trim() || "deepseek-chat";
-  const isOfficialDeepSeek = /^https:\/\/api\.deepseek\.com\b/i.test(endpoint);
-  const headers = { "Content-Type": "application/json" };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-
-  const reqBody = {
-    model,
-    temperature: 0.1,
-    max_tokens: 48,
-    messages: [
-      { role: "system", content: CHIME_SYSTEM_PROMPT },
-      { role: "user", content: text.slice(0, 800) },
-    ],
-  };
-  if (isOfficialDeepSeek) {
-    reqBody.response_format = { type: "json_object" };
-  } else {
-    reqBody.reasoning_effort = "none";
-  }
-
-  const postOnce = async () => {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 8000);
-    try {
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(reqBody),
-        signal: ctrl.signal,
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return await res.json();
-    } finally {
-      clearTimeout(timer);
-    }
-  };
+  if (!text) return { checked: false, chimeIn: false, error: false, reason: "empty" };
 
   try {
-    let data;
-    try {
-      data = await postOnce();
-    } catch (firstErr) {
-      if (isLocalUrl(cfg.safetyAuditBaseUrl) && cfg.safetyAuditAutoStartScript) {
-        const started = await ensureLocalAuditProxy(cfg);
-        if (started) data = await postOnce();
-        else throw firstErr;
-      } else {
-        throw firstErr;
-      }
-    }
+    const data = await callAuxChatCompletion({
+      cfg,
+      messages: [
+        { role: "system", content: CHIME_SYSTEM_PROMPT },
+        { role: "user", content: text.slice(0, 800) },
+      ],
+      temperature: 0.1,
+      maxTokens: 48,
+      timeoutMs: 8000,
+      source: "chime_filter",
+      ensureLocalProxy: ensureLocalAuditProxy,
+    });
     const raw = String(data?.choices?.[0]?.message?.content || "").trim();
-    const match = raw.match(/\{[\s\S]*\}/);
-    const parsed = JSON.parse(match ? match[0] : raw);
+    const parsed = parseFirstJsonObject(raw);
+    if (!parsed) throw new Error(`Malformed chime JSON: ${raw.slice(0, 60)}`);
     return {
       checked: true,
       chimeIn: Boolean(parsed?.chimeIn),
+      error: false,
       reason: String(parsed?.reason || ""),
     };
   } catch (err) {
-    return { checked: false, chimeIn: false, reason: `error: ${err?.message || err}` };
+    return { checked: false, chimeIn: false, error: true, reason: `error: ${err?.message || err}` };
   }
 }
 
@@ -306,13 +259,7 @@ export async function classifyThinkingTier(
     return { tier: fallbackTier, source: "fallback:no_deepseek", reason: "deepseek_not_ready", elapsedMs: Date.now() - startedAt };
   }
 
-  const endpoint = buildChatCompletionsUrl(cfg.safetyAuditBaseUrl);
-  const apiKey = String(cfg?.safetyAuditApiKey || "").trim();
   const model = String(cfg.safetyAuditModel || "deepseek-chat").trim() || "deepseek-chat";
-  const isOfficialDeepSeek = /^https:\/\/api\.deepseek\.com\b/i.test(endpoint);
-  const headers = { "Content-Type": "application/json" };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-
   const sections = [];
   if (isWorkMode) sections.push("[模式] 工作模式（偏重技术与执行）");
   if (prevTier) sections.push(`[上轮档位] ${prevTier}`);
@@ -323,61 +270,26 @@ export async function classifyThinkingTier(
     : (hasImages ? "(仅发送图片，无文字)" : String(userText || "").slice(0, 120));
   sections.push(`[当前消息]\n${userDesc}`);
 
-  const reqBody = {
-    model,
-    temperature: 0,
-    max_tokens: 48,
-    messages: [
-      { role: "system", content: THINKING_ROUTER_SYSTEM_PROMPT },
-      { role: "user", content: sections.join("\n") },
-    ],
-  };
-  if (isOfficialDeepSeek) {
-    reqBody.response_format = { type: "json_object" };
-  } else {
-    reqBody.reasoning_effort = "none";
-  }
-
-  const postOnce = async () => {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 3500);
-    try {
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(reqBody),
-        signal: ctrl.signal,
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return await res.json();
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
   try {
-    let data;
-    try {
-      data = await postOnce();
-    } catch (firstErr) {
-      if (isLocalUrl(cfg.safetyAuditBaseUrl) && cfg.safetyAuditAutoStartScript) {
-        const started = await ensureLocalAuditProxy(cfg);
-        if (started) data = await postOnce();
-        else throw firstErr;
-      } else {
-        throw firstErr;
-      }
-    }
+    const data = await callAuxChatCompletion({
+      cfg,
+      messages: [
+        { role: "system", content: THINKING_ROUTER_SYSTEM_PROMPT },
+        { role: "user", content: sections.join("\n") },
+      ],
+      temperature: 0,
+      maxTokens: 48,
+      timeoutMs: 3500,
+      source: "thinking_router",
+      ensureLocalProxy: ensureLocalAuditProxy,
+    });
     const raw = String(data?.choices?.[0]?.message?.content || "").trim();
     let tier = "";
     let reason = "";
-    const jsonMatch = raw.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      try {
-        const parsed = JSON.parse(jsonMatch[0]);
-        tier = normalizeTierValue(parsed?.tier);
-        reason = String(parsed?.reason || "").trim();
-      } catch {}
+    const parsed = parseFirstJsonObject(raw);
+    if (parsed) {
+      tier = normalizeTierValue(parsed?.tier);
+      reason = String(parsed?.reason || "").trim();
     }
     if (!tier) {
       const wordMatch = raw.match(/\b(high|medium|low)\b/i);

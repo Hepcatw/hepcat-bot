@@ -12,52 +12,69 @@ const execFileAsync = promisify(execFile);
 const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 const MAX_VIDEO_BYTES = 30 * 1024 * 1024; // 30 MB
 const MAX_AGE_MS = 24 * 3600 * 1000; // 24 hours
-const RESIZE_MAX_EDGE = 800;
+const MAX_MEDIA_DIR_BYTES = 200 * 1024 * 1024; // 200 MB hard cap
+const PRUNE_THROTTLE_MS = 5 * 60 * 1000;
+const RESIZE_MAX_EDGE = 1024;
 const RESIZE_MIN_BYTES = 120 * 1024; // Only downscale files > 120 KB
+let lastMediaPruneAt = 0;
 
 async function downscaleImageIfLarge(filePath) {
-  if (process.platform !== "win32") return filePath;
   try {
     const ext = path.extname(filePath).toLowerCase();
-    if (![".jpg", ".jpeg", ".png", ".bmp"].includes(ext)) return filePath;
+    if (![".jpg", ".jpeg", ".png", ".bmp", ".webp"].includes(ext)) return filePath;
     const st = fs.statSync(filePath);
     if (st.size < RESIZE_MIN_BYTES) return filePath;
 
     const outPath = filePath.replace(/\.[^.]+$/, ".resized.jpg");
-    const ps = [
-      "Add-Type -AssemblyName System.Drawing;",
-      "$src = $env:HEPCAT_IMG_SRC; $dst = $env:HEPCAT_IMG_DST; $max = [int]$env:HEPCAT_IMG_MAX;",
-      "$img = [System.Drawing.Image]::FromFile($src);",
-      "try {",
-      "  $w = $img.Width; $h = $img.Height;",
-      "  if ($w -le $max -and $h -le $max) { exit 2 }",
-      "  if ($w -ge $h) { $nw = $max; $nh = [int][Math]::Round($h * ($max / $w)) } else { $nh = $max; $nw = [int][Math]::Round($w * ($max / $h)) }",
-      "  $bmp = New-Object System.Drawing.Bitmap($nw, $nh);",
-      "  try {",
-      "    $g = [System.Drawing.Graphics]::FromImage($bmp);",
-      "    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic;",
-      "    $g.DrawImage($img, 0, 0, $nw, $nh);",
-      "    $g.Dispose();",
-      "    $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1;",
-      "    $ep = New-Object System.Drawing.Imaging.EncoderParameters(1);",
-      "    $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]82);",
-      "    $bmp.Save($dst, $codec, $ep);",
-      "  } finally { $bmp.Dispose() }",
-      "} finally { $img.Dispose() }",
-    ].join(" ");
-
-    await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], {
-      timeout: 6000,
-      windowsHide: true,
-      env: { ...process.env, HEPCAT_IMG_SRC: filePath, HEPCAT_IMG_DST: outPath, HEPCAT_IMG_MAX: String(RESIZE_MAX_EDGE) },
-    });
+    if (process.platform === "win32") {
+      const ps = [
+        "Add-Type -AssemblyName System.Drawing;",
+        "$src = $env:HEPCAT_IMG_SRC; $dst = $env:HEPCAT_IMG_DST; $max = [int]$env:HEPCAT_IMG_MAX;",
+        "$img = [System.Drawing.Image]::FromFile($src);",
+        "try {",
+        "  $w = $img.Width; $h = $img.Height;",
+        "  if ($w -le $max -and $h -le $max) { exit 2 }",
+        "  if ($w -ge $h) { $nw = $max; $nh = [int][Math]::Round($h * ($max / $w)) } else { $nh = $max; $nw = [int][Math]::Round($w * ($max / $h)) }",
+        "  $bmp = New-Object System.Drawing.Bitmap($nw, $nh);",
+        "  try {",
+        "    $g = [System.Drawing.Graphics]::FromImage($bmp);",
+        "    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic;",
+        "    $g.DrawImage($img, 0, 0, $nw, $nh);",
+        "    $g.Dispose();",
+        "    $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1;",
+        "    $ep = New-Object System.Drawing.Imaging.EncoderParameters(1);",
+        "    $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]82);",
+        "    $bmp.Save($dst, $codec, $ep);",
+        "  } finally { $bmp.Dispose() }",
+        "} finally { $img.Dispose() }",
+      ].join(" ");
+      await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], {
+        timeout: 6000,
+        windowsHide: true,
+        env: { ...process.env, HEPCAT_IMG_SRC: filePath, HEPCAT_IMG_DST: outPath, HEPCAT_IMG_MAX: String(RESIZE_MAX_EDGE) },
+      });
+    } else {
+      try {
+        await execFileAsync(
+          "convert",
+          [filePath, "-auto-orient", "-resize", `${RESIZE_MAX_EDGE}x${RESIZE_MAX_EDGE}>`, "-strip", "-quality", "82", outPath],
+          { timeout: 8000 },
+        );
+      } catch {
+        await execFileAsync(
+          "ffmpeg",
+          ["-y", "-i", filePath, "-vf", `scale='min(${RESIZE_MAX_EDGE},iw)':'min(${RESIZE_MAX_EDGE},ih)':force_original_aspect_ratio=decrease`, "-frames:v", "1", "-q:v", "4", outPath],
+          { timeout: 8000 },
+        );
+      }
+    }
     if (fs.existsSync(outPath) && fs.statSync(outPath).size > 0 && fs.statSync(outPath).size < st.size) {
       try { fs.unlinkSync(filePath); } catch {}
       return outPath;
     }
     try { if (fs.existsSync(outPath)) fs.unlinkSync(outPath); } catch {}
   } catch {
-    // Exit code 2 (already <= 800px) or any error -> keep original untouched
+    // Already small or converter unavailable -> keep original untouched
   }
   return filePath;
 }
@@ -71,17 +88,79 @@ export function getMediaDir() {
 }
 
 function pruneOldMedia(dir) {
+  const now = Date.now();
+  if (now - lastMediaPruneAt < PRUNE_THROTTLE_MS) return;
+  lastMediaPruneAt = now;
   try {
-    const now = Date.now();
+    const entries = [];
+    let totalBytes = 0;
     for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
       if (!ent.isFile()) continue;
       const p = path.join(dir, ent.name);
       try {
         const st = fs.statSync(p);
-        if (now - st.mtimeMs > MAX_AGE_MS) fs.unlinkSync(p);
+        if (now - st.mtimeMs > MAX_AGE_MS) {
+          fs.unlinkSync(p);
+        } else {
+          entries.push({ p, mtimeMs: st.mtimeMs, size: st.size });
+          totalBytes += st.size;
+        }
       } catch {}
     }
+    if (totalBytes > MAX_MEDIA_DIR_BYTES) {
+      entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+      for (const e of entries) {
+        if (totalBytes <= MAX_MEDIA_DIR_BYTES * 0.8) break;
+        try {
+          fs.unlinkSync(e.p);
+          totalBytes -= e.size;
+        } catch {}
+      }
+    }
   } catch {}
+}
+
+async function streamResponseToTempFile(res, destDir, prefix, maxBytes, ext) {
+  const cl = Number(res.headers.get("content-length") || 0);
+  if (Number.isFinite(cl) && cl > maxBytes) return null;
+  const tmpPath = path.join(destDir, `${prefix}-${Date.now()}-${crypto.randomBytes(4).toString("hex")}.part`);
+  const hash = crypto.createHash("md5");
+  const ws = fs.createWriteStream(tmpPath);
+  let total = 0;
+  const reader = res.body.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch {}
+          throw new Error("EXCEEDS_MAX_BYTES");
+        }
+        const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+        hash.update(buf);
+        if (!ws.write(buf)) {
+          await new Promise((resolve) => ws.once("drain", resolve));
+        }
+      }
+    }
+    await new Promise((resolve, reject) => {
+      ws.end((err) => (err ? reject(err) : resolve()));
+    });
+    if (total === 0) {
+      try { fs.unlinkSync(tmpPath); } catch {}
+      return null;
+    }
+    const digest = hash.digest("hex").slice(0, 10);
+    const finalPath = path.join(destDir, `${prefix}-${Date.now()}-${digest}${ext}`);
+    fs.renameSync(tmpPath, finalPath);
+    return { path: finalPath, sizeBytes: total };
+  } catch {
+    try { ws.destroy(); } catch {}
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+    return null;
+  }
 }
 
 function guessExt(contentType, urlOrFile) {
@@ -103,15 +182,11 @@ async function fetchImageToFile(url, destDir) {
       headers: { "User-Agent": "Mozilla/5.0" },
       signal: ctrl.signal,
     });
-    if (!res.ok) return null;
-    const arrBuf = await res.arrayBuffer();
-    if (!arrBuf || arrBuf.byteLength === 0 || arrBuf.byteLength > MAX_BYTES) return null;
-    const buf = Buffer.from(arrBuf);
-    const hash = crypto.createHash("md5").update(buf).digest("hex").slice(0, 10);
+    if (!res.ok || !res.body) return null;
     const ext = guessExt(res.headers.get("content-type"), url);
-    const filePath = path.join(destDir, `img-${Date.now()}-${hash}${ext}`);
-    fs.writeFileSync(filePath, buf);
-    return await downscaleImageIfLarge(filePath);
+    const saved = await streamResponseToTempFile(res, destDir, "img", MAX_BYTES, ext);
+    if (!saved) return null;
+    return await downscaleImageIfLarge(saved.path);
   } catch {
     return null;
   } finally {
@@ -207,31 +282,8 @@ async function fetchVideoToFile(url, destDir, maxBytes = MAX_VIDEO_BYTES, fallba
       signal: ctrl.signal,
     });
     if (!res.ok || !res.body) return null;
-    const cl = Number(res.headers.get("content-length") || 0);
-    if (Number.isFinite(cl) && cl > maxBytes) return null;
-
-    const chunks = [];
-    let total = 0;
-    const reader = res.body.getReader();
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value && value.byteLength > 0) {
-        total += value.byteLength;
-        if (total > maxBytes) {
-          try { await reader.cancel(); } catch {}
-          return null;
-        }
-        chunks.push(Buffer.from(value));
-      }
-    }
-    if (total === 0) return null;
-    const buf = Buffer.concat(chunks, total);
-    const hash = crypto.createHash("md5").update(buf).digest("hex").slice(0, 10);
     const ext = guessVideoExt(res.headers.get("content-type"), fallbackName || url);
-    const filePath = path.join(destDir, `vid-${Date.now()}-${hash}${ext}`);
-    fs.writeFileSync(filePath, buf);
-    return { path: filePath, sizeBytes: total };
+    return await streamResponseToTempFile(res, destDir, "vid", maxBytes, ext);
   } catch {
     return null;
   } finally {

@@ -15,9 +15,19 @@ const INLINE_MEM_TIER_MAP = {
   "短暂": { tier: 4, importance: 1 },
 };
 
+function replaceOutsideCode(text, regex, replacer) {
+  const s = String(text || "");
+  // Split out fenced code blocks and inline backtick spans so tag examples aren't eaten.
+  const segments = s.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+  for (let i = 0; i < segments.length; i += 2) {
+    segments[i] = segments[i].replace(regex, replacer);
+  }
+  return segments.join("");
+}
+
 export function stripInlineMemoryTags(rawText) {
   const memories = [];
-  const cleaned = String(rawText || "").replace(/<mem:([^>]+)>/gi, (_, inner) => {
+  const cleaned = replaceOutsideCode(rawText, /<mem:([^>]+)>/gi, (_, inner) => {
     const raw = String(inner || "").trim();
     if (!raw) return "";
     const segs = raw.split("|").map((s) => s.trim()).filter(Boolean);
@@ -40,7 +50,8 @@ export function stripInlineMemoryTags(rawText) {
       content = raw;
     }
 
-    if (content && content.length >= 3 && content.length <= 240) {
+    const contentCheck = content.replace(/[\s.…·\-_,，。!?！？]+/g, "");
+    if (content && contentCheck.length >= 2 && !/^(?:内容|事实|记忆|示例|placeholder|content)$/i.test(contentCheck) && content.length <= 240) {
       memories.push({ tier, importance, subject: subject.slice(0, 32), content });
     }
     return "";
@@ -122,16 +133,38 @@ export async function sendFormattedQQMessage({
   let savedInlineMemories = 0;
   if (inlineMemories.length > 0) {
     const scope = cleanType === "private" ? `private:${cleanId}` : `group:${cleanId}`;
-    const aboutQQ = cleanType === "private" ? cleanId : "";
+    const resolveGroupMemAuthor = (mem) => {
+      if (!Array.isArray(batchItems) || batchItems.length === 0) return { aboutQQ: "", aboutName: "" };
+      const subj = String(mem?.subject || "").trim();
+      if (subj) {
+        for (let i = batchItems.length - 1; i >= 0; i--) {
+          const it = batchItems[i];
+          const sname = String(it?.senderName || "").trim();
+          const sid = String(it?.senderId || "").trim();
+          if (sid && (subj === sname || subj === sid)) {
+            return { aboutQQ: sid, aboutName: sname };
+          }
+        }
+      }
+      const uniqueSenders = [...new Map(batchItems.filter((it) => it?.senderId).map((it) => [String(it.senderId), String(it.senderName || "")])).entries()];
+      if (uniqueSenders.length === 1) {
+        return { aboutQQ: uniqueSenders[0][0], aboutName: uniqueSenders[0][1] };
+      }
+      return { aboutQQ: "", aboutName: "" };
+    };
     for (const mem of inlineMemories.slice(0, 3)) {
+      const target = cleanType === "private"
+        ? { aboutQQ: cleanId, aboutName: isOwner ? "老大" : "" }
+        : resolveGroupMemAuthor(mem);
       try {
         const r = saveMemory({
           scope,
-          subject: mem.subject || (cleanType === "private" && isOwner ? "老大" : ""),
+          subject: mem.subject || target.aboutName || (cleanType === "private" && isOwner ? "老大" : ""),
           content: mem.content,
           importance: mem.importance,
           tier: mem.tier,
-          aboutQQ,
+          aboutQQ: target.aboutQQ,
+          aboutName: target.aboutName,
           source: "inline",
           isOwner: Boolean(isOwner),
         });
@@ -165,10 +198,14 @@ export async function sendFormattedQQMessage({
     }
     part = part.replace(/<reply:[^>]+>/g, "").trim();
 
-    const stickerTags = [...part.matchAll(/<sticker:([^>]+)>/g)].map((m) => m[1].trim());
-    part = part.replace(/<sticker:[^>]+>/g, "").trim();
+    const stickerTags = [];
+    part = replaceOutsideCode(part, /<sticker:([^>]+)>/g, (_, tag) => {
+      const cleanTag = String(tag || "").trim();
+      if (cleanTag) stickerTags.push(cleanTag);
+      return "";
+    }).trim();
 
-    part = part.replace(/:([^\s:：]{1,16}):/g, (full, code) => {
+    part = replaceOutsideCode(part, /:([^\s:：]{1,16}):/g, (full, code) => {
       if (hasExactStickerCodeword(code)) {
         stickerTags.push(code);
         return "";
@@ -223,9 +260,31 @@ export async function sendFormattedQQMessage({
   }
 
   const results = [];
+  let sendError = null;
   for (let i = 0; i < actions.length; i++) {
     if (i > 0) await new Promise((r) => setTimeout(r, 420));
-    results.push(await sendSegmentsToTarget(conn, cleanType, cleanId, actions[i].segments));
+    try {
+      results.push(await sendSegmentsToTarget(conn, cleanType, cleanId, actions[i].segments));
+    } catch (err) {
+      sendError = err;
+      break;
+    }
+  }
+  if (sendError) {
+    if (results.length > 0) {
+      return {
+        ok: true,
+        partial: true,
+        dryRun: false,
+        targetType: cleanType,
+        targetId: cleanId,
+        sentCount: results.length,
+        savedInlineMemories,
+        results,
+        error: sendError?.message || String(sendError),
+      };
+    }
+    throw sendError;
   }
   return { ok: true, dryRun: false, targetType: cleanType, targetId: cleanId, sentCount: results.length, savedInlineMemories, results };
 }

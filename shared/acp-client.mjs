@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 
 const DEFAULT_TIMEOUT_MS = 90000;
 const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAX_TURN_CHUNK_BYTES = 2 * 1024 * 1024;
 export const MAX_INLINE_VIDEO_BYTES = 12 * 1024 * 1024;
 
 function guessImageMimeType(filePath) {
@@ -28,16 +29,16 @@ function guessVideoMimeType(filePath) {
   return "video/mp4";
 }
 
-function buildImagePromptBlocks(images) {
+async function buildImagePromptBlocks(images) {
   if (!Array.isArray(images) || images.length === 0) return [];
   const blocks = [];
   for (const item of images) {
     const filePath = typeof item === "string" ? item : item?.path;
     if (!filePath) continue;
     try {
-      const st = fs.statSync(filePath);
+      const st = await fs.promises.stat(filePath);
       if (!st.isFile() || st.size === 0 || st.size > MAX_INLINE_IMAGE_BYTES) continue;
-      const buf = fs.readFileSync(filePath);
+      const buf = await fs.promises.readFile(filePath);
       blocks.push({
         type: "image",
         data: buf.toString("base64"),
@@ -48,16 +49,16 @@ function buildImagePromptBlocks(images) {
   return blocks;
 }
 
-function buildVideoPromptBlocks(videos) {
+async function buildVideoPromptBlocks(videos) {
   if (!Array.isArray(videos) || videos.length === 0) return [];
   const blocks = [];
   for (const item of videos) {
     const filePath = typeof item === "string" ? item : item?.path;
     if (!filePath) continue;
     try {
-      const st = fs.statSync(filePath);
+      const st = await fs.promises.stat(filePath);
       if (!st.isFile() || st.size === 0 || st.size > MAX_INLINE_VIDEO_BYTES) continue;
-      const buf = fs.readFileSync(filePath);
+      const buf = await fs.promises.readFile(filePath);
       blocks.push({
         type: "resource",
         resource: {
@@ -182,28 +183,37 @@ export class AcpClient {
       });
       this.proc = proc;
 
+      proc.stdin.on("error", (err) => {
+        this.log(`ACP stdin error: ${err?.message || String(err)}`);
+      });
+
       proc.stderr.setEncoding("utf8");
       proc.stderr.on("data", (chunk) => {
         const line = String(chunk || "").trim();
         if (line) this.log(`[acp stderr] ${line.slice(0, 300)}`);
       });
 
-      proc.on("exit", (code, signal) => {
-        this.log(`ACP subprocess exited (code=${code}, signal=${signal})`);
-        this.initialized = false;
-        this.initPromise = null;
-        const err = new Error(`ACP subprocess exited (code=${code}, signal=${signal})`);
+      const rejectAllPending = (err) => {
         for (const [, p] of this.pending) {
           clearTimeout(p.timer);
           p.reject(err);
         }
         this.pending.clear();
+        this.activeTurns.clear();
+      };
+
+      proc.on("exit", (code, signal) => {
+        this.log(`ACP subprocess exited (code=${code}, signal=${signal})`);
+        this.initialized = false;
+        this.initPromise = null;
+        rejectAllPending(new Error(`ACP subprocess exited (code=${code}, signal=${signal})`));
       });
 
       proc.on("error", (err) => {
         this.log(`ACP subprocess error: ${err?.message || String(err)}`);
         this.initialized = false;
         this.initPromise = null;
+        rejectAllPending(err instanceof Error ? err : new Error(String(err)));
       });
 
       this.rl = readline.createInterface({ input: proc.stdout, crlfDelay: Infinity });
@@ -227,9 +237,16 @@ export class AcpClient {
     }
   }
 
-  _cleanupProc() {
+  _cleanupProc(rejectReason = "ACP client closed") {
     this.initialized = false;
     this.sessionModels.clear();
+    const err = new Error(rejectReason);
+    for (const [, p] of this.pending) {
+      clearTimeout(p.timer);
+      p.reject(err);
+    }
+    this.pending.clear();
+    this.activeTurns.clear();
     try { this.rl?.close(); } catch {}
     this.rl = null;
     if (this.proc) {
@@ -312,20 +329,45 @@ export class AcpClient {
       const turn = sid ? this.activeTurns.get(sid) : null;
       if (!turn) return;
       const text = extractChunkText(msg.params);
-      if (text) turn.chunks.push(text);
+      if (text && turn.bytes < MAX_TURN_CHUNK_BYTES) {
+        turn.chunks.push(text);
+        turn.bytes += Buffer.byteLength(text, "utf8");
+      }
+    }
+  }
+
+  cancelTurn(sessionId) {
+    if (!this.initialized || !sessionId) return false;
+    if (!this.activeTurns.has(sessionId)) return false;
+    try {
+      this._writeJson({
+        jsonrpc: "2.0",
+        method: "session/cancel",
+        params: { sessionId },
+      });
+      return true;
+    } catch {
+      return false;
     }
   }
 
   async ensureSessionModel(sessionId, model) {
     const cleanModel = String(model || "").trim();
-    if (!sessionId || !cleanModel) return;
-    if (this.sessionModels.get(sessionId) === cleanModel) return;
+    if (!sessionId || !cleanModel) return { ok: true, effectiveModel: this.sessionModels.get(sessionId) || "" };
+    if (this.sessionModels.get(sessionId) === cleanModel) return { ok: true, effectiveModel: cleanModel };
     try {
       await this._sendRequest("session/set_model", { sessionId, modelId: cleanModel }, 10000);
       this.sessionModels.set(sessionId, cleanModel);
       this.log(`ACP session ${sessionId} model set to ${cleanModel}`);
+      return { ok: true, effectiveModel: cleanModel };
     } catch (err) {
-      this.log(`ACP session/set_model(${cleanModel}) failed: ${err?.message || String(err)}`);
+      const msg = err?.message || String(err);
+      if (/-32002|Session not found/i.test(msg)) {
+        this.sessionModels.delete(sessionId);
+        throw err;
+      }
+      this.log(`ACP session/set_model(${cleanModel}) failed: ${msg}`);
+      return { ok: false, effectiveModel: this.sessionModels.get(sessionId) || cleanModel, error: msg };
     }
   }
 
@@ -368,13 +410,21 @@ export class AcpClient {
 
   async prompt(sessionId, text, { timeoutMs = DEFAULT_TIMEOUT_MS, isAborted = null, model = "", images = [], videos = [] } = {}) {
     await this.ensureReady();
+    let effectiveModel = this.sessionModels.get(sessionId) || model;
+    let modelSwitchFailed = false;
     if (model) {
-      await this.ensureSessionModel(sessionId, model);
+      const sw = await this.ensureSessionModel(sessionId, model);
+      effectiveModel = sw?.effectiveModel || model;
+      modelSwitchFailed = sw?.ok === false;
     }
     const startedAt = Date.now();
-    const turn = { chunks: [] };
+    const turn = { chunks: [], bytes: 0 };
     this.activeTurns.set(sessionId, turn);
-    const promptBlocks = [{ type: "text", text }, ...buildImagePromptBlocks(images), ...buildVideoPromptBlocks(videos)];
+    const [imgBlocks, vidBlocks] = await Promise.all([
+      buildImagePromptBlocks(images),
+      buildVideoPromptBlocks(videos),
+    ]);
+    const promptBlocks = [{ type: "text", text }, ...imgBlocks, ...vidBlocks];
     try {
       const res = await this._sendRequest("session/prompt", {
         sessionId,
@@ -382,7 +432,7 @@ export class AcpClient {
       }, timeoutMs);
       const durationMs = Date.now() - startedAt;
       if (isAborted && isAborted()) {
-        return { text: "", aborted: true, timedOut: false, alreadySentViaTool: false, usage: normalizeAcpUsage(res?.usage), durationMs };
+        return { text: "", aborted: true, timedOut: false, alreadySentViaTool: false, usage: normalizeAcpUsage(res?.usage), durationMs, effectiveModel, modelSwitchFailed };
       }
       const streamed = turn.chunks.join("").trim();
       const fallback = typeof res?.text === "string" ? res.text.trim() : "";
@@ -393,17 +443,20 @@ export class AcpClient {
         alreadySentViaTool: false,
         usage: normalizeAcpUsage(res?.usage),
         durationMs,
+        effectiveModel,
+        modelSwitchFailed,
       };
     } catch (err) {
       const durationMs = Date.now() - startedAt;
       if (String(err?.message || "").includes("timeout")) {
         const partial = turn.chunks.join("").trim();
+        this.cancelTurn(sessionId);
         // A turn that already streamed its answer only lags on the end-of-turn signal;
         // deliver that answer instead of dropping it.
         if (partial) {
-          return { text: partial, aborted: false, timedOut: false, alreadySentViaTool: false, usage: null, durationMs };
+          return { text: partial, aborted: false, timedOut: false, alreadySentViaTool: false, usage: null, durationMs, effectiveModel, modelSwitchFailed };
         }
-        return { text: "", aborted: false, timedOut: true, alreadySentViaTool: false, usage: null, durationMs };
+        return { text: "", aborted: false, timedOut: true, alreadySentViaTool: false, usage: null, durationMs, effectiveModel, modelSwitchFailed };
       }
       throw err;
     } finally {

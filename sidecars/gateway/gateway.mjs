@@ -5,10 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { AcpClient, MAX_INLINE_VIDEO_BYTES } from "../../shared/acp-client.mjs";
-import { getDataDir, loadConfig, MODEL_PLACEHOLDER_MAP, normalizeModelFamily, resolveModelId, resolveOneBotConnection, saveConfig } from "../../shared/config.mjs";
+import { AcpClient } from "../../shared/acp-client.mjs";
+import { getDataDir, loadConfig, resolveOneBotConnection } from "../../shared/config.mjs";
 import { truncateText as safeTruncate } from "../../shared/md-to-plain.mjs";
-import { downloadInboundImages, downloadInboundVideos } from "../../shared/media.mjs";
 import {
   appendChatLog,
   deleteChatSession,
@@ -16,19 +15,11 @@ import {
   forgetMemoriesByQuery,
   getChatSession,
   getRecentChatLog,
-  getTokenUsageStats,
-  getUserProfile,
-  isSelfMemoryCandidate,
   parseMemoryCommand,
   purgeChatLogMessages,
   recordTokenUsage,
-  runWeeklyChatLogClearIfDue,
   saveMemory,
-  searchMemories,
-  searchMemoriesHybrid,
-  touchMemories,
-  syncPendingMemoryEmbeddings,
-  listMemories,
+  listChatSessions,
   setNoMemoryUser,
   upsertChatSession,
   getLastChatContextTokens,
@@ -38,39 +29,34 @@ import {
   buildMessageSegments,
   extractAnyImagesFromEvent,
   extractEventTextAndMentions,
-  getForwardMsg,
   getImageInfo,
   getLoginInfo,
   getMsg,
   sendGroupMsg,
-  sendPoke,
   sendPrivateForwardMsg,
   sendPrivateMsg,
   setMsgEmojiLike,
 } from "../../shared/onebot.mjs";
 import { sendFormattedQQMessage, stripInlineMemoryTags } from "../../shared/outbound.mjs";
-import { isMemoryDistillReady, runMemoryDistillCycle } from "../../shared/memory-distiller.mjs";
 import {
-  buildCountdownReport,
-  buildMorningBrief,
-  classifyThinkingTier,
   fetchOpenMeteoWeather,
-  shouldChimeInWithDeepSeek,
 } from "../../shared/local-extras.mjs";
-import { listAvailableStickerTags, pickStickerByTag, stealStickerFromUrl, summarizeCustomStickerTags } from "../../shared/stickers.mjs";
+import { pickStickerByTag, stealStickerFromUrl } from "../../shared/stickers.mjs";
 import { getPersona } from "../../shared/personas.mjs";
 import {
-  auditWithDeepSeek,
   blockUser,
   checkInboundSafety,
   ensureLocalAuditProxy,
   triggerLocalAuditProxyAuthCheck,
   isBlockedUser,
-  isSafetyAuditReady,
-  listBlockedUsers,
-  unblockUser,
 } from "../../shared/safety-guard.mjs";
 import { getCatWorkspaceDir, syncCatWorkspace } from "../../shared/workspace.mjs";
+import { createGatewayReports } from "./lib/reports.mjs";
+import { createOwnerSlashCommandHandler } from "./lib/commands.mjs";
+import { createContextPromptBuilder } from "./lib/context-prompt.mjs";
+import { createThinkingRouter } from "./lib/router.mjs";
+import { createScheduledTasks } from "./lib/tasks.mjs";
+import { createWeeklyMemoryAuditor } from "./lib/weekly-audit.mjs";
 
 const execFileAsync = promisify(execFile);
 const __gatewayDir = path.dirname(fileURLToPath(import.meta.url));
@@ -207,13 +193,21 @@ function evaluateSessionRotation({ existing, isOwnerPrivate, idleMs, lastCtxToke
 }
 const DRAW_DAILY_LIMIT = 3;
 const DEFAULT_DRAW_REF = "/root/.hepcat-bot/data/refs/gemini-zipzippipe.jpg";
+const TIER_CONTEXT_TTL_MS = 15 * 60 * 1000;
+const BIG_CTX_HINT_COOLDOWN_MS = 30 * 60 * 1000;
 const drawDailyUsage = new Map(); // "YYYY-MM-DD:userId" -> count
+const bigCtxHintAt = new Map(); // chatKey -> lastHintMs
 
 function checkAndConsumeDrawQuota(userId, isOwnerUser) {
   if (isOwnerUser) return { allowed: true, used: 0, limit: Infinity };
   const uid = String(userId || "").trim();
   if (!uid) return { allowed: false, used: DRAW_DAILY_LIMIT, limit: DRAW_DAILY_LIMIT };
   const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
+  if (drawDailyUsage.size > 500) {
+    for (const k of drawDailyUsage.keys()) {
+      if (!k.startsWith(`${today}:`)) drawDailyUsage.delete(k);
+    }
+  }
   const key = `${today}:${uid}`;
   const used = drawDailyUsage.get(key) || 0;
   if (used >= DRAW_DAILY_LIMIT) {
@@ -318,7 +312,6 @@ function scheduleNextProactive(baseMs, cfg) {
   const jitterMs = Math.floor(Math.random() * minIntervalMs);
   return baseMs + minIntervalMs + jitterMs;
 }
-let lastMorningBriefDate = "";
 let lastDistillTickAt = 0;
 const pokeCooldowns = new Map();
 const welcomeCooldowns = new Map();
@@ -333,6 +326,30 @@ let ownerStartupNotified = false;
 let ownerStartupNotifyInFlight = false;
 const activeGroupDispatches = new Set(); // groupId currently running/queued in dispatchToAntigravity
 const processedGroupMsgIds = new Map(); // groupId -> Set<string> (recent dispatched messageIds)
+const recentInboundMsgIds = new Map(); // `${chatKey}:${messageId}` -> timestamp (ingress dedup)
+const INBOUND_DEDUP_TTL_MS = 5 * 60 * 1000;
+const INBOUND_DEDUP_MAX = 2000;
+
+function isDuplicateInboundMessage(chatKey, messageId) {
+  const mid = String(messageId || "").trim();
+  if (!mid || !chatKey) return false;
+  const key = `${chatKey}:${mid}`;
+  const now = Date.now();
+  const prevAt = recentInboundMsgIds.get(key);
+  if (prevAt && now - prevAt < INBOUND_DEDUP_TTL_MS) {
+    return true;
+  }
+  recentInboundMsgIds.set(key, now);
+  if (recentInboundMsgIds.size > INBOUND_DEDUP_MAX) {
+    for (const [k, at] of recentInboundMsgIds) {
+      if (now - at >= INBOUND_DEDUP_TTL_MS || recentInboundMsgIds.size > INBOUND_DEDUP_MAX) {
+        recentInboundMsgIds.delete(k);
+      }
+      if (recentInboundMsgIds.size <= INBOUND_DEDUP_MAX) break;
+    }
+  }
+  return false;
+}
 
 function getProcessedMsgSet(groupId) {
   let set = processedGroupMsgIds.get(groupId);
@@ -439,6 +456,31 @@ async function notifyOwnerSafetyAuditAlert(cfg, { chatKey, suspects = [], catego
   }
 }
 const groupBuffers = new Map();
+const groupMutedUntil = new Map(); // groupId -> epochMs
+
+function isGroupMuted(groupId) {
+  const gid = String(groupId || "");
+  const until = groupMutedUntil.get(gid) || 0;
+  if (!until) return false;
+  if (Date.now() >= until) {
+    groupMutedUntil.delete(gid);
+    return false;
+  }
+  return true;
+}
+
+function listActiveMutedGroups() {
+  const now = Date.now();
+  const out = [];
+  for (const [gid, until] of groupMutedUntil.entries()) {
+    if (until <= now) {
+      groupMutedUntil.delete(gid);
+    } else {
+      out.push({ groupId: gid, until, remainMs: until - now });
+    }
+  }
+  return out;
+}
 const groupTimers = new Map();
 const privateBuffers = new Map();
 const privateTimers = new Map();
@@ -463,125 +505,79 @@ const convSeenLogIds = new Map(); // convId -> Set<chat_log.id>
 const convSeenMemIds = new Map(); // convId -> Set<memories.id>
 const convSeenProfiles = new Map(); // convId -> Map<uid, profileText>
 
-function getSeenSet(convId) {
-  if (!convId) return null;
-  let set = convSeenLogIds.get(convId);
-  if (!set) {
-    set = new Set();
-    convSeenLogIds.set(convId, set);
-  }
-  return set;
-}
-
-function getSeenMemSet(convId) {
-  if (!convId) return null;
-  let set = convSeenMemIds.get(convId);
-  if (!set) {
-    set = new Set();
-    convSeenMemIds.set(convId, set);
-  }
-  return set;
-}
-
-function getSeenProfileMap(convId) {
-  if (!convId) return null;
-  let map = convSeenProfiles.get(convId);
-  if (!map) {
-    map = new Map();
-    convSeenProfiles.set(convId, map);
-  }
-  return map;
-}
-
-function formatRecentTimestamp(ts, nowMs = Date.now()) {
-  const n = Number(ts);
-  if (!Number.isFinite(n) || n <= 0) return "";
-  const ms = n < 1e12 ? n * 1000 : n;
-  const d = new Date(ms);
-  const now = new Date(nowMs);
-  const pad = (v) => String(v).padStart(2, "0");
-  const hhmm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  const sameDay = d.getFullYear() === now.getFullYear()
-    && d.getMonth() === now.getMonth()
-    && d.getDate() === now.getDate();
-  if (sameDay) return `[${hhmm}] `;
-  return `[${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hhmm}] `;
-}
-
-function collectRecentContextLines(chatKey, items, convId, ownerQQ = "", maxHistory = MAX_RECENT_CONTEXT_LINES) {
-  try {
-    const recent = getRecentChatLog(chatKey, 30);
-    if (!recent || recent.length === 0) return { lines: [], logIds: [] };
-
-    const batchMsgIds = new Set(items.map((it) => String(it.messageId || "")).filter(Boolean));
-    const batchSigs = new Set(items.map((it) => `${it.senderId}::${String(it.text || "").trim()}`));
-    const seen = convId ? getSeenSet(convId) : null;
-
-    // Exclude rows belonging to the current batch (walk backwards from tail)
-    const preceding = [];
-    const currentBatchLogIds = [];
-    for (let i = recent.length - 1; i >= 0; i--) {
-      const r = recent[i];
-      const mid = String(r.message_id || "");
-      const sig = `${r.sender_id}::${String(r.text || "").trim()}`;
-      const isCurrentBatch = (mid && batchMsgIds.has(mid))
-        || (preceding.length === 0 && batchSigs.has(sig));
-      if (isCurrentBatch) {
-        currentBatchLogIds.push(r.id);
-        continue;
-      }
-      preceding.unshift(r);
-    }
-
-    // Take up to previous maxHistory messages, skipping slash commands, blocked users, unsafe lines & image-only placeholders
-    const lastTen = preceding
-      .map((r) => ({
-        ...r,
-        _cleanText: String(r.text || "").replace(/\[图片(?::[^\]]*)?\]/g, "").replace(/\s+/g, " ").trim(),
-      }))
-      .filter((r) => {
-        if (!r._cleanText || r._cleanText.startsWith("/")) return false;
-        const isBossRow = ownerQQ && String(r.sender_id) === String(ownerQQ);
-        if (!isBossRow && isBlockedUser(r.sender_id)) return false;
-        if (checkInboundSafety(r._cleanText).blocked) return false;
-        return true;
-      })
-      .slice(-maxHistory);
-
-    const unseen = lastTen.filter((r) => !seen || !seen.has(r.id));
-    const nowMs = Date.now();
-    const lines = unseen.map((r) => {
-      const isBot = selfId && String(r.sender_id) === String(selfId);
-      const isBoss = ownerQQ && String(r.sender_id) === String(ownerQQ);
-      const roleTag = isBot ? "[我] " : (isBoss ? "[老大] " : "");
-      const timeTag = formatRecentTimestamp(r.created_at, nowMs);
-      return `  · ${timeTag}${roleTag}${r.sender_name || r.sender_id}: ${safeTruncate(r._cleanText, 120)}`;
-    });
-
-    const allTrackedIds = [...unseen.map((r) => r.id), ...currentBatchLogIds];
-    return { lines, logIds: allTrackedIds };
-  } catch {
-    return { lines: [], logIds: [] };
-  }
-}
+const {
+  getSeenSet,
+  getSeenMemSet,
+  getSeenProfileMap,
+  formatRecentTimestamp,
+  collectRecentContextLines,
+  extractForwardLines,
+  resolveExtraContext,
+  truncateText,
+  isNoiseOnlyMessage,
+  buildBridgePrompt,
+} = createContextPromptBuilder({
+  getSelfId: () => selfId,
+  isAcpBackend,
+  resolveContextBudgets,
+  convSeenLogIds,
+  convSeenMemIds,
+  convSeenProfiles,
+  restartNotifiedChats,
+  GATEWAY_STARTED_TIME_STR,
+  MAX_RECENT_CONTEXT_LINES,
+  MAX_MSG_CHARS,
+  OWNER_MSG_CHARS,
+});
 
 function getChatGen(chatKey) {
   return chatAbortGen.get(chatKey) || 0;
 }
 
+function handleSafetyAuditBlocked(cfg, { chatKey, suspects = [], messageIds = [], senderIds = [], audit, preview = "" }) {
+  if (audit?.category !== "audit_error") {
+    const oldSess = getChatSession(chatKey);
+    if (oldSess?.conversationId) {
+      cleanupOldConversation(oldSess.conversationId).catch(() => {});
+      deleteChatSession(chatKey);
+    }
+    try {
+      purgeChatLogMessages(chatKey, messageIds.filter(Boolean), senderIds.filter(Boolean));
+    } catch {}
+    notifyOwnerSafetyAuditAlert(cfg, {
+      chatKey,
+      suspects,
+      category: audit?.category || "",
+      reason: audit?.reason || "",
+      preview,
+    }).catch(() => {});
+  }
+  log(`DeepSeek audit blocked ${chatKey} (category=${audit?.category || ""}, reason=${audit?.reason || ""})`);
+}
+
+function pruneTimedMap(map, maxAgeMs, maxSize = 500) {
+  if (map.size <= maxSize) return;
+  const cutoff = Date.now() - maxAgeMs;
+  for (const [k, ts] of map.entries()) {
+    if (Number(ts || 0) < cutoff) map.delete(k);
+  }
+}
+
 function abortChatInFlight(chatKey) {
   chatAbortGen.set(chatKey, getChatGen(chatKey) + 1);
-  chatQueues.delete(chatKey);
 }
 
 function enqueueChat(chatKey, fn) {
   const prev = chatQueues.get(chatKey) || Promise.resolve();
   const next = prev.catch(() => {}).then(async () => {
-    activeChatRuns.set(chatKey, { startedAt: Date.now() });
+    const runInfo = { startedAt: Date.now() };
+    activeChatRuns.set(chatKey, runInfo);
     try {
       return await fn();
     } finally {
-      activeChatRuns.delete(chatKey);
+      if (activeChatRuns.get(chatKey) === runInfo) {
+        activeChatRuns.delete(chatKey);
+      }
     }
   });
   chatQueues.set(chatKey, next);
@@ -649,8 +645,25 @@ async function waitForAssistantReply(convId, afterStepIndex, timeoutMs = 90000, 
   return { text: "", alreadySentViaTool: false, timedOut: true };
 }
 
+function formatLogTimestamp() {
+  const map = {};
+  for (const p of new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date())) {
+    map[p.type] = p.value;
+  }
+  return `${map.month}-${map.day} ${map.hour}:${map.minute}:${map.second}`;
+}
+
 function log(msg, extra = "") {
-  const line = extra ? `[qq-bot-gateway] ${msg} ${extra}` : `[qq-bot-gateway] ${msg}`;
+  const ts = formatLogTimestamp();
+  const line = extra ? `[${ts}] [qq-bot-gateway] ${msg} ${extra}` : `[${ts}] [qq-bot-gateway] ${msg}`;
   console.log(line);
 }
 
@@ -779,335 +792,22 @@ function registerConversationScope(convId, isRestricted) {
   } catch {}
 }
 
-async function extractForwardLines(conn, forwardId, maxNodes = 12, maxChars = 800, maxImages = 3, maxVideos = 1) {
-  try {
-    const res = await getForwardMsg(conn, forwardId);
-    const rawNodes = Array.isArray(res?.messages)
-      ? res.messages
-      : (Array.isArray(res?.message) ? res.message : (Array.isArray(res) ? res : []));
-    if (rawNodes.length === 0) return { lines: [], images: [], videos: [] };
-    const lines = [];
-    const images = [];
-    const videos = [];
-    let totalChars = 0;
-    for (let i = 0; i < rawNodes.length && lines.length < maxNodes; i++) {
-      const node = rawNodes[i];
-      const nd = node?.data && typeof node.data === "object" ? node.data : node;
-      const senderName = String(nd?.sender?.nickname || nd?.nickname || nd?.name || nd?.sender?.user_id || nd?.user_id || nd?.uin || "群友").trim();
-      const fakeEvt = Array.isArray(nd?.content)
-        ? { message: nd.content }
-        : (Array.isArray(nd?.message) ? { message: nd.message } : { raw_message: String(nd?.content || nd?.raw_message || "") });
-      const parsed = extractEventTextAndMentions(fakeEvt, selfId);
-      const lineText = String(parsed.text || "").replace(/\s+/g, " ").trim();
-      // Extra safeguard: never expand our own DeepSeek safety audit alerts
-      if (i === 0 && /^⚠️\s*DeepSeek\s*外审拦截/.test(lineText)) return { lines: [], images: [], videos: [] };
-      if (images.length < maxImages && Array.isArray(parsed.images)) {
-        for (const img of parsed.images) {
-          if (images.length >= maxImages) break;
-          images.push(img);
-        }
-      }
-      if (videos.length < maxVideos && Array.isArray(parsed.videos)) {
-        for (const vid of parsed.videos) {
-          if (videos.length >= maxVideos) break;
-          videos.push(vid);
-        }
-      }
-      if (!lineText) continue;
-      const row = `  · ${senderName}: ${safeTruncate(lineText, 140)}`;
-      if (totalChars + row.length > maxChars) break;
-      lines.push(row);
-      totalChars += row.length;
-    }
-    return { lines, images, videos };
-  } catch {
-    return { lines: [], images: [], videos: [] };
-  }
-}
-
-async function resolveExtraContext(items, cfg, { isGroup = false, isOwnerPrivate = false } = {}) {
-  const blocks = [];
-  const conn = resolveOneBotConnection(cfg);
-  const allImages = [];
-  const allVideos = [];
-  const quotedLines = [];
-  const forwardLines = [];
-  const seenReplyIds = new Set();
-  const seenForwardIds = new Set();
-
-  for (const it of items) {
-    const allowRichForItem = !isGroup || Boolean(it.mentionedSelf);
-    if (allowRichForItem) {
-      for (const img of it.images || []) {
-        allImages.push(img);
-      }
-      if (isOwnerPrivate) {
-        for (const vid of it.videos || []) {
-          allVideos.push(vid);
-        }
-      }
-      // Expand forward messages sent by others (never expand bot's own forwards)
-      const isFromBot = selfId && String(it.senderId || "") === String(selfId);
-      if (!isFromBot) {
-        for (const fid of (it.forwardIds || []).slice(0, 1)) {
-          if (!fid || seenForwardIds.has(fid)) continue;
-          seenForwardIds.add(fid);
-          const fw = await extractForwardLines(conn, fid);
-          if (fw.lines.length > 0) forwardLines.push(...fw.lines);
-          if (fw.images.length > 0) allImages.push(...fw.images);
-          if (isOwnerPrivate && fw.videos.length > 0) allVideos.push(...fw.videos);
-        }
-      }
-    }
-    if (it.replyToId && !seenReplyIds.has(it.replyToId)) {
-      seenReplyIds.add(it.replyToId);
-      try {
-        const quoted = await getMsg(conn, it.replyToId);
-        if (quoted) {
-          const parsedQuoted = extractEventTextAndMentions(quoted, selfId);
-          const qUid = String(quoted.user_id || quoted.sender?.user_id || "");
-          const isBossQuoted = Boolean(cfg.ownerQQ && qUid && qUid === String(cfg.ownerQQ));
-          const rawQText = String(parsedQuoted.text || "").trim();
-          const qText = allowRichForItem
-            ? rawQText
-            : rawQText.replace(/\[图片(?::[^\]]*)?\]/g, "").replace(/\s+/g, " ").trim();
-          const isAuditAlertQuoted = /^⚠️\s*DeepSeek\s*外审拦截/.test(qText);
-          const unsafeQuoted = isAuditAlertQuoted
-            || (!isBossQuoted && qUid && isBlockedUser(qUid))
-            || (qText && checkInboundSafety(qText).blocked);
-          if (!unsafeQuoted) {
-            if (qText) {
-              const qName = String(quoted.sender?.card || quoted.sender?.nickname || qUid || "未知");
-              const qWho = qUid ? `${qName}(${qUid})` : qName;
-              quotedLines.push(`- [msg=${it.replyToId}] ${qWho}: ${safeTruncate(qText, 300)}`);
-            }
-            if (allowRichForItem) {
-              for (const qImg of parsedQuoted.images || []) {
-                allImages.push(qImg);
-              }
-              if (isOwnerPrivate) {
-                for (const qVid of parsedQuoted.videos || []) {
-                  allVideos.push(qVid);
-                }
-              }
-              // Only expand quoted forward if it was NOT sent by the bot itself
-              const isBotQuoted = Boolean(selfId && qUid && qUid === String(selfId));
-              if (!isBotQuoted) {
-                for (const fid of (parsedQuoted.forwardIds || []).slice(0, 1)) {
-                  if (!fid || seenForwardIds.has(fid)) continue;
-                  seenForwardIds.add(fid);
-                  const fw = await extractForwardLines(conn, fid);
-                  if (fw.lines.length > 0) forwardLines.push(...fw.lines);
-                  for (const fImg of fw.images) {
-                    if (allImages.length >= 3) break;
-                    allImages.push(fImg);
-                  }
-                  if (isOwnerPrivate) {
-                    for (const fVid of fw.videos) {
-                      if (allVideos.length >= 1) break;
-                      allVideos.push(fVid);
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      } catch {}
-    }
-  }
-  if (quotedLines.length > 0) {
-    blocks.push(`[QUOTED 被引用的原消息]\n${quotedLines.join("\n")}`);
-  }
-  if (forwardLines.length > 0) {
-    blocks.push(`[FORWARD_MSG 合并转发内容]\n${forwardLines.join("\n")}`);
-  }
-  let imagePaths = [];
-  if (allImages.length > 0) {
-    try {
-      const downloaded = await downloadInboundImages(allImages, conn, 3);
-      if (downloaded.length > 0) {
-        imagePaths = downloaded.map((d) => d.path).filter(Boolean);
-      }
-    } catch {}
-  }
-  let videoPaths = [];
-  if (isOwnerPrivate && allVideos.length > 0) {
-    try {
-      const downloadedVideos = await downloadInboundVideos(allVideos, conn, { maxCount: 1 });
-      if (downloadedVideos.length > 0) {
-        const useAcp = isAcpBackend(cfg);
-        const inlineMeta = [];
-        const fallbackLines = [];
-        for (const v of downloadedVideos) {
-          const sizeLabel = v.sizeBytes >= 1024 * 1024
-            ? `${(v.sizeBytes / (1024 * 1024)).toFixed(1)}MB`
-            : `${Math.max(1, Math.round(v.sizeBytes / 1024))}KB`;
-          const meta = [v.fileName, sizeLabel, v.durationSec ? `${v.durationSec}s` : ""].filter(Boolean).join(", ");
-          if (useAcp && v.path && v.sizeBytes > 0 && v.sizeBytes <= MAX_INLINE_VIDEO_BYTES) {
-            videoPaths.push(v.path);
-            inlineMeta.push(meta || v.fileName || "video");
-          } else if (v.path) {
-            fallbackLines.push(`- ${v.path}${meta ? ` (${meta})` : ""}`);
-          }
-        }
-        if (inlineMeta.length > 0) {
-          blocks.push(`[VIDEOS 视频已随本轮消息直接内联附带（${inlineMeta.join("；")}），请直接观看画面与声音作答，无需再调用 read_file]`);
-        }
-        if (fallbackLines.length > 0) {
-          blocks.push(`[VIDEOS 对方发送了较大视频，请调用 read_file 查看以下本地视频后再回复]\n${fallbackLines.join("\n")}`);
-        }
-      } else {
-        blocks.push("[VIDEOS 对方发送了视频，但下载失败或超过 30MB 上限，未能保存到本地]");
-      }
-    } catch {}
-  }
-  return {
-    extraContext: blocks.join("\n"),
-    quotedText: [...quotedLines, ...forwardLines].join("\n"),
-    imagePaths,
-    videoPaths,
-  };
-}
-
 const manualTierLocks = new Map(); // chatKey -> { tier: "low"|"medium"|"high", lockedAt: number }
 const onceTierHints = new Map(); // chatKey -> { tier: "low"|"medium"|"high", expiresAt: number }
 const lastRoutedTier = new Map(); // chatKey -> { tier, source, reason, model, at }
-const TIER_CONTEXT_TTL_MS = 15 * 60 * 1000;
-
-function applyTierToModelId(baseModelId, tier, cfg = {}) {
-  const cleanTier = String(tier || "").trim().toLowerCase();
-  const base = String(baseModelId || resolveModelId(cfg) || "").trim();
-  if (!cleanTier || !["low", "medium", "high", "xhigh"].includes(cleanTier)) {
-    return base || resolveModelId(cfg);
-  }
-  for (const [family, table] of Object.entries(MODEL_PLACEHOLDER_MAP)) {
-    if (Object.values(table).includes(base)) {
-      return table[cleanTier] || table.low || base;
-    }
-  }
-  const stripped = base.replace(/-(low|medium|high|xhigh)$/i, "");
-  const normalizedFamily = normalizeModelFamily(stripped || cfg?.modelFamily || "gemini-4-neon");
-  const mapped = MODEL_PLACEHOLDER_MAP[normalizedFamily]?.[cleanTier];
-  if (mapped) return mapped;
-  return `${stripped || normalizedFamily}-${cleanTier}`;
-}
-
-function resolveChatModelId(cfg, chatKey) {
-  const override = cfg?.chatModels && chatKey ? cfg.chatModels[chatKey] : "";
-  if (override && typeof override === "string") return override.trim();
-  return resolveModelId(cfg);
-}
-
-function buildRouterRecentContext(chatKey, currentMessageIds = [], currentUserText = "", ownerQQ = "") {
-  try {
-    let rows = getRecentChatLog(chatKey, 10) || [];
-    if (String(chatKey || "").endsWith(":work")) {
-      const baseRows = getRecentChatLog(String(chatKey).replace(/:work$/, ""), 10) || [];
-      const mergedById = new Map();
-      for (const r of [...baseRows, ...rows]) {
-        if (r && r.id != null) mergedById.set(r.id, r);
-      }
-      rows = [...mergedById.values()].sort((a, b) => Number(a.id || 0) - Number(b.id || 0));
-    }
-    if (!rows || rows.length === 0) return "";
-    const msgIdSet = new Set((currentMessageIds || []).map((id) => String(id || "")).filter(Boolean));
-    const currentLines = new Set(
-      String(currentUserText || "")
-        .split("\n")
-        .map((s) => s.trim())
-        .filter(Boolean),
-    );
-    const preceding = [];
-    for (let i = rows.length - 1; i >= 0; i--) {
-      const r = rows[i];
-      const mid = String(r.message_id || "");
-      const txt = String(r.text || "").trim();
-      if (!txt || txt.startsWith("/")) continue;
-      if (preceding.length === 0 && ((mid && msgIdSet.has(mid)) || currentLines.has(txt))) {
-        continue;
-      }
-      preceding.unshift(r);
-      if (preceding.length >= 3) break;
-    }
-    return preceding
-      .map((r) => {
-        const sid = String(r.sender_id || "");
-        const isSelfMsg = sid === "bot" || sid === "self" || (selfId && sid === String(selfId));
-        const who = isSelfMsg
-          ? "小基米"
-          : (ownerQQ && sid === String(ownerQQ) ? "老大" : (r.sender_name || sid));
-        const txt = String(r.text || "").replace(/\s+/g, " ").trim().slice(0, 110);
-        return `${who}: ${txt}`;
-      })
-      .join("\n");
-  } catch {
-    return "";
-  }
-}
-
-async function resolveTurnModelWithRouter(cfg, chatKey, isOwnerPrivate, routeHint = null) {
-  const baseModel = resolveChatModelId(cfg, chatKey);
-  if (!isOwnerPrivate) {
-    return { model: baseModel, routed: null };
-  }
-
-  const lock = manualTierLocks.get(chatKey);
-  if (lock?.tier) {
-    const model = applyTierToModelId(baseModel, lock.tier, cfg);
-    const routed = { tier: lock.tier, source: "manual_lock", reason: "locked", model, at: Date.now() };
-    lastRoutedTier.set(chatKey, routed);
-    return { model, routed };
-  }
-
-  const once = onceTierHints.get(chatKey);
-  if (once) {
-    onceTierHints.delete(chatKey);
-    if (once.tier && Date.now() <= once.expiresAt) {
-      const model = applyTierToModelId(baseModel, once.tier, cfg);
-      const routed = { tier: once.tier, source: "model_once_hint", reason: "next_turn_hint", model, at: Date.now() };
-      lastRoutedTier.set(chatKey, routed);
-      log(`Thinking router ${chatKey}: ${once.tier} via model_once_hint -> ${model}`);
-      return { model, routed };
-    }
-  }
-
-  if (cfg.autoThinkingRouter === false || !routeHint) {
-    return { model: baseModel, routed: null };
-  }
-
-  const prev = lastRoutedTier.get(chatKey);
-  const prevTier = prev && (Date.now() - prev.at <= TIER_CONTEXT_TTL_MS) ? prev.tier : "";
-  const isWorkMode = String(chatKey || "").endsWith(":work");
-  const recentContext = routeHint.isPoke
-    ? ""
-    : buildRouterRecentContext(chatKey, routeHint.messageIds, routeHint.userText, cfg.ownerQQ);
-
-  const decision = await classifyThinkingTier(
-    {
-      userText: routeHint.userText || "",
-      quotedText: routeHint.quotedText || "",
-      recentContext,
-      isPoke: Boolean(routeHint.isPoke),
-      hasImages: Boolean(routeHint.hasImages),
-      isWorkMode,
-      prevTier,
-    },
-    cfg,
-  );
-  const model = applyTierToModelId(baseModel, decision.tier, cfg);
-  const routed = {
-    tier: decision.tier,
-    source: decision.source,
-    reason: decision.reason,
-    model,
-    elapsedMs: decision.elapsedMs,
-    at: Date.now(),
-  };
-  lastRoutedTier.set(chatKey, routed);
-  log(`Thinking router ${chatKey}: ${decision.tier} via ${decision.source} (${decision.reason}) -> ${model} (${decision.elapsedMs}ms)`);
-  return { model, routed };
-}
+const {
+  applyTierToModelId,
+  resolveChatModelId,
+  buildRouterRecentContext,
+  isAutoRouterModel,
+  resolveTurnModelWithRouter,
+} = createThinkingRouter({
+  getSelfId: () => selfId,
+  manualTierLocks,
+  onceTierHints,
+  lastRoutedTier,
+  log,
+});
 
 async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null, { isRestricted = false, isOwner = false, source = "chat", imagePaths = [], videoPaths = [], routeHint = null } = {}) {
   const myGen = getChatGen(chatKey);
@@ -1292,7 +992,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
           if (existing?.conversationId && existing.conversationId !== convId) {
             cleanupOldConversation(existing.conversationId).catch(() => {});
           }
-          registerConversationScope(convId, isRestricted);
+          registerConversationScope(convId, scopeRestricted);
           chatLastContextTokens.delete(chatKey);
           upsertChatSession(chatKey, convId, personaStamp, 1);
         } else {
@@ -1328,12 +1028,17 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         restartNotifiedChats.add(chatKey);
       }
       const u = reply?.usage;
+      const recordedModel = reply?.effectiveModel || model;
       const dur = Number(reply?.durationMs) || (Date.now() - turnStartedAt);
       if (u && u.totalTokens > 0) {
-        chatLastContextTokens.set(chatKey, (Number(u.inputTokens) || 0) + (Number(u.cachedReadTokens) || 0));
+        const promptSum = (Number(u.inputTokens) || 0) + (Number(u.cachedReadTokens) || 0);
+        // ACP usage aggregates across internal tool-call steps; guard against inflating single-turn context size.
+        const prevCtx = chatLastContextTokens.get(chatKey) || 0;
+        const estCtx = promptSum <= 300_000 ? promptSum : Math.max(Number(u.inputTokens) || 0, prevCtx);
+        if (estCtx > 0) chatLastContextTokens.set(chatKey, estCtx);
         recordTokenUsage({
           chatKey,
-          model,
+          model: recordedModel,
           backend: useAcp ? "acp" : "agentapi",
           source,
           isSilent: isSilentReply,
@@ -1351,7 +1056,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         const estOut = estimateTokensRough(cleanReplyCandidate || "");
         recordTokenUsage({
           chatKey,
-          model,
+          model: recordedModel,
           backend: useAcp ? "acp" : "agentapi",
           source,
           isSilent: isSilentReply,
@@ -1369,6 +1074,14 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     }
     if (reply.timedOut) {
       log(`Reply timeout for ${chatKey} (${convId})`);
+      if (isOwnerPrivate && relayTarget?.targetType === "private" && !cfg.dryRun) {
+        sendFormattedQQMessage({
+          targetType: "private",
+          targetId: relayTarget.targetId,
+          text: `这条任务超时中止啦（已发取消信号），你可以拆小一点再试或发 /reset 轻装重来喵~`,
+          isOwner: true,
+        }).catch(() => {});
+      }
       return { replied: false };
     }
     if (reply.alreadySentViaTool) {
@@ -1404,9 +1117,9 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     const isPlaceholderDraw = !drawPromptCheck || drawPromptCheck.length < 2 || /^(画面描述|描述|prompt|desc)$/i.test(drawPromptCheck);
     const drawSpec = isPlaceholderDraw ? "" : rawDrawSpec;
     let strippedReply = drawSpec ? rawCleanReply.replace(/(?<!`)<draw:[^>]+>(?!`)/gi, "").trim() : rawCleanReply;
-    const thinkMatch = strippedReply.match(/(?<!`)<think:(low|medium|high|auto|default)>(?!`)/i);
+    const thinkMatch = strippedReply.match(/(?<!`)<think:(low|medium|high|xhigh|auto|default)>(?!`)/i);
     if (thinkMatch) {
-      strippedReply = strippedReply.replace(/(?<!`)<think:(?:low|medium|high|auto|default)>(?!`)/gi, "").trim();
+      strippedReply = strippedReply.replace(/(?<!`)<think:(?:low|medium|high|xhigh|auto|default)>(?!`)/gi, "").trim();
       if (isOwnerPrivate) {
         const tier = thinkMatch[1].toLowerCase();
         if (tier === "auto" || tier === "default") {
@@ -1464,11 +1177,18 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         return { replied: true };
       }
     }
-    const cleanReply = String(chatKey || "").endsWith(":work")
-      ? (/^<reply:[^>]+>/i.test(strippedReply)
-        ? strippedReply.replace(/^(<reply:[^>]+>)\s*/i, "$1[工作] ")
-        : `[工作] ${strippedReply}`)
+    const uncachedIn = Number(reply?.usage?.inputTokens) || 0;
+    const bigCtxHintNeeded = isOwnerPrivate && uncachedIn >= PRIVATE_FAT_CTX_TOKENS
+      && (Date.now() - (bigCtxHintAt.get(chatKey) || 0) >= BIG_CTX_HINT_COOLDOWN_MS);
+    if (bigCtxHintNeeded) bigCtxHintAt.set(chatKey, Date.now());
+    const replyWithHint = bigCtxHintNeeded
+      ? `${strippedReply}\n（💡 本轮未命中输入达 ${Math.round(uncachedIn / 1000)}k，干完活建议发 /切换 或 /reset 省额度）`
       : strippedReply;
+    const cleanReply = String(chatKey || "").endsWith(":work")
+      ? (/^<reply:[^>]+>/i.test(replyWithHint)
+        ? replyWithHint.replace(/^(<reply:[^>]+>)\s*/i, "$1[工作] ")
+        : `[工作] ${replyWithHint}`)
+      : replyWithHint;
     try {
       const res = await sendFormattedQQMessage({
         targetType: relayTarget.targetType,
@@ -1486,17 +1206,16 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
             .replace(/<reply:[^>]+>/gi, "")
             .replace(/\|\|\|/g, " ")
             .trim();
-          appendChatLog({
+          const insertedId = appendChatLog({
             chatKey,
             senderId: selfId || "bot",
             senderName: cfg.botName || "我",
             messageId: "",
             text: logCleanText || cleanReply.replace(/\|\|\|/g, " "),
           });
-          // Mark bot's own just-sent reply as seen in convId so it isn't re-injected as history next turn
-          const latest = getRecentChatLog(chatKey, 1);
-          if (latest[0]?.id && convId) {
-            getSeenSet(convId).add(latest[0].id);
+          // Mark bot's own just-sent reply as seen in convId directly using inserted rowid
+          if (insertedId > 0 && convId) {
+            getSeenSet(convId).add(insertedId);
           }
         } catch {}
       }
@@ -1512,158 +1231,6 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = null; }
     }
   });
-}
-
-function truncateText(text, maxLen = MAX_MSG_CHARS) {
-  const clean = String(text || "").trim();
-  if (clean.length <= maxLen) return clean;
-  return `${clean.slice(0, maxLen)}…`;
-}
-
-function isNoiseOnlyMessage(text) {
-  const t = String(text || "").trim();
-  if (!t) return true;
-  const stripped = t.replace(/\[(?:表情|商城表情)\]/g, "").trim();
-  if (!stripped) return true;
-  return /^[\s\p{P}\p{S}]+$/u.test(stripped);
-}
-
-async function buildBridgePrompt({
-  chatKey,
-  targetType,
-  targetId,
-  isOwner,
-  ownerQQ = "",
-  botName = "",
-  items,
-  includePersona = true,
-  persona = null,
-  personaUpdated = false,
-  extraContext = "",
-  convId = null,
-}) {
-  const scopes = targetType === "private"
-    ? ["global", `user:${targetId}`, `private:${targetId}`]
-    : ["global", `group:${targetId}`];
-
-  const personaBlock = personaUpdated && persona
-    ? [`[PERSONA_UPDATED: 已更新人设为「${persona.name}」，请按系统提示词中的最新人设回复]`]
-    : [];
-
-  const currentCfg = loadConfig();
-  const budgets = resolveContextBudgets(currentCfg);
-
-  const lines = [
-    `[QQ_BRIDGE] ${chatKey} isOwner=${isOwner}`,
-    ...personaBlock,
-  ];
-  if (isOwner && targetType === "private" && !restartNotifiedChats.has(chatKey)) {
-    lines.push(`[GATEWAY_RESTARTED at ${GATEWAY_STARTED_TIME_STR}]`);
-  }
-
-  // Inject up to maxRecentContextLines preceding chat messages (deduplicated against current batch and earlier turns)
-  let seenLogIds = [];
-  if (budgets.maxRecentContextLines > 0) {
-    const recentRes = collectRecentContextLines(chatKey, items, convId, ownerQQ, budgets.maxRecentContextLines);
-    seenLogIds = recentRes.logIds;
-    if (recentRes.lines.length > 0) {
-      lines.push("[RECENT]", ...recentRes.lines);
-    }
-  }
-
-  const speakerIds = new Set();
-  for (const item of items) {
-    speakerIds.add(item.senderId);
-    const meta = [
-      item.messageId ? `msg=${item.messageId}` : "",
-      item.mentionedSelf ? "@" : "",
-      ownerQQ && String(item.senderId) === String(ownerQQ) ? "老大" : "",
-    ].filter(Boolean).join(" ");
-    const tag = meta ? `[${meta}] ` : "";
-    const isDirectItem = targetType === "private"
-      || Boolean(item.mentionedSelf)
-      || Boolean(botName && String(item.text || "").includes(botName));
-    // Owner instructions carry code and file context; truncating them breaks coding requests.
-    const msgLimit = isOwner ? OWNER_MSG_CHARS : (isDirectItem ? budgets.maxDirectMsgChars : budgets.maxMsgChars);
-    lines.push(`- ${tag}${item.senderName}(${item.senderId}): ${safeTruncate(item.text, msgLimit)}`);
-  }
-
-  if (extraContext) {
-    lines.push(extraContext);
-  }
-
-  const profiles = [];
-  const seenProfiles = [];
-  const seenProfileMap = convId ? getSeenProfileMap(convId) : null;
-  for (const uid of speakerIds) {
-    const prof = getUserProfile(uid);
-    if (prof && (prof.impression || prof.relationship)) {
-      const entry = `${prof.nickname || uid}:${[prof.relationship, prof.impression].filter(Boolean).join("/")}`;
-      const uidKey = String(uid);
-      if (seenProfileMap && seenProfileMap.get(uidKey) === entry) continue;
-      profiles.push(entry);
-      seenProfiles.push([uidKey, entry]);
-    }
-  }
-  if (profiles.length > 0) {
-    lines.push(`[PROFILES] ${profiles.join("; ")}`);
-  }
-
-  // Pre-fetch top relevant memories locally (zero extra LLM tool-call roundtrip, deduplicated per session,
-  // and restricted strictly to people participating in or mentioned by the current message)
-  const seenMemIds = [];
-  if (budgets.maxMemoriesPerTurn > 0) try {
-    const activeIds = new Set([...speakerIds].map((id) => String(id)));
-    const fullTurnText = [
-      ...items.map((i) => `${i.senderName || ""} ${i.text || ""}`),
-      String(extraContext || ""),
-    ].join("\n");
-    for (const m of fullTurnText.matchAll(/@(\d{5,15})\b|\((\d{5,15})\)/g)) {
-      const mentionedUid = m[1] || m[2];
-      if (mentionedUid && (!selfId || mentionedUid !== String(selfId))) {
-        activeIds.add(mentionedUid);
-      }
-    }
-
-    const memScopes = [...scopes];
-    for (const uid of activeIds) {
-      const us = `user:${uid}`;
-      if (!memScopes.includes(us)) memScopes.push(us);
-    }
-    const queryText = items.map((i) => i.text).join(" ").slice(0, 200);
-    const seenMemSet = convId ? getSeenMemSet(convId) : null;
-    const rawMems = await searchMemoriesHybrid({
-      query: queryText,
-      allowedScopes: memScopes,
-      limit: Math.max(16, budgets.maxMemoriesPerTurn * 4),
-      strictMatch: !includePersona,
-      excludeDiary: true,
-      touch: false,
-    });
-    const mems = rawMems
-      .filter((m) => {
-        if (seenMemSet && seenMemSet.has(m.id)) return false;
-        if (isSelfMemoryCandidate(m, { selfId, cfg: currentCfg })) return false;
-        const scopeUidMatch = String(m.scope || "").match(/^(?:user|private):(\d{5,15})$/);
-        const targetUid = String(m.about_qq || (scopeUidMatch ? scopeUidMatch[1] : "")).trim();
-        if (targetUid) {
-          if (activeIds.has(targetUid)) return true;
-          const targetName = String(m.about_name || "").trim();
-          if (targetName.length >= 2 && fullTurnText.includes(targetName)) return true;
-          return false;
-        }
-        return true;
-      })
-      .slice(0, budgets.maxMemoriesPerTurn);
-    if (mems.length > 0) {
-      for (const m of mems) seenMemIds.push(m.id);
-      touchMemories(seenMemIds);
-      const compact = mems.map((m) => `${m.subject ? m.subject + ":" : ""}${truncateText(m.content, 96)}`).join(" | ");
-      lines.push(`[MEMORIES] ${compact}`);
-    }
-  } catch {}
-
-  return { text: lines.join("\n"), seenLogIds, seenMemIds, seenProfiles };
 }
 
 async function replyCommandOutput(evt, text) {
@@ -1709,576 +1276,62 @@ async function resolveStealImageSource(evt, cfg, replyToId) {
   return "";
 }
 
-function formatQuotaResetTime(isoText) {
-  const s = String(isoText || "").trim();
-  if (!s) return "";
-  const dt = new Date(s);
-  if (Number.isNaN(dt.getTime())) return s;
-  const partsOf = (d) => {
-    const map = {};
-    for (const p of new Intl.DateTimeFormat("zh-CN", {
-      timeZone: "Asia/Shanghai",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    }).formatToParts(d)) {
-      map[p.type] = p.value;
-    }
-    return map;
-  };
-  const nowP = partsOf(new Date());
-  const tgtP = partsOf(dt);
-  const hm = `${tgtP.hour}:${tgtP.minute}`;
-  if (nowP.year === tgtP.year && nowP.month === tgtP.month && nowP.day === tgtP.day) {
-    return `今天 ${hm} 重置`;
-  }
-  const tomorrow = new Date(Date.now() + 86400_000);
-  const tomP = partsOf(tomorrow);
-  if (tomP.year === tgtP.year && tomP.month === tgtP.month && tomP.day === tgtP.day) {
-    return `明天 ${hm} 重置`;
-  }
-  return `${tgtP.month}-${tgtP.day} ${hm} 重置`;
-}
+const gatewayReports = createGatewayReports({
+  execFileAsync,
+  resolveAgyBinary,
+  isAcpBackend,
+  getAcpClient,
+  getOwnerAcpClient: () => ownerAcpClient,
+  setOwnerAcpClient: (v) => { ownerAcpClient = v; },
+  getChatAcpClient: () => chatAcpClient,
+  setChatAcpClient: (v) => { chatAcpClient = v; },
+  buildAcpMcpServers,
+  enqueueChat,
+  abortChatInFlight,
+  getOwnerPrivateChatKey,
+  getTrackedChatContextTokens,
+  listActiveMutedGroups,
+  getActiveWs: () => activeWs,
+  getNextProactiveAt: () => nextProactiveAt,
+  activeChatRuns,
+  chatQueues,
+  groupBuffers,
+  privateBuffers,
+  log,
+});
 
-function formatQuotaOutput(raw) {
-  const lines = String(raw || "")
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (lines.length === 0) return "";
-
-  const mapModelGroup = (name) => {
-    const low = name.toLowerCase();
-    if (low === "gemini models") return "Gemini 模型";
-    if (low === "claude and gpt models") return "Claude / GPT 模型";
-    return name.replace(/\bmodels\b/gi, "模型").replace(/\band\b/gi, "/").trim();
-  };
-
-  const mapMetric = (metric) => {
-    const low = metric.toLowerCase();
-    if (low.includes("five hour") || low.includes("5-hour") || low.includes("5 hour")) {
-      return { label: "5小时剩余", order: 1 };
-    }
-    if (low.includes("daily") || low.includes("day")) {
-      return { label: "今日剩余", order: 2 };
-    }
-    if (low.includes("weekly") || low.includes("week")) {
-      return { label: "本周剩余", order: 3 };
-    }
-    if (low.includes("monthly") || low.includes("month")) {
-      return { label: "本月剩余", order: 4 };
-    }
-    const translated = metric
-      .replace(/limit\s+remaining/gi, "限额剩余")
-      .replace(/remaining/gi, "剩余")
-      .replace(/limit/gi, "限额")
-      .trim();
-    return { label: translated || metric, order: 9 };
-  };
-
-  const groups = new Map();
-  const fallbackLines = [];
-
-  for (const line of lines) {
-    const cols = line.includes("\t")
-      ? line.split("\t").map((c) => c.trim())
-      : line.split(/\s{2,}/).map((c) => c.trim());
-    if (cols.length >= 3) {
-      const groupName = mapModelGroup(cols[0]);
-      const { label, order } = mapMetric(cols[1]);
-      const value = cols[2];
-      const resetText = formatQuotaResetTime(cols[3] || "");
-      if (!groups.has(groupName)) groups.set(groupName, []);
-      groups.get(groupName).push({ label, order, value, resetText });
-    } else {
-      fallbackLines.push(line);
-    }
-  }
-
-  if (groups.size === 0) {
-    return `📈 模型剩余额度\n${fallbackLines.join("\n")}`;
-  }
-
-  const out = ["📈 模型剩余额度"];
-  for (const [groupName, items] of groups.entries()) {
-    items.sort((a, b) => a.order - b.order);
-    out.push(`【${groupName}】`);
-    for (const item of items) {
-      const resetPart = item.resetText ? `（${item.resetText}）` : "";
-      out.push(`· ${item.label}：${item.value}${resetPart}`);
-    }
-  }
-  if (fallbackLines.length > 0) {
-    out.push(...fallbackLines);
-  }
-  return out.join("\n");
-}
-
-async function handleOwnerSlashCommand(evt, text, cfg, { replyToId = null, images = [] } = {}) {
-  const trimmed = String(text || "")
-    .replace(/\[(?:图片|商城表情|表情)(?::[^\]]+)?\]/g, "")
-    .replace(new RegExp(`@${selfId}\\s*`, "g"), "")
-    .trim();
-  if (!trimmed.startsWith("/")) return false;
-  const parts = trimmed.split(/\s+/);
-  const cmd = parts[0].toLowerCase();
-  const arg = parts.slice(1).join(" ").trim();
-
-  if (cmd === "/收图" || cmd === "/偷图") {
-    const targetUrl = await resolveStealImageSource(evt, cfg, replyToId);
-    if (!targetUrl) {
-      await replyCommandOutput(evt, "请引用回复一条带表情/图片的消息发送 `/偷图` 或 `/偷图 标签`（也可附带图片发送）。");
-      return true;
-    }
-    const chatKey = evt.message_type === "group" && evt.group_id ? `group:${evt.group_id}` : `private:${evt.user_id}`;
-    const senderId = String(evt.user_id || "");
-    if (!arg) {
-      const pendingKey = `${chatKey}:${senderId}`;
-      pendingStealStickers.set(pendingKey, {
-        url: targetUrl,
-        chatKey,
-        expiresAt: Date.now() + 2 * 60 * 1000,
-      });
-      const { builtinTags, extraCustom } = listAvailableStickerTags();
-      const lines = [
-        "已抓到这张图啦！请直接回复要打的标签（多个标签用空格隔开，2分钟内有效，回「取消」放弃）：",
-        `常用情绪标签：${builtinTags.join("、")}`,
-      ];
-      if (extraCustom.length > 0) {
-        lines.push(`已有自定义标签：${extraCustom.join("、")}`);
-      }
-      await replyCommandOutput(evt, lines.join("\n"));
-      return true;
-    }
-    try {
-      const saved = await stealStickerFromUrl({
-        url: targetUrl,
-        tags: arg,
-        note: `主人收录 ${arg}`,
-        sourceChat: chatKey,
-      });
-      await replyCommandOutput(
-        evt,
-        saved.existed
-          ? `这张表情已经在库里啦，已补充标签：${saved.tags}`
-          : `已收图到本地表情库喵！标签：${saved.tags}`,
-      );
-    } catch (err) {
-      await replyCommandOutput(evt, `收图失败：${err?.message || err}`);
-    }
-    return true;
-  }
-  if (cmd === "/偷图标签" || cmd === "/收图标签" || cmd === "/偷图列表" || cmd === "/收图列表") {
-    const { total, tags } = summarizeCustomStickerTags();
-    if (total === 0) {
-      await replyCommandOutput(evt, "还没有收录任何自定义表情喵~ 引用图片发 `/收图 标签` 就能收图啦。");
-      return true;
-    }
-    const tagStr = tags.length > 0
-      ? tags.map((t) => `${t.tag}(${t.count})`).join("、")
-      : "暂无标签";
-    await replyCommandOutput(evt, `已收录自定义表情共 ${total} 张：\n${tagStr}`);
-    return true;
-  }
-  if (cmd === "/早报") {
-    const brief = await buildMorningBrief(cfg);
-    await replyCommandOutput(evt, brief);
-    return true;
-  }
-
-  if (cmd === "/status") {
-    await replyCommandOutput(
-      evt,
-      `状态: ${cfg.paused ? "已暂停" : "运行中"} | 试运行: ${cfg.dryRun ? "开" : "关"} | 人设: ${cfg.activePersona}`,
-    );
-    return true;
-  }
-  if (cmd === "/pause" || cmd === "/silent") {
-    saveConfig({ ...cfg, paused: true });
-    await replyCommandOutput(evt, "已进入静音暂停状态（指令仍可用）。");
-    return true;
-  }
-  if (cmd === "/resume" || cmd === "/active") {
-    saveConfig({ ...cfg, paused: false });
-    await replyCommandOutput(evt, "已恢复运行。");
-    return true;
-  }
-  if (cmd === "/dryrun") {
-    const next = arg === "off" || arg === "false" ? false : true;
-    saveConfig({ ...cfg, dryRun: next });
-    await replyCommandOutput(evt, `试运行模式已${next ? "开启" : "关闭"}。`);
-    return true;
-  }
-  if (cmd === "/persona" && arg) {
-    const p = getPersona(arg);
-    if (!p) {
-      await replyCommandOutput(evt, `未找到人设卡: ${arg}`);
-    } else {
-      saveConfig({ ...cfg, activePersona: p.id });
-      try { syncCatWorkspace(p); } catch {}
-      await replyCommandOutput(evt, `已切换人设卡为: ${p.name} (${p.id})，已同步至系统提示词`);
-    }
-    return true;
-  }
-  if (cmd === "/blacklist" || cmd === "/黑名单") {
-    const list = listBlockedUsers();
-    if (list.length === 0) {
-      await replyCommandOutput(evt, "当前黑名单为空。");
-    } else {
-      const lines = list.slice(0, 20).map((u) => `- ${u.userId} [${u.category === "manual" ? "手动" : u.category}]${u.reason ? ` ${u.reason}` : ""}`);
-      await replyCommandOutput(evt, `黑名单（共 ${list.length} 人，解封请用 /解封 <QQ>）：\n${lines.join("\n")}`);
-    }
-    return true;
-  }
-  if (cmd === "/ban" || cmd === "/拉黑") {
-    let targetQQ = (arg.match(/\d{5,15}/) || [])[0] || "";
-    if (!targetQQ && replyToId) {
-      try {
-        const conn = resolveOneBotConnection(cfg);
-        const orig = await getMsg(conn, replyToId);
-        const uid = String(orig?.sender?.user_id || orig?.user_id || "").trim();
-        if (/^\d{5,15}$/.test(uid)) targetQQ = uid;
-      } catch {}
-    }
-    if (!targetQQ) {
-      await replyCommandOutput(evt, "请发送 `/拉黑 <QQ号>`，或直接引用对方消息回复 `/拉黑`。");
-      return true;
-    }
-    if ((cfg.ownerQQ && targetQQ === String(cfg.ownerQQ)) || (selfId && targetQQ === String(selfId))) {
-      await replyCommandOutput(evt, "不能拉黑主人或机器人自己喵~");
-      return true;
-    }
-    const reasonText = arg.replace(targetQQ, "").replace(/^[@\s]+/, "").trim() || "主人手动拉黑";
-    blockUser(targetQQ, { category: "manual", reason: reasonText });
-    await replyCommandOutput(evt, `已将 ${targetQQ} 加入静默黑名单（以后不再看、不记、不回他的消息）。解封请用 /解封 ${targetQQ}`);
-    return true;
-  }
-  if (cmd === "/unban" || cmd === "/解封" || cmd === "/解除拉黑") {
-    let targetQQ = (arg.match(/\d{5,15}/) || [])[0] || "";
-    if (!targetQQ && replyToId) {
-      try {
-        const conn = resolveOneBotConnection(cfg);
-        const orig = await getMsg(conn, replyToId);
-        const uid = String(orig?.sender?.user_id || orig?.user_id || "").trim();
-        if (/^\d{5,15}$/.test(uid)) targetQQ = uid;
-      } catch {}
-    }
-    if (!targetQQ) {
-      await replyCommandOutput(evt, "请发送 `/解封 <QQ号>`，或引用对方消息回复 `/解封`。");
-      return true;
-    }
-    const ok = unblockUser(targetQQ);
-    await replyCommandOutput(evt, ok ? `已解除 ${targetQQ} 的黑名单限制。` : `黑名单里没有找到 ${targetQQ}。`);
-    return true;
-  }
-  if (cmd === "/model" && arg) {
-    const parts = arg.split(/\s+/);
-    const targetKey = evt.message_type === "group" && evt.group_id
-      ? `group:${evt.group_id}`
-      : getOwnerPrivateChatKey(evt.user_id, Boolean(cfg.ownerQQ && String(evt.user_id) === String(cfg.ownerQQ)));
-    if (parts[0] === "global" && parts[1]) {
-      const fam = normalizeModelFamily(parts[1]);
-      const patch = { modelFamily: fam };
-      if (parts[2]) patch.thinkingLevel = parts[2];
-      manualTierLocks.delete(targetKey);
-      onceTierHints.delete(targetKey);
-      const updated = saveConfig({ ...cfg, ...patch });
-      await replyCommandOutput(evt, `已切换全局默认模型为: ${updated.modelFamily} (${updated.thinkingLevel}) -> ${resolveModelId(updated)}`);
-      return true;
-    }
-    if (parts[0] === "default" || parts[0] === "reset") {
-      const chatModels = { ...(cfg.chatModels || {}) };
-      delete chatModels[targetKey];
-      manualTierLocks.delete(targetKey);
-      onceTierHints.delete(targetKey);
-      const updated = saveConfig({ ...cfg, chatModels });
-      await replyCommandOutput(evt, `当前会话（${targetKey}）已恢复跟随全局模型：${resolveModelId(updated)}`);
-      return true;
-    }
-    const [rawFam, lvl] = parts;
-    const fam = normalizeModelFamily(rawFam);
-    const resolved = resolveModelId({ ...cfg, modelFamily: fam, thinkingLevel: lvl || cfg.thinkingLevel });
-    const chatModels = { ...(cfg.chatModels || {}), [targetKey]: resolved };
-    manualTierLocks.delete(targetKey);
-    onceTierHints.delete(targetKey);
-    saveConfig({ ...cfg, chatModels });
-    await replyCommandOutput(evt, `已为当前会话（${targetKey}）单独切换模型为: ${resolved}（不影响其他会话；发 /model default 恢复全局）`);
-    return true;
-  }
-  if (cmd === "/think" || cmd === "/tier") {
-    if (evt.message_type === "group") {
-      await replyCommandOutput(evt, "思考档位自动路由和 /think 锁档目前仅对主人私聊生效喵~（群聊切模型请用 /model）");
-      return true;
-    }
-    const targetKey = getOwnerPrivateChatKey(evt.user_id, Boolean(cfg.ownerQQ && String(evt.user_id) === String(cfg.ownerQQ)));
-    const sub = String(arg || "").trim().toLowerCase();
-    if (!sub || sub === "status") {
-      const enabled = cfg.autoThinkingRouter !== false;
-      const lock = manualTierLocks.get(targetKey);
-      const last = lastRoutedTier.get(targetKey);
-      const lines = [
-        `思考档位路由状态（${targetKey}）：`,
-        `· 自动前置路由：${enabled ? "开启" : "关闭"}`,
-        `· 手动锁档：${lock ? lock.tier : "无（自动）"}`,
-        `· 基准模型：${resolveChatModelId(cfg, targetKey)}`,
-      ];
-      if (last) {
-        lines.push(`· 上轮结果：${last.tier} -> ${last.model}（${last.source}: ${last.reason}）`);
-      }
-      lines.push("用法：/think auto | low | medium | high | on | off");
-      await replyCommandOutput(evt, lines.join("\n"));
-      return true;
-    }
-    if (sub === "auto" || sub === "default" || sub === "unlock") {
-      manualTierLocks.delete(targetKey);
-      onceTierHints.delete(targetKey);
-      await replyCommandOutput(evt, `已解除 ${targetKey} 的手动锁档，恢复自动前置路由喵~`);
-      return true;
-    }
-    if (sub === "on" || sub === "enable") {
-      saveConfig({ ...cfg, autoThinkingRouter: true });
-      await replyCommandOutput(evt, "已开启主人私聊自动思考档位前置路由喵~");
-      return true;
-    }
-    if (sub === "off" || sub === "disable") {
-      saveConfig({ ...cfg, autoThinkingRouter: false });
-      await replyCommandOutput(evt, "已关闭自动思考档位前置路由（将固定使用当前基准模型）。");
-      return true;
-    }
-    if (sub === "low" || sub === "medium" || sub === "high") {
-      manualTierLocks.set(targetKey, { tier: sub, lockedAt: Date.now() });
-      onceTierHints.delete(targetKey);
-      const nextModel = applyTierToModelId(resolveChatModelId(cfg, targetKey), sub, cfg);
-      await replyCommandOutput(evt, `已手动锁定 ${targetKey} 思考档位为 ${sub}（${nextModel}）；发 /think auto 恢复自动路由喵~`);
-      return true;
-    }
-    await replyCommandOutput(evt, "用法：/think [status|auto|low|medium|high|on|off]");
-    return true;
-  }
-  if (cmd === "/记忆" || cmd === "/memories") {
-    const pageSize = 15;
-    const page = Math.max(1, parseInt(arg || "1", 10) || 1);
-    const offset = (page - 1) * pageSize;
-    const { total, memories } = listMemories({ limit: pageSize, offset });
-    if (total === 0) {
-      await replyCommandOutput(evt, "当前还没有保存任何记忆。");
-      return true;
-    }
-    const totalPages = Math.max(1, Math.ceil(total / pageSize));
-    if (memories.length === 0) {
-      await replyCommandOutput(evt, `第 ${page} 页没有记忆（共 ${total} 条，总计 ${totalPages} 页）。`);
-      return true;
-    }
-    const tierNames = { 0: "永久", 1: "琐碎", 2: "一般", 3: "重要", 4: "短暂", 5: "小事" };
-    const groupOrder = (scope) => {
-      if (scope.startsWith("private:")) return 0;
-      if (scope.startsWith("group:")) return 1;
-      if (scope.startsWith("user:")) return 2;
-      return 3;
-    };
-    const formatScopeHeading = (scope, items) => {
-      if (scope.startsWith("private:")) {
-        const qq = scope.slice(8);
-        const prof = getUserProfile(qq);
-        const isBoss = cfg.ownerQQ && qq === String(cfg.ownerQQ);
-        const name = prof?.nickname || items.find((x) => x.about_name)?.about_name || "";
-        return isBoss ? `【私聊 · 老大(${qq})】` : `【私聊 · ${name ? `${name}(${qq})` : qq}】`;
-      }
-      if (scope.startsWith("group:")) {
-        return `【群聊 · ${scope.slice(6)}】`;
-      }
-      if (scope.startsWith("user:")) {
-        const qq = scope.slice(5);
-        const prof = getUserProfile(qq);
-        const name = prof?.nickname || items.find((x) => x.about_name)?.about_name || "";
-        return `【人物 · ${name ? `${name}(${qq})` : qq}】`;
-      }
-      return "【全局记忆】";
-    };
-    const buckets = new Map();
-    for (const m of memories) {
-      const sc = String(m.scope || "global");
-      if (!buckets.has(sc)) buckets.set(sc, []);
-      buckets.get(sc).push(m);
-    }
-    const sortedScopes = [...buckets.keys()].sort((a, b) => groupOrder(a) - groupOrder(b) || a.localeCompare(b));
-    const sections = [];
-    for (const sc of sortedScopes) {
-      const list = buckets.get(sc);
-      const heading = formatScopeHeading(sc, list);
-      const rows = list.map((m) => {
-        const person = m.about_name || (m.about_qq ? `QQ:${m.about_qq}` : "") || m.subject || "";
-        const personTag = person ? `${person}: ` : "";
-        const tName = tierNames[m.tier] || `T${m.tier}`;
-        const body = safeTruncate(String(m.content || "").replace(/\s+/g, " "), 55);
-        return `  #${m.id} [${tName}] ${personTag}${body}`;
-      });
-      sections.push(`${heading}\n${rows.join("\n")}`);
-    }
-    await replyCommandOutput(evt, `记忆列表（第 ${page}/${totalPages} 页，共 ${total} 条）：\n${sections.join("\n")}`);
-    return true;
-  }
-  if (cmd === "/token" || cmd === "/tokens" || cmd === "/用量") {
-    const arg = String(parts[1] || "24h").trim().toLowerCase();
-    let rangeHours = 24;
-    let rangeLabel = "最近 24 小时";
-    if (arg === "7d" || arg === "7" || arg === "168" || arg === "week") {
-      rangeHours = 168;
-      rangeLabel = "最近 7 天";
-    } else if (arg === "30d" || arg === "30" || arg === "720" || arg === "month") {
-      rangeHours = 720;
-      rangeLabel = "最近 30 天";
-    } else if (arg === "all" || arg === "0" || arg === "全部") {
-      rangeHours = 0;
-      rangeLabel = "全部时间";
-    }
-    const fmtTok = (n) => {
-      const v = Number(n) || 0;
-      if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
-      if (v >= 10_000) return `${(v / 1000).toFixed(1)}k`;
-      if (v >= 1_000) return `${(v / 1000).toFixed(2)}k`;
-      return String(v);
-    };
-    const isGroupCmd = evt.message_type === "group" && Boolean(evt.group_id);
-    const scopeChatKey = isGroupCmd ? `group:${evt.group_id}` : "";
-    const stats = getTokenUsageStats({ rangeHours, chatKey: scopeChatKey });
-    const s = stats.summary || {};
-    const curModel = resolveModelId(cfg);
-    const scopeTitle = isGroupCmd ? `本群 · ${rangeLabel}` : rangeLabel;
-    if (!s.calls) {
-      await replyCommandOutput(evt, `📊 Token 用量（${scopeTitle}）\n当前模型：${curModel}\n暂无消耗记录。`);
-      return true;
-    }
-    const lines = [
-      `📊 Token 用量（${scopeTitle}）`,
-      `当前模型：${curModel}`,
-      `总消耗：${fmtTok(s.totalTokens)}（${s.calls} 次调用${s.estimatedCalls > 0 ? `，含 ${s.estimatedCalls} 次估算` : ""}）`,
-      `KV Cache 命中率：${s.cacheHitRate}%（命中 ${fmtTok(s.cachedReadTokens)}）`,
-      `输入 / 输出 / 思考：${fmtTok(s.inputTokens)} / ${fmtTok(s.outputTokens)} / ${fmtTok(s.thoughtTokens)}（思考占比 ${s.thoughtRatio}%）`,
-      `有效回复：${fmtTok(s.replyTokens)}（${s.replyCalls} 次） | 沉默(NO_REPLY)：${s.silentRatio}%（${fmtTok(s.silentTokens)} · ${s.silentCalls} 次）`,
-    ];
-    if (!isGroupCmd && stats.byChat?.length > 0) {
-      lines.push("— 分会话 Top5 —");
-      for (const c of stats.byChat.slice(0, 5)) {
-        lines.push(`· ${c.chatKey}: ${fmtTok(c.totalTokens)} (${c.calls}次, 缓存${c.cacheHitRate}%, 沉默${c.silentRatio}%)`);
-      }
-    }
-    await replyCommandOutput(evt, lines.join("\n"));
-    return true;
-  }
-  if (cmd === "/help" || cmd === "/帮助") {
-    const helpLines = [
-      "📖 主人可用指令列表：",
-      "· /help | /帮助 — 查看本指令列表",
-      "· /status — 查看机器人运行状态",
-      "· /额度 | /quota — 查询模型剩余额度（不花 token）",
-      "· /token | /用量 [24h|7d|30d|all] — 查看 Token 消耗统计",
-      "· /model <模型> — 切换当前模型",
-      "· /persona <人设> — 切换人设",
-      "· /reset | /老吴 — 重置当前会话上下文",
-      "· /记忆 | /memories — 查看记忆",
-      "· /整理记忆 | /distill — 手动触发记忆整理",
-      "· /早报 — 手动触发早报",
-      "· /收图 | /偷图 | /收图列表 — 表情包收藏与标签查看",
-      "· /pause | /resume | /dryrun — 暂停 / 恢复 / 演练模式",
-      "· /重启 | /restart — 重启网关服务",
-      "· /黑名单 | /拉黑 | /解封 — 黑名单管理",
-    ];
-    await replyCommandOutput(evt, helpLines.join("\n"));
-    return true;
-  }
-  if (cmd === "/重启" || cmd === "/restart") {
-    await replyCommandOutput(evt, "🔄 收到！正在重启网关服务，稍等几秒就好~");
-    setTimeout(() => {
-      try {
-        const startScript = "/opt/hepcat-bot/start-acp.sh";
-        const logPath = "/root/logs/hepcat.log";
-        fs.mkdirSync(path.dirname(logPath), { recursive: true });
-        const cmdStr = fs.existsSync(startScript)
-          ? `sleep 1; exec "${startScript}" >> "${logPath}" 2>&1`
-          : `sleep 1; exec "${process.execPath}" "${fileURLToPath(import.meta.url)}" >> "${logPath}" 2>&1`;
-        const child = spawn("/bin/bash", ["-c", cmdStr], {
-          detached: true,
-          stdio: "ignore",
-          env: process.env,
-        });
-        child.unref();
-      } catch (err) {
-        log(`restart spawn failed: ${err?.message || String(err)}`);
-      }
-      process.exit(0);
-    }, 600);
-    return true;
-  }
-  if (cmd === "/额度" || cmd === "/quota") {
-    try {
-      const { stdout, stderr } = await promisify(execFile)("agy", ["-p", "/quota"], {
-        timeout: 30000,
-        env: { ...process.env, PATH: "/usr/local/bin:/usr/bin:/bin" },
-      });
-      const raw = String(stdout || stderr || "").trim();
-      const formatted = raw ? formatQuotaOutput(raw) : "";
-      await replyCommandOutput(evt, formatted || "未获取到额度信息，请稍后再试。");
-    } catch (err) {
-      await replyCommandOutput(evt, `查询额度失败：${err?.message || String(err)}`);
-    }
-    return true;
-  }
-  if (cmd === "/整理记忆" || cmd === "/distill") {
-    if (!isMemoryDistillReady(cfg)) {
-      await replyCommandOutput(evt, "DeepSeek 后台记忆整理未就绪：请先在面板配置 DeepSeek 外审 API 并开启「启用 DeepSeek 后台记忆整理」。");
-      return true;
-    }
-    const res = await runMemoryDistillCycle(cfg, { selfId, force: true, log });
-    if (!res.ok) {
-      await replyCommandOutput(evt, `记忆整理跳过：${res.reason}`);
-      return true;
-    }
-    if (res.results.length === 0) {
-      await replyCommandOutput(evt, "当前没有足够的未整理新聊天记录。");
-      return true;
-    }
-    const summary = res.results
-      .map((r) => `${r.chatKey}: 处理${r.processed}条 -> 新增${r.saved}条记忆 / 淘汰${r.superseded}条 / 画像${r.profiles}个`)
-      .join("\n");
-    await replyCommandOutput(evt, `DeepSeek 记忆整理完成：\n${summary}`);
-    return true;
-  }
-  if (cmd === "/reset" || cmd === "/老吴") {
-    const targetKey = evt.message_type === "group" && evt.group_id
-      ? `group:${evt.group_id}`
-      : getOwnerPrivateChatKey(evt.user_id, Boolean(cfg.ownerQQ && String(evt.user_id) === String(cfg.ownerQQ)));
-    const oldConvId = getChatSession(targetKey)?.conversationId;
-    const deleted = deleteChatSession(targetKey);
-    onceTierHints.delete(targetKey);
-    lastRoutedTier.delete(targetKey);
-    abortChatInFlight(targetKey);
-    if (oldConvId) {
-      cleanupOldConversation(oldConvId).catch(() => {});
-    }
-    if (evt.message_type === "group" && evt.group_id) {
-      const gid = String(evt.group_id);
-      if (groupTimers.has(gid)) {
-        clearTimeout(groupTimers.get(gid));
-        groupTimers.delete(gid);
-      }
-      groupBuffers.delete(gid);
-      groupFollowUpState.delete(gid);
-      groupChimeInState.delete(gid);
-    }
-    await replyCommandOutput(
-      evt,
-      deleted
-        ? `已重置当前会话（${targetKey}），下一条消息会开启全新对话（长期记忆保留）。`
-        : `当前会话（${targetKey}）本就是空的，下一条消息会直接开新对话。`,
-    );
-    return true;
-  }
-  return false;
-}
+const handleOwnerSlashCommand = createOwnerSlashCommandHandler({
+  execFileAsync,
+  gatewayEntryPath: fileURLToPath(import.meta.url),
+  getSelfId: () => selfId,
+  getOwnerAcpClient: () => ownerAcpClient,
+  getChatAcpClient: () => chatAcpClient,
+  resolveAgyBinary,
+  resolveStealImageSource,
+  replyCommandOutput,
+  getOwnerPrivateMode,
+  getOwnerPrivateChatKey,
+  isGroupMuted,
+  listActiveMutedGroups,
+  abortChatInFlight,
+  cleanupOldConversation,
+  applyTierToModelId,
+  resolveChatModelId,
+  isAutoRouterModel,
+  activeChatRuns,
+  chatQueues,
+  groupTimers,
+  groupBuffers,
+  groupMutedUntil,
+  groupFollowUpState,
+  groupChimeInState,
+  pendingStealStickers,
+  manualTierLocks,
+  onceTierHints,
+  lastRoutedTier,
+  log,
+  reports: gatewayReports,
+});
 
 async function flushGroupBuffer(groupId) {
   groupTimers.delete(groupId);
@@ -2291,7 +1344,7 @@ async function flushGroupBuffer(groupId) {
   if (items.length === 0) return;
 
   const cfg = loadConfig();
-  if (cfg.paused) return;
+  if (cfg.paused || isGroupMuted(groupId)) return;
   const budgets = resolveContextBudgets(cfg);
   const followUpMax = Math.max(0, Math.min(10, Math.round(Number(cfg.groupFollowUpReplies) || 0)));
   const hasExplicitTrigger = items.some(
@@ -2346,8 +1399,8 @@ async function flushGroupBuffer(groupId) {
     })
     .map((m) => {
       if (m.mentionedSelf) return m;
-      const stripped = String(m.text || "").replace(/\[图片(?::[^\]]*)?\]/g, "").replace(/\s+/g, " ").trim();
-      return { ...m, text: stripped, images: [] };
+      const stripped = String(m.text || "").replace(/\[(?:图片|视频)(?::[^\]]*)?\]/g, "").replace(/\s+/g, " ").trim();
+      return { ...m, text: stripped, images: [], videos: [] };
     })
     .filter((m) => m.mentionedSelf || Boolean(m.text));
   if (trimmedItems.length === 0) return;
@@ -2384,69 +1437,12 @@ async function flushGroupBuffer(groupId) {
     return;
   }
 
-  // DeepSeek smart chime-in / follow-up / name-only-mention gate (0 main-LLM token cost when skipping unrelated chatter)
-  const hasAtMention = trimmedItems.some((m) => m.mentionedSelf);
-  const hasOwnerNameMention = Boolean(cfg.ownerQQ && cfg.botName && trimmedItems.some((m) => String(m.senderId) === String(cfg.ownerQQ) && m.text.includes(cfg.botName)));
-  const isNameOnlyTrigger = hasExplicitTrigger && !hasAtMention && !hasOwnerNameMention;
-  if ((isChimeInTurn || isFollowUpTurn || isNameOnlyTrigger) && cfg.smartChimeInFilter !== false) {
-    const rawPreview = trimmedItems.map((m) => `${m.senderName}: ${m.text}`).join("\n");
-    const preview = isNameOnlyTrigger
-      ? `[提示: 消息仅提到了机器人名字「${cfg.botName}」但未@，请判断对方是在直接对机器人说话，还是只是在跟别人聊起/吐槽机器人]\n${rawPreview}`
-      : rawPreview;
-    const gate = await shouldChimeInWithDeepSeek(preview, cfg);
-    if (gate.checked && !gate.chimeIn) {
-      const kind = isFollowUpTurn ? "follow-up" : (isNameOnlyTrigger ? "name-mention" : "chime-in");
-      log(`DeepSeek ${kind} filter skipped group:${groupId} (${gate.reason})`);
-      return;
-    }
-  }
-
   const chatKey = `group:${groupId}`;
   const isOwnerOnly = Boolean(cfg.ownerQQ && trimmedItems.every((m) => String(m.senderId) === cfg.ownerQQ));
 
   // Prefer explicit @mention over casual botName keyword match so casual mentions don't hijack quote targets
   const explicitMention = [...trimmedItems].reverse().find((m) => m.mentionedSelf);
-  const lastTrigger = explicitMention
-    || [...trimmedItems].reverse().find((m) => cfg.botName && m.text.includes(cfg.botName))
-    || trimmedItems[trimmedItems.length - 1];
-  const { extraContext, quotedText, imagePaths } = await resolveExtraContext(trimmedItems, cfg, { isGroup: true, isOwnerPrivate: false });
-
-  // Layer 2: Optional DeepSeek / OpenAI-compatible multimodal semantic safety audit (text + quoted + forwards + images)
-  if (!isOwnerOnly && isSafetyAuditReady(cfg)) {
-    const nonOwnerLines = trimmedItems
-      .filter((m) => !cfg.ownerQQ || String(m.senderId) !== String(cfg.ownerQQ))
-      .map((m) => `${m.senderName}(${m.senderId}): ${m.text}`)
-      .join("\n");
-    const auditInput = quotedText ? `${nonOwnerLines}\n[QUOTED]\n${quotedText}` : nonOwnerLines;
-    const audit = await auditWithDeepSeek(auditInput, cfg, imagePaths);
-    if (audit.blocked) {
-      if (audit.category !== "audit_error") {
-        // Reset active Antigravity session for this group to purge any poisoned context
-        const oldSess = getChatSession(chatKey);
-        if (oldSess?.conversationId) {
-          cleanupOldConversation(oldSess.conversationId).catch(() => {});
-          deleteChatSession(chatKey);
-        }
-        const suspects = trimmedItems.filter((m) => !cfg.ownerQQ || String(m.senderId) !== String(cfg.ownerQQ));
-        try {
-          purgeChatLogMessages(
-            chatKey,
-            suspects.map((m) => m.messageId),
-            suspects.map((m) => m.senderId),
-          );
-        } catch {}
-        notifyOwnerSafetyAuditAlert(cfg, {
-          chatKey,
-          suspects,
-          category: audit.category,
-          reason: audit.reason,
-          preview: auditInput,
-        }).catch(() => {});
-      }
-      log(`DeepSeek audit blocked ${chatKey} (category=${audit.category}, reason=${audit.reason})`);
-      return;
-    }
-  }
+  const { extraContext, imagePaths, videoPaths } = await resolveExtraContext(trimmedItems, cfg, { isGroup: true, isOwnerPrivate: false });
   for (const m of trimmedItems) {
     if (m.messageId) seenMsgIds.add(String(m.messageId));
   }
@@ -2497,7 +1493,7 @@ async function flushGroupBuffer(groupId) {
         atUserId: undefined,
         batchItems: trimmedItems,
       },
-      { isRestricted: !isOwnerOnly, source: isFollowUpTurn ? "follow_up" : (isChimeInTurn ? "chime_in" : "chat"), imagePaths },
+      { isRestricted: !isOwnerOnly, source: isFollowUpTurn ? "follow_up" : (isChimeInTurn ? "chime_in" : "chat"), imagePaths, videoPaths },
     );
     if (cfg.requireMentionInGroup) {
       if (dispatchRes?.replied && nextFollowUpRemaining > 0) {
@@ -2544,32 +1540,6 @@ function enqueuePrivateBufferedItem(senderId, item, cfg) {
       const { extraContext, quotedText, imagePaths, videoPaths } = allPokes
         ? { extraContext: "", quotedText: "", imagePaths: [], videoPaths: [] }
         : await resolveExtraContext(items, latestCfg, { isGroup: false, isOwnerPrivate: latestIsOwner });
-      if (!latestIsOwner && !allPokes && isSafetyAuditReady(latestCfg)) {
-        const combinedText = items.map((it) => it.text).filter(Boolean).join("\n");
-        const auditInput = quotedText ? `${combinedText}\n[QUOTED]\n${quotedText}` : combinedText;
-        const audit = await auditWithDeepSeek(auditInput, latestCfg, imagePaths);
-        if (audit.blocked) {
-          if (audit.category !== "audit_error") {
-            const oldSess = getChatSession(pChatKey);
-            if (oldSess?.conversationId) {
-              cleanupOldConversation(oldSess.conversationId).catch(() => {});
-              deleteChatSession(pChatKey);
-            }
-            try {
-              purgeChatLogMessages(pChatKey, items.map((it) => it.messageId).filter(Boolean), [senderId]);
-            } catch {}
-            notifyOwnerSafetyAuditAlert(latestCfg, {
-              chatKey: pChatKey,
-              suspects: items.map((it) => ({ senderId: it.senderId, senderName: it.senderName, text: it.text })),
-              category: audit.category,
-              reason: audit.reason,
-              preview: auditInput,
-            }).catch(() => {});
-          }
-          log(`DeepSeek audit blocked ${pChatKey} (category=${audit.category}, reason=${audit.reason})`);
-          return;
-        }
-      }
       const routeItems = allPokes ? items : items.filter((it) => !it.isPoke);
       await dispatchToAntigravity(
         pChatKey,
@@ -2648,11 +1618,12 @@ async function handleOneBotEvent(evt) {
     const groupId = String(evt.group_id || "");
     const newUserId = String(evt.user_id || "");
     if (!groupId || !newUserId || (selfId && newUserId === selfId)) return;
-    if (!cfg.allowAllGroups && !cfg.allowedGroups.includes(groupId)) return;
+    if ((!cfg.allowAllGroups && !cfg.allowedGroups.includes(groupId)) || isGroupMuted(groupId)) return;
     const now = Date.now();
     const welcomeCdMs = Math.max(0, Number(cfg.welcomeCooldownSec ?? 5)) * 1000;
     if (welcomeCdMs > 0 && now - (welcomeCooldowns.get(groupId) || 0) < welcomeCdMs) return;
     welcomeCooldowns.set(groupId, now);
+    pruneTimedMap(welcomeCooldowns, 3600_000, 200);
     try {
       const conn = resolveOneBotConnection(cfg);
       const greets = [
@@ -2683,43 +1654,18 @@ async function handleOneBotEvent(evt) {
       if (!senderId || (selfId && senderId === selfId)) return;
       const isOwner = Boolean(cfg.ownerQQ && senderId === cfg.ownerQQ);
       if (groupId) {
-        if (!cfg.allowAllGroups && !cfg.allowedGroups.includes(groupId)) return;
+        if ((!cfg.allowAllGroups && !cfg.allowedGroups.includes(groupId)) || isGroupMuted(groupId)) return;
       } else if (!isOwner && !cfg.allowPrivateNonOwner) {
         return;
       }
       if (!isOwner && isBlockedUser(senderId)) return;
 
-      // Zero-token instant local poke-back or tsundere sticker
-      if (cfg.instantPokeBack !== false) {
-        if (cfg.dryRun) return;
-        const coolKey = `${groupId || "private"}:${senderId}`;
-        const now = Date.now();
-        const pokeCdMs = Math.max(0, Number(cfg.pokeCooldownSec ?? 10)) * 1000;
-        if (pokeCdMs > 0 && now - (pokeCooldowns.get(coolKey) || 0) < pokeCdMs) return;
-        pokeCooldowns.set(coolKey, now);
-        try {
-          const conn = resolveOneBotConnection(cfg);
-          const pokeProb = Math.max(0, Math.min(100, Number(cfg.pokeBackProbability ?? 65)));
-          const roll = Math.random() * 100;
-          if (roll < pokeProb) {
-            await sendPoke(conn, { userId: senderId, groupId: groupId || undefined });
-            log(`Instant local poke-back to ${coolKey}`);
-          } else {
-            const tags = ["傲娇", "嫌弃", "生气", "无语"];
-            const picked = pickStickerByTag(tags[Math.floor(Math.random() * tags.length)]);
-            if (picked?.url) {
-              if (groupId) await sendGroupMsg(conn, groupId, buildImageSegment(picked.url));
-              else await sendPrivateMsg(conn, senderId, buildImageSegment(picked.url));
-              log(`Instant local poke sticker to ${coolKey}`);
-            } else {
-              await sendPoke(conn, { userId: senderId, groupId: groupId || undefined });
-            }
-          }
-        } catch (err) {
-          log(`Instant poke-back failed for ${coolKey}:`, err?.message || String(err));
-        }
-        return;
-      }
+      const coolKey = `${groupId || "private"}:${senderId}`;
+      const now = Date.now();
+      const pokeCdMs = Math.max(0, Number(cfg.pokeCooldownSec ?? 10)) * 1000;
+      if (pokeCdMs > 0 && now - (pokeCooldowns.get(coolKey) || 0) < pokeCdMs) return;
+      pokeCooldowns.set(coolKey, now);
+      pruneTimedMap(pokeCooldowns, 3600_000, 500);
 
       const extractPokeText = (e) => {
         if (Array.isArray(e?.raw_info) && e.raw_info.length > 0) {
@@ -2783,6 +1729,10 @@ async function handleOneBotEvent(evt) {
   if (!text) return;
 
   const chatKey = evt.message_type === "group" && evt.group_id ? `group:${evt.group_id}` : `private:${senderId}`;
+  if (evt.message_id && isDuplicateInboundMessage(chatKey, evt.message_id)) {
+    log(`Ignored duplicate inbound message ${chatKey} msg=${evt.message_id}`);
+    return;
+  }
   const isAllowedSource = evt.message_type === "group" && evt.group_id
     ? (Boolean(cfg.allowAllGroups) || (cfg.allowedGroups || []).includes(String(evt.group_id)))
     : (isOwner || Boolean(cfg.allowPrivateNonOwner));
@@ -2814,8 +1764,9 @@ async function handleOneBotEvent(evt) {
   }
 
   // Handle natural memory privacy commands when addressed directly
+  const stripSelfMention = (s) => (selfId ? String(s || "").replace(new RegExp(`@${selfId}\\s*`, "g"), "") : String(s || "")).trim();
   if (isDirect) {
-    const memCmd = parseMemoryCommand(text.replace(new RegExp(`@${selfId}\\s*`, "g"), "").trim());
+    const memCmd = parseMemoryCommand(stripSelfMention(text));
     if (memCmd) {
       try {
         if (memCmd.action === "no_memory") {
@@ -2870,7 +1821,7 @@ async function handleOneBotEvent(evt) {
       if (Date.now() > pending.expiresAt) {
         pendingStealStickers.delete(pendingKey);
       } else {
-        const cleanTagInput = text.replace(new RegExp(`@${selfId}\\s*`, "g"), "").trim();
+        const cleanTagInput = stripSelfMention(text);
         if (cleanTagInput && !cleanTagInput.startsWith("/")) {
           pendingStealStickers.delete(pendingKey);
           if (/^(?:取消|算了|cancel)$/i.test(cleanTagInput)) {
@@ -2901,8 +1852,8 @@ async function handleOneBotEvent(evt) {
 
   if (cfg.paused) return;
 
-  // Public zero-token local utility commands (/天气, /倒计时)
-  const cleanCmdText = text.replace(new RegExp(`@${selfId}\\s*`, "g"), "").trim();
+  // Public zero-token local utility commands (/天气)
+  const cleanCmdText = stripSelfMention(text);
   const isAllowedChat = evt.message_type === "private"
     ? (isOwner || cfg.allowPrivateNonOwner)
     : (cfg.allowAllGroups || cfg.allowedGroups.includes(String(evt.group_id || "")));
@@ -2914,21 +1865,6 @@ async function handleOneBotEvent(evt) {
     } catch (err) {
       await replyCommandOutput(evt, `查不到 ${cityArg} 的天气喵：${err?.message || err}`);
     }
-    return;
-  }
-  if (isAllowedChat && /^\/(?:倒计时|周末|countdown)$/i.test(cleanCmdText)) {
-    await replyCommandOutput(evt, buildCountdownReport(cfg));
-    return;
-  }
-  if (evt.message_type === "private" && isOwner && /^\/(?:tasks|worklist)$/i.test(cleanCmdText)) {
-    const curMode = getOwnerPrivateMode(senderId) === "work" ? "工作模式" : "聊天模式";
-    const workRun = activeChatRuns.get(`private:${senderId}:work`);
-    const chatRun = activeChatRuns.get(`private:${senderId}`);
-    const fmt = (run) => run ? `运行中（已跑 ${Math.round((Date.now() - run.startedAt) / 1000)}s）` : "空闲";
-    await replyCommandOutput(
-      evt,
-      `当前模式：【${curMode}】\n· 工作会话：${fmt(workRun)}\n· 聊天会话：${fmt(chatRun)}`,
-    );
     return;
   }
   if (evt.message_type === "private" && isOwner && /^\/(?:切换|switch|mode)(?:\s+(\S+))?$/i.test(cleanCmdText)) {
@@ -2977,7 +1913,7 @@ async function handleOneBotEvent(evt) {
 
   if (evt.message_type === "group" && evt.group_id) {
     const groupId = String(evt.group_id);
-    if (!cfg.allowAllGroups && !cfg.allowedGroups.includes(groupId)) {
+    if ((!cfg.allowAllGroups && !cfg.allowedGroups.includes(groupId)) || isGroupMuted(groupId)) {
       return;
     }
     const list = groupBuffers.get(groupId) || [];
@@ -3001,148 +1937,32 @@ async function handleOneBotEvent(evt) {
   }
 }
 
-function isQuietHour(hour, startH, endH) {
-  if (startH === endH) return false;
-  if (startH < endH) return hour >= startH && hour < endH;
-  return hour >= startH || hour < endH;
-}
+const weeklyMemoryAuditor = createWeeklyMemoryAuditor({
+  isAcpBackend,
+  getAcpClient,
+  cleanupOldConversation,
+  reports: gatewayReports,
+  log,
+});
 
-async function checkProactiveTick() {
-  try {
-    const cfg = loadConfig();
-    if (!cfg.proactiveEnabled || cfg.paused || cfg.dryRun || !cfg.ownerQQ) return;
-    if (proactiveSentSinceOwner) return;
-
-    const now = Date.now();
-    const hour = new Date(now).getHours();
-    if (isQuietHour(hour, Number(cfg.proactiveQuietStart ?? 23), Number(cfg.proactiveQuietEnd ?? 8))) {
-      if (nextProactiveAt && now >= nextProactiveAt) {
-        nextProactiveAt = 0;
-      }
-      return;
-    }
-
-    const minIntervalMs = Math.max(10, Number(cfg.proactiveIntervalMin) || 120) * 60000;
-    if (!nextProactiveAt) {
-      if (now - lastOwnerActivityAt >= minIntervalMs) {
-        // Exited quiet hours or already past min interval: add a small random delay (5~60m)
-        nextProactiveAt = now + (5 + Math.floor(Math.random() * 55)) * 60000;
-      } else {
-        nextProactiveAt = scheduleNextProactive(lastOwnerActivityAt, cfg);
-      }
-      log(`Proactive scheduled for ${new Date(nextProactiveAt).toLocaleTimeString("zh-CN", { hour12: false })}`);
-      return;
-    }
-
-    if (now - lastOwnerActivityAt < minIntervalMs || now < nextProactiveAt) {
-      return;
-    }
-
-    lastProactiveAt = now;
-    proactiveSentSinceOwner = true;
-    nextProactiveAt = 0;
-    const idleMin = Math.round((now - lastOwnerActivityAt) / 60000);
-    log(`Proactive trigger firing (idle ${idleMin}m)`);
-    const chatKey = `private:${cfg.ownerQQ}`;
-    await dispatchToAntigravity(
-      chatKey,
-      ({ convId }) => {
-        const budgets = resolveContextBudgets(loadConfig());
-        const lines = [
-          `[QQ_BRIDGE] ${chatKey} isOwner=true bot=${selfId || "?"} proactive=true scopes=global,user:${cfg.ownerQQ},private:${cfg.ownerQQ}`,
-        ];
-        let seenLogIds = [];
-        if (budgets.maxRecentContextLines > 0) {
-          const recentRes = collectRecentContextLines(chatKey, [], convId, cfg.ownerQQ, budgets.maxRecentContextLines);
-          seenLogIds = recentRes.logIds;
-          if (recentRes.lines.length > 0) {
-            lines.push("[RECENT]", ...recentRes.lines);
-          }
-        }
-        lines.push(`- [PROACTIVE] 距老大上次发言已过去 ${idleMin} 分钟，结合最近聊天时间与记忆自然发一条问候或分享小事（若刚睡下不久或不宜打扰则回复 NO_REPLY）。`);
-        return { text: lines.join("\n"), seenLogIds };
-      },
-      {
-        targetType: "private",
-        targetId: cfg.ownerQQ,
-      },
-      {
-        isOwner: true,
-        isRestricted: false,
-        source: "proactive",
-      },
-    );
-  } catch (err) {
-    log("Proactive tick error:", err?.message || String(err));
-  }
-}
-
-setInterval(checkProactiveTick, 5 * 60 * 1000);
-
-async function checkMemoryDistillTick() {
-  try {
-    const cfg = loadConfig();
-    if (cfg.paused) return;
-    const intervalMs = Math.max(1, Number(cfg.memoryDistillIntervalMin ?? 30)) * 60 * 1000;
-    const now = Date.now();
-    if (now - lastDistillTickAt < intervalMs) return;
-    lastDistillTickAt = now;
-    const vecSync = await syncPendingMemoryEmbeddings(30).catch(() => null);
-    if (vecSync?.synced > 0) {
-      log(`Local ONNX synced ${vecSync.synced} memory embeddings.`);
-    }
-    if (!isMemoryDistillReady(cfg)) return;
-    await runMemoryDistillCycle(cfg, { selfId, force: false, log });
-  } catch (err) {
-    log("Memory distill tick error:", err?.message || String(err));
-  }
-}
-
-setInterval(checkMemoryDistillTick, 60 * 1000);
-
-async function checkMorningBriefTick() {
-  try {
-    const cfg = loadConfig();
-    if (!cfg.morningBriefEnabled || cfg.paused || cfg.dryRun) return;
-    const now = new Date();
-    const targetHour = Math.max(0, Math.min(23, Number(cfg.morningBriefHour ?? 8)));
-    if (now.getHours() !== targetHour) return;
-    const dateKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
-    if (lastMorningBriefDate === dateKey) return;
-    lastMorningBriefDate = dateKey;
-
-    const brief = await buildMorningBrief(cfg);
-    const conn = resolveOneBotConnection(cfg);
-    const segs = buildMessageSegments({ text: brief });
-    if (cfg.ownerQQ) {
-      await sendPrivateMsg(conn, cfg.ownerQQ, segs).catch(() => {});
-    }
-    for (const gid of (cfg.allowedGroups || []).slice(0, 5)) {
-      await sendGroupMsg(conn, gid, segs).catch(() => {});
-      await new Promise((r) => setTimeout(r, 800));
-    }
-    log(`Sent morning brief (${dateKey}) to owner & allowed groups.`);
-  } catch (err) {
-    log("Morning brief tick error:", err?.message || String(err));
-  }
-}
-
-setInterval(checkMorningBriefTick, 5 * 60 * 1000);
-
-function checkWeeklyChatLogClearTick() {
-  try {
-    const cfg = loadConfig();
-    const res = runWeeklyChatLogClearIfDue(cfg);
-    if (res?.ran && res.deleted > 0) {
-      log(`Chat log cleanup (${res.mode}) removed ${res.deleted} row(s).`);
-    }
-  } catch (err) {
-    log("Weekly chat log clear error:", err?.message || String(err));
-  }
-}
-
-setTimeout(checkWeeklyChatLogClearTick, 10 * 1000);
-setInterval(checkWeeklyChatLogClearTick, 60 * 60 * 1000);
+const scheduledTasks = createScheduledTasks({
+  getSelfId: () => selfId,
+  getNextProactiveAt: () => nextProactiveAt,
+  setNextProactiveAt: (v) => { nextProactiveAt = v; },
+  setLastProactiveAt: (v) => { lastProactiveAt = v; },
+  getProactiveSentSinceOwner: () => proactiveSentSinceOwner,
+  setProactiveSentSinceOwner: (v) => { proactiveSentSinceOwner = v; },
+  getLastOwnerActivityAt: () => lastOwnerActivityAt,
+  getLastDistillTickAt: () => lastDistillTickAt,
+  setLastDistillTickAt: (v) => { lastDistillTickAt = v; },
+  scheduleNextProactive,
+  resolveContextBudgets,
+  collectRecentContextLines,
+  dispatchToAntigravity,
+  checkWeeklyMemoryAuditTick: weeklyMemoryAuditor.checkWeeklyMemoryAuditTick,
+  log,
+});
+scheduledTasks.startScheduledTasks();
 
 let activeWs = null;
 let activeWsSignature = "";

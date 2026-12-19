@@ -324,9 +324,13 @@ export async function startSnowLuma(cfg = {}) {
     throw new Error("未检测到 SnowLuma 协议同意记录 (consent.json)，请先手动打开一次 SnowLuma 并同意协议。");
   }
   const entryPath = path.join(paths.rootDir, "index.mjs");
-  const nodeExe = process.platform === "win32" && fs.existsSync(path.join(paths.rootDir, "node.exe"))
+  // SnowLuma 的 OneBot SQLite 需要 Node >=24；优先用它自带的 node，避免被宿主 node 版本拖垮
+  const bundledNode = fs.existsSync(path.join(paths.rootDir, "node.exe"))
     ? path.join(paths.rootDir, "node.exe")
-    : process.execPath;
+    : fs.existsSync(path.join(paths.rootDir, "node"))
+      ? path.join(paths.rootDir, "node")
+      : "";
+  const nodeExe = bundledNode || process.execPath;
   if (!fs.existsSync(entryPath)) {
     throw new Error(`未找到 SnowLuma 入口文件: ${entryPath}`);
   }
