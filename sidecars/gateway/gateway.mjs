@@ -493,6 +493,21 @@ function getSeenProfileMap(convId) {
   return map;
 }
 
+function formatRecentTimestamp(ts, nowMs = Date.now()) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const ms = n < 1e12 ? n * 1000 : n;
+  const d = new Date(ms);
+  const now = new Date(nowMs);
+  const pad = (v) => String(v).padStart(2, "0");
+  const hhmm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const sameDay = d.getFullYear() === now.getFullYear()
+    && d.getMonth() === now.getMonth()
+    && d.getDate() === now.getDate();
+  if (sameDay) return `[${hhmm}] `;
+  return `[${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hhmm}] `;
+}
+
 function collectRecentContextLines(chatKey, items, convId, ownerQQ = "", maxHistory = MAX_RECENT_CONTEXT_LINES) {
   try {
     const recent = getRecentChatLog(chatKey, 30);
@@ -534,11 +549,13 @@ function collectRecentContextLines(chatKey, items, convId, ownerQQ = "", maxHist
       .slice(-maxHistory);
 
     const unseen = lastTen.filter((r) => !seen || !seen.has(r.id));
+    const nowMs = Date.now();
     const lines = unseen.map((r) => {
       const isBot = selfId && String(r.sender_id) === String(selfId);
       const isBoss = ownerQQ && String(r.sender_id) === String(ownerQQ);
       const roleTag = isBot ? "[我] " : (isBoss ? "[老大] " : "");
-      return `  · ${roleTag}${r.sender_name || r.sender_id}: ${safeTruncate(r._cleanText, 120)}`;
+      const timeTag = formatRecentTimestamp(r.created_at, nowMs);
+      return `  · ${timeTag}${roleTag}${r.sender_name || r.sender_id}: ${safeTruncate(r._cleanText, 120)}`;
     });
 
     const allTrackedIds = [...unseen.map((r) => r.id), ...currentBatchLogIds];
@@ -3024,14 +3041,27 @@ async function checkProactiveTick() {
     lastProactiveAt = now;
     proactiveSentSinceOwner = true;
     nextProactiveAt = 0;
-    log(`Proactive trigger firing (idle ${Math.round((now - lastOwnerActivityAt) / 60000)}m)`);
+    const idleMin = Math.round((now - lastOwnerActivityAt) / 60000);
+    log(`Proactive trigger firing (idle ${idleMin}m)`);
     const chatKey = `private:${cfg.ownerQQ}`;
     await dispatchToAntigravity(
       chatKey,
-      ({ includePersona, persona }) => [
-        `[QQ_BRIDGE] ${chatKey} isOwner=true bot=${selfId || "?"} proactive=true scopes=global,user:${cfg.ownerQQ},private:${cfg.ownerQQ}`,
-        "- [PROACTIVE] 老大有一段时间没说话了，结合记忆自然发一条问候或分享小事（不需要打扰则回复 NO_REPLY）。",
-      ].join("\n"),
+      ({ convId }) => {
+        const budgets = resolveContextBudgets(loadConfig());
+        const lines = [
+          `[QQ_BRIDGE] ${chatKey} isOwner=true bot=${selfId || "?"} proactive=true scopes=global,user:${cfg.ownerQQ},private:${cfg.ownerQQ}`,
+        ];
+        let seenLogIds = [];
+        if (budgets.maxRecentContextLines > 0) {
+          const recentRes = collectRecentContextLines(chatKey, [], convId, cfg.ownerQQ, budgets.maxRecentContextLines);
+          seenLogIds = recentRes.logIds;
+          if (recentRes.lines.length > 0) {
+            lines.push("[RECENT]", ...recentRes.lines);
+          }
+        }
+        lines.push(`- [PROACTIVE] 距老大上次发言已过去 ${idleMin} 分钟，结合最近聊天时间与记忆自然发一条问候或分享小事（若刚睡下不久或不宜打扰则回复 NO_REPLY）。`);
+        return { text: lines.join("\n"), seenLogIds };
+      },
       {
         targetType: "private",
         targetId: cfg.ownerQQ,
