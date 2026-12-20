@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "=== Hepcat Bot Mobile Installer (Linux / Android Root Debian chroot) ==="
+echo "=== Hepcat Bot Installer (Linux / macOS / Android Debian chroot) ==="
 
 NODE_VER="$(node -v 2>/dev/null || true)"
 if [ -z "$NODE_VER" ]; then

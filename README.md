@@ -1,12 +1,13 @@
 <p align="center">
-  <img src="./assets/logo.png" alt="Hepcat Bot Mobile" width="140" />
+  <img src="./assets/logo.png" alt="Hepcat Bot" width="140" />
 </p>
 
-# Hepcat Bot Mobile
+# Hepcat Bot
 
-**Hepcat Bot Mobile** 是基于 **Antigravity CLI (`agy acp`)** 驱动的独立 QQ 机器人网关，**完全脱离桌面版 Antigravity IDE 运行**，配合 OneBot v11 协议端（SnowLuma / NapCat 等）即可收发消息。
+**Hepcat Bot** 是基于 **Antigravity CLI (`agy acp`)** 驱动的独立 QQ 机器人网关，**完全脱离桌面版 Antigravity IDE 运行**，配合 OneBot v11 协议端（SnowLuma / NapCat 等）即可收发消息。同时支持 **电脑端（Windows / macOS / Linux）** 与 **手机端（Android Root Debian chroot / Termux proot）**，内置响应式 Web 控制台（`127.0.0.1:8091`）。
 
-适用于 **Android（Root Debian chroot / Termux Linux 容器）**、**Linux 服务器（ARM64 / x86_64）**，核心网关与 Web 控制台（`127.0.0.1:8091`）也可直接在电脑上运行（见下方「电脑端运行说明」）。
+> [!NOTE]
+> 本仓库原名 `hepcat-bot-mobile`，现已升级为 **Hepcat Bot 主版本**。如果你需要旧版依赖桌面 Antigravity IDE Sidecar / MCP App 的插件方案（`v1.4.7`），请访问 **[Hepcatw/hepcat-bot-agy-plugin](https://github.com/Hepcatw/hepcat-bot-agy-plugin)**。
 
 ## 核心特性
 
@@ -37,51 +38,155 @@
 
 - **Node.js `>= 22.5`**（使用内置 `node:sqlite`，核心代码零额外 `npm install` 依赖）
 - **Antigravity CLI (`agy`)**
+- **Git**
 - 兼容 **OneBot v11** 的 QQ 协议端（如 SnowLuma、NapCat 等）
-- 推荐平台：**Linux ARM64 / x86_64**（Android 手机推荐使用 Root Debian 12 chroot）
+- *（可选）* `ffmpeg` / `ffprobe`：用于视频信息提取与非 Windows 图片压缩
 
-## 快速部署（Linux / Android chroot）
+---
 
-### 1. 拉取仓库并安装 `agy`
+## 安装与启动教程
+
+### 一、电脑端安装（Windows / macOS / Linux）
+
+#### 1. Windows（PowerShell）
+
+1. 安装 **Node.js 22+** 与 **Git**（安装后重开终端，确保 `node -v` ≥ `22.5`）。
+2. 安装并登录 **Antigravity CLI (`agy`)**：
+   ```powershell
+   # 官方安装脚本（PowerShell）
+   irm https://antigravity.google/cli/install.ps1 | iex
+
+   # 如需走本地代理，先设置（端口按实际修改）：
+   $env:HTTP_PROXY="http://127.0.0.1:7890"
+   $env:HTTPS_PROXY="http://127.0.0.1:7890"
+   $env:NO_PROXY="127.0.0.1,localhost,::1"
+
+   # 登录 Google 账号
+   agy login
+   ```
+   验证：`agy --version` 能正常输出版本号即可；可用 `(Get-Command agy).Source` 查看完整路径。
+3. 克隆仓库：
+   ```powershell
+   git clone https://github.com/Hepcatw/hepcat-bot.git
+   cd hepcat-bot
+   ```
+4. 开**两个 PowerShell 窗口**分别启动 Web 面板和网关（把 `$env:HEPCAT_ACP_ADD_DIRS` 改成你要让主人私聊访问的工作目录，多个路径用 `;` 分隔）：
+   ```powershell
+   # 窗口 1：启动 Web 控制台（http://127.0.0.1:8091）
+   $env:HEPCAT_DATA_DIR="$HOME\.hepcat-bot\data"
+   node app/web-panel.mjs
+   ```
+   ```powershell
+   # 窗口 2：启动 ACP 网关
+   $env:HEPCAT_BACKEND="acp"
+   $env:HEPCAT_AGY_BIN=(Get-Command agy).Source
+   $env:HEPCAT_DATA_DIR="$HOME\.hepcat-bot\data"
+   $env:HEPCAT_ACP_ADD_DIRS="$HOME\Desktop"   # 按需修改，多目录用 ; 分隔
+   # 如需代理取消注释：
+   # $env:HTTP_PROXY="http://127.0.0.1:7890"
+   # $env:HTTPS_PROXY="http://127.0.0.1:7890"
+   # $env:NO_PROXY="127.0.0.1,localhost,::1"
+   node sidecars/gateway/gateway.mjs
+   ```
+
+#### 2. Linux 桌面 / 服务器（x86_64 / ARM64）
+
 ```bash
-git clone https://github.com/Hepcatw/hepcat-bot-mobile.git /opt/hepcat-bot
+# 1. 拉取仓库并检查 Node / 安装 agy
+git clone https://github.com/Hepcatw/hepcat-bot.git /opt/hepcat-bot
 bash /opt/hepcat-bot/mobile/install-linux.sh
-```
 
-### 2. 登录 Antigravity 账号
-```bash
-# 如需走本地代理（例如 Clash / v2rayNG 10808 端口）：
-export HTTP_PROXY="http://127.0.0.1:10808"
-export HTTPS_PROXY="http://127.0.0.1:10808"
-export NO_PROXY="127.0.0.1,localhost,::1"
-
+# 2. 登录 Antigravity 账号（无图形界面请加 --no-browser）
+# 如需走本地代理：
+# export HTTP_PROXY="http://127.0.0.1:7890" HTTPS_PROXY="http://127.0.0.1:7890" NO_PROXY="127.0.0.1,localhost,::1"
 agy login
-```
-> 在无图形界面的终端里，使用 `agy login --no-browser` 按提示复制授权码即可完成登录。
 
-### 3. 启动 Web 控制台与 ACP 网关
-```bash
-# 启动 Web 控制台（默认 http://127.0.0.1:8091）
+# 3. 启动 Web 控制台（默认 http://127.0.0.1:8091）
 bash /opt/hepcat-bot/mobile/start-panel.sh &
 
-# 启动 Hepcat Bot ACP 网关（如需代理可传入 HEPCAT_PROXY）
-HEPCAT_PROXY="http://127.0.0.1:10808" bash /opt/hepcat-bot/mobile/start-acp.sh
+# 4. 启动 ACP 网关（如需代理可传 HEPCAT_PROXY）
+bash /opt/hepcat-bot/mobile/start-acp.sh
 ```
 
-打开浏览器访问 **`http://127.0.0.1:8091`**，填写 OneBot v11 地址（或 SnowLuma 配置目录）、机器人 QQ、主人 QQ、群白名单与人设卡，确认无误后关闭试运行（`Dry Run`）即可开聊。
+#### 3. macOS
 
-## 电脑端运行说明
+```bash
+# 1. 安装 Node.js 22+（如 brew install node）与 agy
+curl -fsSL https://antigravity.google/cli/install.sh | bash
+agy login
 
-- **Linux 桌面 / 服务器（x86_64 / ARM64）**：核心网关与 Web 面板可直接运行，无需修改代码。
-- **macOS**：核心逻辑兼容 Node.js `>= 22.5` + `agy`，但 `mobile/*.sh` 默认指向 `/usr/local/bin/agy`，若 `agy` 在其他路径请显式设置 `HEPCAT_AGY_BIN`。
-- **Windows**：仓库本身没有附带 `.ps1` / `.bat` 启动脚本，但可以直接用 `node` 启动：
-  - 面板：`node app/web-panel.mjs`
-  - 网关：设置 `HEPCAT_BACKEND=acp`、`HEPCAT_AGY_BIN=<agy路径>`、`HEPCAT_DATA_DIR=<数据目录>` 后执行 `node sidecars/gateway/gateway.mjs`
-- **跨平台注意项（仅少数附加功能依赖 Linux / 手机环境）**：
-  - `/重启`、`/手机`、`/服务` 依赖 `/bin/bash`、`df`、`pgrep` 及特定路径（如 `/opt/hepcat-bot/start-acp.sh`、`/root/ctl.sh`）。
-  - 视频信息提取与非 Windows 图片压缩依赖 `ffmpeg` / `ffprobe`（Windows 图片压缩已内置 PowerShell `System.Drawing` 回退）。
-  - `<draw>` 自动生图与群聊 `NO_REPLY` 吃瓜表情目前硬编码了 `/usr/local/bin/gen-image` 与 `/root/.hepcat-bot/data/...`；文件不存在时会自动跳过，不影响正常对话。
-  - `HEPCAT_ACP_ADD_DIRS` 在未设置时默认挂载 `/`；Windows 下请显式指定工作目录（多个路径用 `;` 分隔）。
+# 2. 克隆仓库
+git clone https://github.com/Hepcatw/hepcat-bot.git
+cd hepcat-bot
+
+# 3. 启动 Web 控制台（另开终端启动网关）
+HEPCAT_DATA_DIR="$HOME/.hepcat-bot/data" node app/web-panel.mjs
+
+# 4. 启动 ACP 网关（显式传入 agy 路径，防止不在 /usr/local/bin）
+HEPCAT_BACKEND=acp \
+HEPCAT_AGY_BIN="$(which agy)" \
+HEPCAT_DATA_DIR="$HOME/.hepcat-bot/data" \
+HEPCAT_ACP_ADD_DIRS="$HOME" \
+node sidecars/gateway/gateway.mjs
+```
+
+---
+
+### 二、手机端安装（Android）
+
+#### 方案 A：Root Debian 12 chroot（推荐）
+
+实测 `aarch64` + `glibc 2.36` 可直接稳定运行官方 `agy`：
+
+1. 在 Debian 12 chroot 中确保已安装 `Node.js >= 22.5`、`git`、`curl`（可选 `ffmpeg`）。
+2. 拉取仓库并安装 `agy`：
+   ```bash
+   git clone https://github.com/Hepcatw/hepcat-bot.git /opt/hepcat-bot
+   bash /opt/hepcat-bot/mobile/install-linux.sh
+   ```
+3. 挂上手机本地代理（如 Clash / v2rayNG 的 `10808` 或 `7890` 端口）后登录：
+   ```bash
+   export HTTP_PROXY="http://127.0.0.1:10808"
+   export HTTPS_PROXY="http://127.0.0.1:10808"
+   export NO_PROXY="127.0.0.1,localhost,::1"
+   agy login --no-browser
+   ```
+   按终端提示在手机浏览器完成授权并粘贴授权码。
+4. 启动 Web 控制台与 ACP 网关：
+   ```bash
+   bash /opt/hepcat-bot/mobile/start-panel.sh &
+   HEPCAT_PROXY="http://127.0.0.1:10808" bash /opt/hepcat-bot/mobile/start-acp.sh
+   ```
+
+#### 方案 B：无 Root（Termux + `proot-distro` Debian）
+
+1. 在 Termux 中安装 Debian 容器并进入：
+   ```bash
+   pkg update && pkg install -y proot-distro
+   proot-distro install debian
+   proot-distro login debian
+   ```
+2. 在 Debian 容器内安装 `Node.js >= 22.5`、`git`、`curl`，之后完全按照上面的「方案 A」步骤 2～4 拉取仓库、登录 `agy` 并启动面板与网关。
+3. 建议在 Android 系统设置里关闭 Termux 省电限制，并在 Termux 通知栏开启 `Acquire Wakelock` 防止后台休眠被杀。
+
+---
+
+### 三、首次配置（电脑与手机通用）
+
+1. 确保 OneBot v11 协议端（SnowLuma / NapCat 等）已登录 QQ 并开启 HTTP 与 WebSocket 服务。
+2. 浏览器打开 **`http://127.0.0.1:8091`**，依次填写：
+   - **网关与账号**：OneBot HTTP / WS 地址与 Token（或直接填写 SnowLuma 配置目录自动识别）、机器人 QQ、主人 QQ
+   - **群聊与权限**：加入白名单群号（默认关闭“允许所有群”）
+   - **人设卡片**：新增或选择启用的人设卡
+   - **模型与回复**：默认模型、是否开启 `autoThinkingRouter` 与可选的 DeepSeek / OpenAI 兼容 API
+3. 确认消息与日志正常后，关闭试运行（`Dry Run`）即可正式开聊。
+
+### 四、跨平台注意事项
+
+- `/重启`、`/手机`、`/服务` 依赖 Linux/手机脚本与命令（`/bin/bash`、`df`、`pgrep`、`/opt/hepcat-bot/start-acp.sh`、`/root/ctl.sh` 等）；电脑端请直接用终端 `Ctrl+C` 重启或交给 systemd / pm2 / 计划任务托管。
+- 视频信息提取与非 Windows 图片压缩依赖 `ffmpeg` / `ffprobe`；Windows 图片压缩已内置 PowerShell `System.Drawing` 回退。
+- `<draw>` 自动生图与群聊 `NO_REPLY` 吃瓜表情目前硬编码了 `/usr/local/bin/gen-image` 与 `/root/.hepcat-bot/data/...`；文件不存在时会自动跳过，不影响正常对话。
+- `HEPCAT_ACP_ADD_DIRS` 在未设置时默认挂载 `/`；Windows 下请显式指定工作目录（多个路径用 `;` 分隔）。
 
 ## 环境变量说明
 

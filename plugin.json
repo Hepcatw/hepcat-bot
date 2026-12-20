@@ -1,6 +1,6 @@
 {
-  "name": "hepcat-bot-mobile",
-  "displayName": "Hepcat Bot Mobile",
+  "name": "hepcat-bot",
+  "displayName": "Hepcat Bot",
   "version": "1.5.2",
   "description": "Standalone QQ Bot gateway powered by Antigravity CLI (agy acp) with dual-process owner/chat isolation, tiered session rotation, auto thinking-tier router, SQLite FTS5 memory with weekly pre-reset audit, Web UI, and OneBot v11 / SnowLuma.",
   "logo": "assets/logo.png",
