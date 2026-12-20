@@ -380,10 +380,12 @@ export function createContextPromptBuilder(ctx) {
       lines.push(`[GATEWAY_RESTARTED at ${GATEWAY_STARTED_TIME_STR}]`);
     }
 
-    // Inject up to maxRecentContextLines preceding chat messages (deduplicated against current batch and earlier turns)
+    // Inject preceding chat messages: first turn uses firstTurnRecentContextLines, subsequent turns use maxRecentContextLines
+    const isFirstTurn = !convId || Boolean(includePersona);
+    const recentLimit = isFirstTurn ? budgets.firstTurnRecentContextLines : budgets.maxRecentContextLines;
     let seenLogIds = [];
-    if (budgets.maxRecentContextLines > 0) {
-      const recentRes = collectRecentContextLines(chatKey, items, convId, ownerQQ, budgets.maxRecentContextLines);
+    if (recentLimit > 0) {
+      const recentRes = collectRecentContextLines(chatKey, items, convId, ownerQQ, recentLimit);
       seenLogIds = recentRes.logIds;
       if (recentRes.lines.length > 0) {
         lines.push("[RECENT]", ...recentRes.lines);

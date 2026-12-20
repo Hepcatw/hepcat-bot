@@ -1289,7 +1289,8 @@
         </div>
         <div class="muted" style="font-size:12px;">随时手动调节每轮喂给模型的历史消息、批处理合并条数、单条字数截断与记忆注入数量，实时生效（无需重启）。</div>
         <div class="grid">
-          <label class="field">前置历史消息条数 (0~20)<input id="maxRecentContextLines" type="number" min="0" max="20" /></label>
+          <label class="field">首轮注入历史条数 (0~40)<input id="firstTurnRecentContextLines" type="number" min="0" max="40" /></label>
+          <label class="field">平常注入历史条数 (0~20)<input id="maxRecentContextLines" type="number" min="0" max="20" /></label>
           <label class="field">群聊单批合并上限 (1~20)<input id="maxGroupBatchItems" type="number" min="1" max="20" /></label>
           <label class="field">群聊普通消息截断字数 (40~1000)<input id="maxMsgChars" type="number" min="40" max="1000" step="10" /></label>
           <label class="field">私聊/直呼消息截断字数 (80~2000)<input id="maxDirectMsgChars" type="number" min="80" max="2000" step="20" /></label>
@@ -2655,6 +2656,7 @@
       $('thinkingLevel').value = cfg.thinkingLevel || 'low';
       $('debounceMs').value = cfg.groupDebounceMs || 3000;
       if ($('groupFollowUpReplies')) $('groupFollowUpReplies').value = cfg.groupFollowUpReplies ?? 0;
+      if ($('firstTurnRecentContextLines')) $('firstTurnRecentContextLines').value = cfg.firstTurnRecentContextLines ?? 20;
       if ($('maxRecentContextLines')) $('maxRecentContextLines').value = cfg.maxRecentContextLines ?? 5;
       if ($('maxGroupBatchItems')) $('maxGroupBatchItems').value = cfg.maxGroupBatchItems ?? 6;
       if ($('maxMsgChars')) $('maxMsgChars').value = cfg.maxMsgChars ?? 120;
@@ -3007,6 +3009,7 @@
         proactiveQuietStart: Number($('quietStart').value) || 23,
         proactiveQuietEnd: Number($('quietEnd').value) || 8,
         groupFollowUpReplies: Math.max(0, Math.min(10, Number($('groupFollowUpReplies')?.value ?? 0))),
+        firstTurnRecentContextLines: Math.max(0, Math.min(40, Number($('firstTurnRecentContextLines')?.value ?? 20))),
         maxRecentContextLines: Math.max(0, Math.min(20, Number($('maxRecentContextLines')?.value ?? 5))),
         maxGroupBatchItems: Math.max(1, Math.min(20, Number($('maxGroupBatchItems')?.value ?? 6))),
         maxMsgChars: Math.max(40, Math.min(1000, Number($('maxMsgChars')?.value ?? 120))),
@@ -3019,6 +3022,7 @@
 
     $('saveBudgetBtn')?.addEventListener('click', async () => {
       await callTool('qq_config_update', {
+        firstTurnRecentContextLines: Math.max(0, Math.min(40, Number($('firstTurnRecentContextLines')?.value ?? 20))),
         maxRecentContextLines: Math.max(0, Math.min(20, Number($('maxRecentContextLines')?.value ?? 5))),
         maxGroupBatchItems: Math.max(1, Math.min(20, Number($('maxGroupBatchItems')?.value ?? 6))),
         maxMsgChars: Math.max(40, Math.min(1000, Number($('maxMsgChars')?.value ?? 120))),

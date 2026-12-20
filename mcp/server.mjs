@@ -400,6 +400,7 @@ const TOOLS = [
         groupDebounceMs: { type: "integer" },
         groupChimeInProbability: { type: "integer" },
         groupFollowUpReplies: { type: "integer", description: "0-10 follow-up replies after wake-up in a group without requiring another @mention." },
+        firstTurnRecentContextLines: { type: "integer", description: "0-40 preceding chat lines injected as [RECENT] on the first turn of a new session." },
         maxRecentContextLines: { type: "integer", description: "0-20 preceding chat lines injected as [RECENT]." },
         maxGroupBatchItems: { type: "integer", description: "1-20 max group messages merged per batch." },
         maxMsgChars: { type: "integer", description: "40-1000 max chars for casual group messages." },
@@ -725,6 +726,7 @@ async function collectStatusSnapshot() {
       requireMentionInGroup: cfg.requireMentionInGroup,
       groupChimeInProbability: Number.isFinite(Number(cfg.groupChimeInProbability)) ? Math.max(0, Math.min(100, Number(cfg.groupChimeInProbability))) : 0,
       groupFollowUpReplies: Number.isFinite(Number(cfg.groupFollowUpReplies)) ? Math.max(0, Math.min(10, Math.round(Number(cfg.groupFollowUpReplies)))) : 0,
+      firstTurnRecentContextLines: Number.isFinite(Number(cfg.firstTurnRecentContextLines)) ? Math.max(0, Math.min(40, Math.round(Number(cfg.firstTurnRecentContextLines)))) : 20,
       maxRecentContextLines: Number.isFinite(Number(cfg.maxRecentContextLines)) ? Math.max(0, Math.min(20, Math.round(Number(cfg.maxRecentContextLines)))) : 5,
       maxGroupBatchItems: Number.isFinite(Number(cfg.maxGroupBatchItems)) ? Math.max(1, Math.min(20, Math.round(Number(cfg.maxGroupBatchItems)))) : 6,
       maxMsgChars: Number.isFinite(Number(cfg.maxMsgChars)) ? Math.max(40, Math.min(1000, Math.round(Number(cfg.maxMsgChars)))) : 120,
@@ -1170,6 +1172,9 @@ async function handleToolCall(name, args = {}) {
     }
     if (Number.isFinite(Number(args.groupFollowUpReplies))) {
       patch.groupFollowUpReplies = Math.max(0, Math.min(10, Math.round(Number(args.groupFollowUpReplies))));
+    }
+    if (Number.isFinite(Number(args.firstTurnRecentContextLines))) {
+      patch.firstTurnRecentContextLines = Math.max(0, Math.min(40, Math.round(Number(args.firstTurnRecentContextLines))));
     }
     if (Number.isFinite(Number(args.maxRecentContextLines))) {
       patch.maxRecentContextLines = Math.max(0, Math.min(20, Math.round(Number(args.maxRecentContextLines))));

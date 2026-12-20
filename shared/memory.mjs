@@ -1278,17 +1278,22 @@ export function getLastChatContextTokens(chatKey) {
   if (!chatKey) return 0;
   try {
     const db = getDb();
-    const row = db
+    const rows = db
       .prepare(
         `SELECT input_tokens, cached_read_tokens
          FROM token_usage
          WHERE chat_key = ? AND estimated = 0
          ORDER BY ts DESC
-         LIMIT 1`,
+         LIMIT 5`,
       )
-      .get(String(chatKey));
-    if (!row) return 0;
-    return (Number(row.input_tokens) || 0) + (Number(row.cached_read_tokens) || 0);
+      .all(String(chatKey));
+    if (!rows || rows.length === 0) return 0;
+    // Skip inflated multi-step tool-call aggregates (>300k) when restoring context size from DB.
+    for (const row of rows) {
+      const sum = (Number(row.input_tokens) || 0) + (Number(row.cached_read_tokens) || 0);
+      if (sum > 0 && sum <= 300_000) return sum;
+    }
+    return Number(rows[0].input_tokens) || 0;
   } catch {
     return 0;
   }

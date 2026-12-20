@@ -154,9 +154,33 @@ const PURE_DRAW_RE = /^(?:帮我|给我|请|再)?画(?:一张|个|幅|一下|点
 const PURE_CHAT_SHORT_RE = /^(?:早|早安|早上好|晚安|午安|睡了|睡觉|摸摸|贴贴|抱抱|蹭蹭|亲亲|拍拍|揉揉|哈哈+|嘿嘿+|嘻嘻+|呜呜+|啊啊+|嗯+|哦+|好耶|收到|好哒|好的|猪|笨蛋|小笨猫|猫猫|小基米|在吗|在不在|来啦|来了|唉|哎|无语|笑死|草|离谱|何意味|牛逼|nb|666|ok|okay|nice|good|bye|拜拜|撒花|辛苦了|谢啦|谢谢|谢谢喵|爱你|么么哒)$/i;
 const CONTINUATION_HINT_RE = /(?:开搞|开干|动手|改吧|写吧|修吧|继续|接着|试试|试一下|看看|咋回事|怎么回事|为什么|怎么改|怎么弄|行吧|可以|走起|安排|搞起|推吧|重启|测一下|跑一下)/i;
 
+const EXPLICIT_TIER_QUERY_EXCLUDE_RE = /(?:没生效|怎么没|为啥没|为什么没|是不是没|无效|失败|报错|为什么不能|能不能|怎么切|咋切|如何切|会掉缓存|吗[？?]*$)/i;
+const EXPLICIT_TIER_NEGATE_RE = /(?:不要|别|不用|无需|禁止)\s*(?:再)?\s*(?:切|换|开|调|改|用)(?:成|到|换(?:成|到)?)?\s*(?:x-?high|high|medium|med|low|超高|极高|高|中|低)/i;
+const EXPLICIT_TIER_EN_RE = /(?:切(?:成|到|换(?:成|到)?)?|换(?:成|到)?|开(?:成|到)?|调(?:成|到)?|改(?:成|到)?|用)\s*(?:成|到)?\s*(x-?high|high|medium|med|low)(?![a-z0-9])/i;
+const EXPLICIT_TIER_ZH_RE = /(?:切(?:成|到|换(?:成|到)?)?|换(?:成|到)?|开(?:成|到)?|调(?:成|到)?|改(?:成|到)?|用)\s*(?:成|到)?\s*(超高|极高|高|中|低)\s*(?:档(?:位)?|思考)/;
+
 function normalizeTierValue(raw) {
   const s = String(raw || "").trim().toLowerCase();
-  if (s === "high" || s === "medium" || s === "low") return s;
+  if (s === "xhigh" || s === "x-high" || s === "超高" || s === "极高") return "xhigh";
+  if (s === "high" || s === "med" || s === "medium" || s === "low") {
+    return s === "med" ? "medium" : s;
+  }
+  if (s === "高") return "high";
+  if (s === "中") return "medium";
+  if (s === "低") return "low";
+  return "";
+}
+
+export function detectExplicitTierDirective(text) {
+  const clean = stripPlaceholdersForRoute(text)
+    .replace(/[“”"'`][^“”"'`]{0,30}[”"'`]/g, " ")
+    .trim();
+  if (!clean) return "";
+  if (EXPLICIT_TIER_QUERY_EXCLUDE_RE.test(clean) || EXPLICIT_TIER_NEGATE_RE.test(clean)) return "";
+  const enMatch = clean.match(EXPLICIT_TIER_EN_RE);
+  if (enMatch) return normalizeTierValue(enMatch[1]);
+  const zhMatch = clean.match(EXPLICIT_TIER_ZH_RE);
+  if (zhMatch) return normalizeTierValue(zhMatch[1]);
   return "";
 }
 
@@ -188,6 +212,12 @@ export async function classifyThinkingTier(
   // 0. Pure poke fast-path (0ms, 0 token)
   if (isPoke) {
     return { tier: "low", source: "rule:poke", reason: "poke", elapsedMs: Date.now() - startedAt };
+  }
+
+  // 0.5. Explicit user-named tier directive (e.g. "切成xhigh档位想想")
+  const explicitTier = detectExplicitTierDirective(cleanUser);
+  if (explicitTier) {
+    return { tier: explicitTier, source: "rule:explicit_tier", reason: "user_named_tier", elapsedMs: Date.now() - startedAt };
   }
 
   // 1. Explicit hard-tech / coding / debugging fast-path (0ms, 0 token)

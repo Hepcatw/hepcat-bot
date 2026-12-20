@@ -20,6 +20,7 @@ export const DEFAULT_CONFIG = {
   requireMentionInGroup: true,
   groupChimeInProbability: 0,
   groupFollowUpReplies: 0,
+  firstTurnRecentContextLines: 20,
   maxRecentContextLines: 5,
   maxGroupBatchItems: 6,
   maxMsgChars: 120,

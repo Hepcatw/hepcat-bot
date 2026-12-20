@@ -328,6 +328,24 @@ export class AcpClient {
       const sid = msg.params?.sessionId || msg.params?.session_id;
       const turn = sid ? this.activeTurns.get(sid) : null;
       if (!turn) return;
+      const upd = msg.params?.update || msg.params;
+      const kind = upd?.sessionUpdate || upd?.type || "";
+      if (kind === "tool_call") {
+        const callId = upd?.toolCallId || upd?.id || "";
+        if (callId) {
+          if (!turn.toolCallIds.has(callId)) {
+            turn.toolCallIds.add(callId);
+          }
+        } else {
+          turn.anonToolCalls += 1;
+        }
+        turn.sawToolSinceStep = true;
+      } else if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
+        if (turn.sawToolSinceStep) {
+          turn.llmSteps += 1;
+          turn.sawToolSinceStep = false;
+        }
+      }
       const text = extractChunkText(msg.params);
       if (text && turn.bytes < MAX_TURN_CHUNK_BYTES) {
         turn.chunks.push(text);
@@ -418,7 +436,14 @@ export class AcpClient {
       modelSwitchFailed = sw?.ok === false;
     }
     const startedAt = Date.now();
-    const turn = { chunks: [], bytes: 0 };
+    const turn = {
+      chunks: [],
+      bytes: 0,
+      toolCallIds: new Set(),
+      anonToolCalls: 0,
+      llmSteps: 1,
+      sawToolSinceStep: false,
+    };
     this.activeTurns.set(sessionId, turn);
     const [imgBlocks, vidBlocks] = await Promise.all([
       buildImagePromptBlocks(images),
@@ -431,8 +456,10 @@ export class AcpClient {
         prompt: promptBlocks,
       }, timeoutMs);
       const durationMs = Date.now() - startedAt;
+      const toolCallCount = turn.toolCallIds.size + turn.anonToolCalls;
+      const llmSteps = Math.max(turn.llmSteps, toolCallCount > 0 ? 2 : 1);
       if (isAborted && isAborted()) {
-        return { text: "", aborted: true, timedOut: false, alreadySentViaTool: false, usage: normalizeAcpUsage(res?.usage), durationMs, effectiveModel, modelSwitchFailed };
+        return { text: "", aborted: true, timedOut: false, alreadySentViaTool: false, usage: normalizeAcpUsage(res?.usage), toolCallCount, llmSteps, durationMs, effectiveModel, modelSwitchFailed };
       }
       const streamed = turn.chunks.join("").trim();
       const fallback = typeof res?.text === "string" ? res.text.trim() : "";
@@ -442,6 +469,8 @@ export class AcpClient {
         timedOut: false,
         alreadySentViaTool: false,
         usage: normalizeAcpUsage(res?.usage),
+        toolCallCount,
+        llmSteps,
         durationMs,
         effectiveModel,
         modelSwitchFailed,

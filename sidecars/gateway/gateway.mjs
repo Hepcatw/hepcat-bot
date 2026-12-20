@@ -179,7 +179,6 @@ function evaluateSessionRotation({ existing, isOwnerPrivate, idleMs, lastCtxToke
     if (turns >= PRIVATE_SOFT_MAX_TURNS && idleMs >= PRIVATE_SOFT_TURN_IDLE_MS) {
       return { shouldRotate: true, reason: "private_soft_turns_idle" };
     }
-    if (turns >= PRIVATE_HARD_MAX_TURNS) return { shouldRotate: true, reason: "private_hard_turns" };
     return { shouldRotate: false, reason: "" };
   }
   if (idleMs > GROUP_MAX_IDLE_MS) return { shouldRotate: true, reason: "group_idle_2h" };
@@ -197,6 +196,7 @@ const TIER_CONTEXT_TTL_MS = 15 * 60 * 1000;
 const BIG_CTX_HINT_COOLDOWN_MS = 30 * 60 * 1000;
 const drawDailyUsage = new Map(); // "YYYY-MM-DD:userId" -> count
 const bigCtxHintAt = new Map(); // chatKey -> lastHintMs
+const turnLimitHintedConv = new Map(); // chatKey -> convId already warned at PRIVATE_HARD_MAX_TURNS
 
 function checkAndConsumeDrawQuota(userId, isOwnerUser) {
   if (isOwnerUser) return { allowed: true, used: 0, limit: Infinity };
@@ -291,6 +291,7 @@ function resolveContextBudgets(cfg = {}) {
     return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : def;
   };
   return {
+    firstTurnRecentContextLines: clamp(cfg.firstTurnRecentContextLines, 20, 0, 40),
     maxRecentContextLines: clamp(cfg.maxRecentContextLines, MAX_RECENT_CONTEXT_LINES, 0, 20),
     maxGroupBatchItems: clamp(cfg.maxGroupBatchItems, MAX_GROUP_BATCH_ITEMS, 1, 20),
     maxMsgChars: clamp(cfg.maxMsgChars, MAX_MSG_CHARS, 40, 1000),
@@ -792,8 +793,8 @@ function registerConversationScope(convId, isRestricted) {
   } catch {}
 }
 
-const manualTierLocks = new Map(); // chatKey -> { tier: "low"|"medium"|"high", lockedAt: number }
-const onceTierHints = new Map(); // chatKey -> { tier: "low"|"medium"|"high", expiresAt: number }
+const manualTierLocks = new Map(); // chatKey -> { tier: "low"|"medium"|"high"|"xhigh", lockedAt: number }
+const onceTierHints = new Map(); // chatKey -> { tier: "low"|"medium"|"high"|"xhigh", expiresAt: number }
 const lastRoutedTier = new Map(); // chatKey -> { tier, source, reason, model, at }
 const {
   applyTierToModelId,
@@ -1032,9 +1033,15 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       const dur = Number(reply?.durationMs) || (Date.now() - turnStartedAt);
       if (u && u.totalTokens > 0) {
         const promptSum = (Number(u.inputTokens) || 0) + (Number(u.cachedReadTokens) || 0);
-        // ACP usage aggregates across internal tool-call steps; guard against inflating single-turn context size.
+        // ACP usage aggregates across internal tool-call steps; divide by tracked LLM steps to avoid false rotations.
+        const rawLlmSteps = Math.max(1, Number(reply?.llmSteps) || 1);
+        const toolCallCount = Math.max(0, Number(reply?.toolCallCount) || 0);
+        const effectiveSteps = toolCallCount > 0 && rawLlmSteps < 2 ? 2 : rawLlmSteps;
+        const perStepPrompt = effectiveSteps > 1 ? Math.round(promptSum / effectiveSteps) : promptSum;
         const prevCtx = chatLastContextTokens.get(chatKey) || 0;
-        const estCtx = promptSum <= 300_000 ? promptSum : Math.max(Number(u.inputTokens) || 0, prevCtx);
+        const estCtx = perStepPrompt <= 300_000
+          ? perStepPrompt
+          : Math.max(Number(u.inputTokens) || 0, prevCtx);
         if (estCtx > 0) chatLastContextTokens.set(chatKey, estCtx);
         recordTokenUsage({
           chatKey,
@@ -1181,8 +1188,19 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     const bigCtxHintNeeded = isOwnerPrivate && uncachedIn >= PRIVATE_FAT_CTX_TOKENS
       && (Date.now() - (bigCtxHintAt.get(chatKey) || 0) >= BIG_CTX_HINT_COOLDOWN_MS);
     if (bigCtxHintNeeded) bigCtxHintAt.set(chatKey, Date.now());
-    const replyWithHint = bigCtxHintNeeded
-      ? `${strippedReply}\n（💡 本轮未命中输入达 ${Math.round(uncachedIn / 1000)}k，干完活建议发 /切换 或 /reset 省额度）`
+    const currentTurns = Number(getChatSession(chatKey)?.turnCount) || 0;
+    const turnLimitHintNeeded = isOwnerPrivate && convId && currentTurns >= PRIVATE_HARD_MAX_TURNS
+      && turnLimitHintedConv.get(chatKey) !== convId;
+    if (turnLimitHintNeeded) turnLimitHintedConv.set(chatKey, convId);
+    const hintLines = [];
+    if (bigCtxHintNeeded) {
+      hintLines.push(`（💡 本轮未命中输入达 ${Math.round(uncachedIn / 1000)}k，干完活建议发 /切换 或 /reset 省额度）`);
+    }
+    if (turnLimitHintNeeded) {
+      hintLines.push(`（💡 当前私聊会话已满 ${currentTurns} 轮，不会自动重开；干完活想重置可发 /reset 或 /new）`);
+    }
+    const replyWithHint = hintLines.length > 0
+      ? `${strippedReply}\n${hintLines.join("\n")}`
       : strippedReply;
     const cleanReply = String(chatKey || "").endsWith(":work")
       ? (/^<reply:[^>]+>/i.test(replyWithHint)

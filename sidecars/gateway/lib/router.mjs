@@ -4,7 +4,7 @@ import {
   normalizeModelFamily,
   resolveModelId,
 } from "../../../shared/config.mjs";
-import { classifyThinkingTier } from "../../../shared/local-extras.mjs";
+import { classifyThinkingTier, detectExplicitTierDirective } from "../../../shared/local-extras.mjs";
 import { getRecentChatLog } from "../../../shared/memory.mjs";
 
 export function createThinkingRouter(ctx) {
@@ -107,12 +107,18 @@ export function createThinkingRouter(ctx) {
       return { model, routed };
     }
 
-    // Bind automatic tier routing exclusively to Neon models (avoid cache busting on Helium, etc.).
-    if (!isAutoRouterModel(baseModel)) {
+    // Explicit user-named tier directive (e.g. "切成xhigh档位想想") applies directly on any model.
+    const explicitTier = routeHint?.isPoke ? "" : detectExplicitTierDirective(routeHint?.userText || "");
+    if (explicitTier) {
       onceTierHints.delete(chatKey);
-      return { model: baseModel, routed: null };
+      const model = applyTierToModelId(baseModel, explicitTier, cfg);
+      const routed = { tier: explicitTier, source: "explicit_directive", reason: "user_named_tier", model, at: Date.now() };
+      lastRoutedTier.set(chatKey, routed);
+      log(`Thinking router ${chatKey}: ${explicitTier} via explicit_directive -> ${model}`);
+      return { model, routed };
     }
 
+    // One-turn <think:...> hint requested on the previous turn also applies directly on any model.
     const once = onceTierHints.get(chatKey);
     if (once) {
       onceTierHints.delete(chatKey);
@@ -123,6 +129,11 @@ export function createThinkingRouter(ctx) {
         log(`Thinking router ${chatKey}: ${once.tier} via model_once_hint -> ${model}`);
         return { model, routed };
       }
+    }
+
+    // Bind automatic tier classification exclusively to Neon models (avoid cache busting on Helium, etc.).
+    if (!isAutoRouterModel(baseModel)) {
+      return { model: baseModel, routed: null };
     }
 
     if (cfg.autoThinkingRouter === false || !routeHint) {
