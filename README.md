@@ -27,11 +27,13 @@
   - **`/切换`（`/switch`）**：在主人私聊中一键切换 **日常聊天模式** 与 **独立工作模式**（独立会话与队列，并行互不阻塞，工作模式回复自动带 `[工作]` 前缀，`/reset` 仅重置当前模式）；支持 `/tasks` 实时查看运行状态。
   - **分会话模型切换与简写别名**：支持 `/model helium`、`/model neon`、`/model hydrogen`、`/model carbon`、`/model opus`、`/model sonnet` 等简写为**当前会话单独指定模型**，支持 `/model default` 恢复全局、`/model global <模型>` 修改全局默认。
   - **思考档位自动路由 & 当轮点名切档**：启用 `autoThinkingRouter` 后，主人私聊会先走零延迟规则快通道，模糊消息再调用可选的 DeepSeek / OpenAI 兼容接口自动选 `low` / `medium` / `high`；消息里直接点名（如“用 xhigh 档位检查一下”）可直接切到 `low` / `medium` / `high` / `xhigh`。
-- **SQLite FTS5 长期记忆 & 周额度重置前自动整理**：
+- **SQLite FTS5 长期记忆 v2、后台蒸馏器 & 周额度重置前自动整理**：
   - 使用 Node.js 内置 `node:sqlite` + FTS5 进行长期记忆与群友档案存储检索（仓库默认不内置 ONNX 依赖与向量模型，如需本地语义检索可自行放置 `onnxruntime-node` 与 `bge-small-zh-v1.5` 模型文件至 `HEPCAT_DATA_DIR/models` 后自动启用）。
+  - **记忆蒸馏器 v2（[shared/memory-distiller.mjs](./shared/memory-distiller.mjs) & [shared/memory-v2-helpers.mjs](./shared/memory-v2-helpers.mjs)）**：支持对机器人实际在场的对话进行低成本后台提炼、去重合并与分级留存（保护永久记忆 T0），并与上下文注入（`context-prompt.mjs`）联动。
   - **周额度重置前自动整理（[sidecars/gateway/lib/weekly-audit.mjs](./sidecars/gateway/lib/weekly-audit.mjs)）**：在 Gemini 周额度重置前 2 小时内自动开启独立临时 ACP 会话（`gemini-helium-medium`），去重合并低价值与过期记忆，并保护永久记忆（T0）。
-- **实用斜杠指令与 Web 控制面板（`http://127.0.0.1:8091`）**：
+- **实用斜杠指令、B 站工具与 Web 控制面板（`http://127.0.0.1:8091`）**：
   - 主人常用指令：`/help`、`/status`、`/tasks`、`/切换`、`/model`、`/think`、`/额度`（自动中文化并转换北京时间重置提示）、`/token`（群聊仅统计本群）、`/上下文`、`/收图`（二步确认收表情包）、`/天气`、`/记忆`、`/档案`、`/加白`、`/退白`、`/监控`、`/重启` 等。
+  - 内置 `tools/bilictl.py` 命令行工具，方便在私聊/终端中按需管理 B 站账号操作（凭据独立保存于数据目录）。
   - 通过 [app/web-panel.mjs](./app/web-panel.mjs) 提供移动端自适应控制面板（[app/panel.html](./app/panel.html)），包含运行总览、Token 用量、会话记录、网关与账号、群聊与权限、人设卡片、表情包库、模型与回复、长期记忆、群友档案与隐私。
 
 ## 环境要求

@@ -2,7 +2,7 @@
   "name": "hepcat-bot",
   "displayName": "Hepcat Bot",
   "version": "1.5.3",
-  "description": "Standalone QQ Bot gateway powered by Antigravity CLI (agy acp) with dual-process owner/chat isolation, tiered session rotation, auto thinking-tier router, SQLite FTS5 memory with weekly pre-reset audit, Web UI, and OneBot v11 / SnowLuma.",
+  "description": "Standalone QQ Bot gateway powered by Antigravity CLI (agy acp) with dual-process owner/chat isolation, tiered session rotation, auto thinking-tier router, SQLite FTS5 memory v2 with distiller & weekly audit, bilictl tool, Web UI, and OneBot v11 / SnowLuma.",
   "logo": "assets/logo.png",
   "suggestedPrompts": [
     "Open the Hepcat Bot control panel to check status, Token usage, memories, and profiles",
