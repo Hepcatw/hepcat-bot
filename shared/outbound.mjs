@@ -1,7 +1,8 @@
 // Shared outbound QQ message sender used by both gateway (direct-reply mode) and MCP qq_send_message.
 import { loadConfig, resolveOneBotConnection } from "./config.mjs";
 import { mdToPlain, splitForQQ } from "./md-to-plain.mjs";
-import { saveMemory } from "./memory.mjs";
+import { nudgeAffinity, saveMemory } from "./memory.mjs";
+import { parseAffinityTags, stripAffinityTags } from "./memory-v2-helpers.mjs";
 import { buildImageSegment, buildMessageSegments, sendGroupMsg, sendPrivateMsg } from "./onebot.mjs";
 import { hasExactStickerCodeword, pickStickerByTag } from "./stickers.mjs";
 
@@ -117,7 +118,9 @@ export async function sendFormattedQQMessage({
 }) {
   const cleanType = String(targetType || "").trim();
   const cleanId = String(targetId || "").trim();
-  const { cleaned: strippedText, memories: inlineMemories } = stripInlineMemoryTags(text);
+  const affinityChanges = parseAffinityTags(text);
+  const textWithoutAffinity = stripAffinityTags(text);
+  const { cleaned: strippedText, memories: inlineMemories } = stripInlineMemoryTags(textWithoutAffinity);
   const rawText = strippedText.trim();
   if (!cleanId) throw new Error("targetId is required");
   if (!rawText) throw new Error("text is required");
@@ -256,7 +259,27 @@ export async function sendFormattedQQMessage({
   }
 
   if (cfg.dryRun) {
-    return { ok: true, dryRun: true, savedInlineMemories, wouldSend: { targetType: cleanType, targetId: cleanId, actions } };
+    return { ok: true, dryRun: true, savedInlineMemories, affinityChangesApplied: 0, messageIds: [], wouldSend: { targetType: cleanType, targetId: cleanId, actions } };
+  }
+
+  // Apply silent <affinity .../> tags (only after dryRun gate, owner protected inside nudgeAffinity)
+  let affinityChangesApplied = 0;
+  if (cfg.affinityEnabled !== false && affinityChanges.length > 0) {
+    const chatKey = `${cleanType}:${cleanId}`;
+    const validGroupSenders = cleanType === "group"
+      ? new Set((Array.isArray(batchItems) ? batchItems : []).map((it) => String(it?.senderId || "").trim()).filter(Boolean))
+      : null;
+    for (const ch of affinityChanges.slice(0, 3)) {
+      const targetUid = cleanType === "private"
+        ? cleanId
+        : (ch.userId && validGroupSenders?.has(ch.userId) ? ch.userId : (validGroupSenders?.size === 1 ? [...validGroupSenders][0] : ""));
+      if (!targetUid || !/^\d{5,15}$/.test(targetUid)) continue;
+      if (cfg.botQQ && targetUid === String(cfg.botQQ).trim()) continue;
+      try {
+        const affRes = nudgeAffinity(targetUid, ch.delta, ch.reason, chatKey);
+        if (affRes?.ok) affinityChangesApplied += 1;
+      } catch {}
+    }
   }
 
   const results = [];
@@ -270,6 +293,9 @@ export async function sendFormattedQQMessage({
       break;
     }
   }
+  const messageIds = results
+    .map((r) => String(r?.data?.message_id ?? r?.message_id ?? "").trim())
+    .filter(Boolean);
   if (sendError) {
     if (results.length > 0) {
       return {
@@ -280,11 +306,13 @@ export async function sendFormattedQQMessage({
         targetId: cleanId,
         sentCount: results.length,
         savedInlineMemories,
+        affinityChangesApplied,
+        messageIds,
         results,
         error: sendError?.message || String(sendError),
       };
     }
     throw sendError;
   }
-  return { ok: true, dryRun: false, targetType: cleanType, targetId: cleanId, sentCount: results.length, savedInlineMemories, results };
+  return { ok: true, dryRun: false, targetType: cleanType, targetId: cleanId, sentCount: results.length, savedInlineMemories, affinityChangesApplied, messageIds, results };
 }

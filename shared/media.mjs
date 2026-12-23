@@ -361,6 +361,170 @@ export async function downloadInboundVideos(videos, conn, { maxCount = 1, maxByt
   return out;
 }
 
+const MAX_AUDIO_BYTES = 10 * 1024 * 1024; // 10 MB
+const SUPPORTED_AUDIO_EXTS = new Set([".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac"]);
+
+function guessAudioExt(contentType, urlOrFile) {
+  const ct = String(contentType || "").toLowerCase();
+  if (ct.includes("mpeg") || ct.includes("mp3")) return ".mp3";
+  if (ct.includes("wav")) return ".wav";
+  if (ct.includes("mp4") || ct.includes("m4a")) return ".m4a";
+  if (ct.includes("aac")) return ".aac";
+  if (ct.includes("opus")) return ".opus";
+  if (ct.includes("ogg")) return ".ogg";
+  if (ct.includes("flac")) return ".flac";
+  if (ct.includes("amr")) return ".amr";
+  const m = String(urlOrFile || "").match(/\.(mp3|wav|m4a|aac|ogg|opus|flac|amr|silk|slk)(?:$|\?)/i);
+  if (m) return `.${m[1].toLowerCase()}`;
+  return ".mp3";
+}
+
+async function transcodeAudioToMp3IfNeeded(filePath, destDir, maxBytes = MAX_AUDIO_BYTES) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (SUPPORTED_AUDIO_EXTS.has(ext)) {
+    return filePath;
+  }
+  const hash = crypto.createHash("md5").update(filePath + Date.now()).digest("hex").slice(0, 10);
+  const mp3Path = path.join(destDir, `aud-${Date.now()}-${hash}.mp3`);
+  try {
+    await execFileAsync(
+      "ffmpeg",
+      ["-y", "-i", filePath, "-vn", "-acodec", "libmp3lame", "-q:a", "4", mp3Path],
+      { timeout: 15000, windowsHide: true },
+    );
+    if (fs.existsSync(mp3Path)) {
+      const st = fs.statSync(mp3Path);
+      if (st.size > 0 && st.size <= maxBytes) {
+        try { fs.unlinkSync(filePath); } catch {}
+        return mp3Path;
+      }
+      try { fs.unlinkSync(mp3Path); } catch {}
+    }
+  } catch {
+    try { if (fs.existsSync(mp3Path)) fs.unlinkSync(mp3Path); } catch {}
+  }
+  try { fs.unlinkSync(filePath); } catch {}
+  return null;
+}
+
+async function fetchAudioToFile(url, destDir, maxBytes = MAX_AUDIO_BYTES, fallbackName = "") {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000);
+  try {
+    const res = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0" },
+      signal: ctrl.signal,
+    });
+    if (!res.ok || !res.body) return null;
+    const ext = guessAudioExt(res.headers.get("content-type"), fallbackName || url);
+    return await streamResponseToTempFile(res, destDir, "aud", maxBytes, ext);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function downloadInboundAudios(audios, conn, { maxCount = 2, maxBytes = MAX_AUDIO_BYTES } = {}) {
+  if (!Array.isArray(audios) || audios.length === 0) return [];
+  const dir = getMediaDir();
+  pruneOldMedia(dir);
+  const out = [];
+
+  const finalizeAudio = async (rawPath, fileName) => {
+    if (!rawPath) return null;
+    const finalPath = await transcodeAudioToMp3IfNeeded(rawPath, dir, maxBytes);
+    if (!finalPath || !fs.existsSync(finalPath)) return null;
+    const st = fs.statSync(finalPath);
+    if (!st.isFile() || st.size === 0 || st.size > maxBytes) {
+      try { fs.unlinkSync(finalPath); } catch {}
+      return null;
+    }
+    const durationSec = await probeVideoDuration(finalPath);
+    return { path: finalPath, fileName, sizeBytes: st.size, durationSec };
+  };
+
+  const tryCopyLocal = async (srcPath, fileName) => {
+    if (!srcPath || !fs.existsSync(srcPath)) return null;
+    const st = fs.statSync(srcPath);
+    if (!st.isFile() || st.size === 0 || st.size > maxBytes) return null;
+    const ext = guessAudioExt("", srcPath);
+    const hash = crypto.createHash("md5").update(srcPath + Date.now()).digest("hex").slice(0, 10);
+    const dest = path.join(dir, `aud-${Date.now()}-${hash}${ext}`);
+    fs.copyFileSync(srcPath, dest);
+    return finalizeAudio(dest, fileName);
+  };
+
+  for (const aud of audios.slice(0, maxCount)) {
+    let url = String(aud?.url || "").trim();
+    const file = String(aud?.file || "").trim();
+    const localPath = String(aud?.path || "").trim();
+    const fileName = path.basename(file || localPath || "") || "voice.mp3";
+
+    // Prefer OneBot get_record (SnowLuma converts QQ voice/AMR directly to MP3 base64)
+    if (file && conn) {
+      try {
+        const info = await callOneBotApi(conn, "get_record", { file, out_format: "mp3" }, 10000);
+        const b64 = typeof info?.base64 === "string" ? info.base64.trim() : "";
+        if (b64 && Math.floor((b64.length * 3) / 4) <= maxBytes) {
+          const buf = Buffer.from(b64, "base64");
+          if (buf.length > 0 && buf.length <= maxBytes) {
+            const hash = crypto.createHash("md5").update(buf).digest("hex").slice(0, 10);
+            const dest = path.join(dir, `aud-${Date.now()}-${hash}.mp3`);
+            fs.writeFileSync(dest, buf);
+            const done = await finalizeAudio(dest, fileName.replace(/\.(?:amr|silk|slk)$/i, ".mp3"));
+            if (done) {
+              out.push(done);
+              continue;
+            }
+          }
+        }
+        if (info?.file && !/^https?:\/\//i.test(info.file) && fs.existsSync(info.file)) {
+          const copied = await tryCopyLocal(info.file, fileName);
+          if (copied) {
+            out.push(copied);
+            continue;
+          }
+        }
+        if (!url && info?.url && /^https?:\/\//i.test(info.url)) {
+          url = info.url;
+        } else if (!url && info?.file && /^https?:\/\//i.test(info.file)) {
+          url = info.file;
+        }
+      } catch {}
+    }
+
+    if (localPath) {
+      try {
+        const copied = await tryCopyLocal(localPath, fileName);
+        if (copied) {
+          out.push(copied);
+          continue;
+        }
+      } catch {}
+    }
+
+    if (file && fs.existsSync(file)) {
+      try {
+        const copied = await tryCopyLocal(file, fileName);
+        if (copied) {
+          out.push(copied);
+          continue;
+        }
+      } catch {}
+    }
+
+    if (url && /^https?:\/\//i.test(url)) {
+      const saved = await fetchAudioToFile(url, dir, maxBytes, fileName);
+      if (saved) {
+        const done = await finalizeAudio(saved.path, fileName);
+        if (done) out.push(done);
+      }
+    }
+  }
+  return out;
+}
+
 export async function extractVideoKeyframeGrid(videoPath, { durationSec = null } = {}) {
   if (!videoPath || !fs.existsSync(videoPath)) return null;
   const dir = getMediaDir();

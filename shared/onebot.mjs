@@ -203,6 +203,13 @@ export async function getImageInfo(conn, file) {
   return callOneBotApi(conn, "get_image", { file: String(file || "") });
 }
 
+export async function getRecordInfo(conn, file, outFormat = "mp3", timeoutMs = 10000) {
+  return callOneBotApi(conn, "get_record", {
+    file: String(file || ""),
+    out_format: String(outFormat || "mp3"),
+  }, timeoutMs);
+}
+
 export function extractEventTextAndMentions(evt, selfId) {
   const rawSegments = Array.isArray(evt?.message) ? evt.message : null;
   let text = "";
@@ -260,6 +267,7 @@ export function extractEventTextAndMentions(evt, selfId) {
       }
       if (m.startsWith("[CQ:image")) return "[图片]";
       if (m.startsWith("[CQ:video")) return "[视频]";
+      if (m.startsWith("[CQ:record")) return "[语音]";
       if (m.startsWith("[CQ:face")) return "[表情]";
       return "";
     }).trim();
@@ -267,6 +275,7 @@ export function extractEventTextAndMentions(evt, selfId) {
 
   const images = [];
   const videos = [];
+  const audios = [];
   const forwardIds = [];
   if (rawSegments) {
     for (const seg of rawSegments) {
@@ -274,6 +283,20 @@ export function extractEventTextAndMentions(evt, selfId) {
       if (seg.type === "forward") {
         const fid = String(seg.data?.id || seg.data?.resid || seg.data?.res_id || "").trim();
         if (fid) forwardIds.push(fid);
+        continue;
+      }
+      if (seg.type === "record") {
+        const d = seg.data && typeof seg.data === "object" ? seg.data : {};
+        const url = String(d.url || "").trim();
+        const file = String(d.file || "").trim();
+        const pathStr = String(d.path || "").trim();
+        if (url || pathStr || file) {
+          audios.push({
+            url: url || (/^https?:\/\//i.test(file) ? file : ""),
+            file,
+            path: pathStr,
+          });
+        }
         continue;
       }
       if (seg.type === "video") {
@@ -318,7 +341,18 @@ export function extractEventTextAndMentions(evt, selfId) {
         videos.push({ url, file, path: "" });
       }
     }
+    const cqRecRe = /\[CQ:record,([^\]]+)\]/gi;
+    while ((m = cqRecRe.exec(raw)) !== null) {
+      const body = m[1] || "";
+      const urlMatch = body.match(/(?:^|,)url=([^,\]]+)/i);
+      const fileMatch = body.match(/(?:^|,)file=([^,\]]+)/i);
+      const url = urlMatch ? urlMatch[1].replace(/&amp;/g, "&").trim() : "";
+      const file = fileMatch ? fileMatch[1].replace(/&amp;/g, "&").trim() : "";
+      if (url || file) {
+        audios.push({ url, file, path: "" });
+      }
+    }
   }
 
-  return { text, mentionedSelf, replyToId, images, videos, forwardIds };
+  return { text, mentionedSelf, replyToId, images, videos, audios, forwardIds };
 }

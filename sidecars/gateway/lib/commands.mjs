@@ -14,6 +14,7 @@ import {
   saveConfig,
 } from "../../../shared/config.mjs";
 import { truncateText as safeTruncate } from "../../../shared/md-to-plain.mjs";
+import { isMemoryDistillReady, runMemoryDistillCycle } from "../../../shared/memory-distiller.mjs";
 import {
   clearTokenUsage,
   deleteChatSession,
@@ -696,13 +697,14 @@ export function createOwnerSlashCommandHandler(ctx) {
       await replyCommandOutput(evt, `已为当前会话（${targetKey}）单独切换模型为: ${resolved}（不影响其他会话；发 /model default 恢复全局）`);
       return true;
     }
-    if (cmd === "/think" || cmd === "/tier") {
+    if (cmd === "/think" || cmd === "/tier" || cmd === "/low" || cmd === "/medium" || cmd === "/med" || cmd === "/high" || cmd === "/xhigh") {
       if (evt.message_type === "group") {
         await replyCommandOutput(evt, "思考档位自动路由和 /think 锁档目前仅对主人私聊生效喵~（群聊切模型请用 /model）");
         return true;
       }
       const targetKey = getOwnerPrivateChatKey(evt.user_id, Boolean(cfg.ownerQQ && String(evt.user_id) === String(cfg.ownerQQ)));
-      const sub = String(arg || "").trim().toLowerCase();
+      let sub = (cmd === "/think" || cmd === "/tier") ? String(arg || "").trim().toLowerCase() : cmd.slice(1);
+      if (sub === "med") sub = "medium";
       if (!sub || sub === "status") {
         const enabled = cfg.autoThinkingRouter !== false;
         const lock = manualTierLocks.get(targetKey);
@@ -900,7 +902,7 @@ export function createOwnerSlashCommandHandler(ctx) {
         "· /静音 [分钟] | /解禁 — 单群临时静音与解除",
         "· /加白 | /退白 | /白名单 — 群白名单快速管理",
         "· /model [模型] | /think [auto|off|low|med|high|xhigh] | /persona <人设> — 模型/思考路由/人设",
-        "· /记忆 | /档案 [QQ/昵称|删 QQ] — 记忆与群友档案",
+        "· /记忆 | /档案 [QQ/昵称|删 QQ] | /整理记忆 — 记忆与群友档案",
         "· /收图 | /偷图标签 — 表情包收藏与标签查看",
         "· /天气 [城市] — 本地零 Token 天气查询",
         "· /pause | /resume | /dryrun | /重启 — 暂停/演练/重启网关",
@@ -941,6 +943,29 @@ export function createOwnerSlashCommandHandler(ctx) {
       } catch (err) {
         await replyCommandOutput(evt, `查询额度失败：${err?.message || String(err)}`);
       }
+      return true;
+    }
+    if (cmd === "/整理记忆" || cmd === "/distill") {
+      const useDeepSeek = cfg.memoryDistillEnabled !== false;
+      if (useDeepSeek && !isMemoryDistillReady(cfg)) {
+        await replyCommandOutput(evt, "DeepSeek 后台记忆整理未就绪：请先在面板配置 DeepSeek 外审 API，或取消勾选改由主模型自行整理。");
+        return true;
+      }
+      const res = typeof ctx.runDistillNow === "function"
+        ? await ctx.runDistillNow(cfg, { force: true })
+        : await runMemoryDistillCycle(cfg, { selfId: getSelfId(), force: true, log });
+      if (!res.ok) {
+        await replyCommandOutput(evt, `记忆整理跳过：${res.reason}`);
+        return true;
+      }
+      if (res.results.length === 0) {
+        await replyCommandOutput(evt, "当前没有足够的未整理新聊天记录。");
+        return true;
+      }
+      const summary = res.results
+        .map((r) => `${r.chatKey}: 处理${r.processed}条 -> 新增${r.saved}条记忆 / 淘汰${r.superseded}条 / 画像${r.profiles}个`)
+        .join("\n");
+      await replyCommandOutput(evt, `DeepSeek 记忆整理完成：\n${summary}`);
       return true;
     }
     if (cmd === "/reset" || cmd === "/老吴") {

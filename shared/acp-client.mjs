@@ -12,6 +12,7 @@ const DEFAULT_TIMEOUT_MS = 90000;
 const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_TURN_CHUNK_BYTES = 2 * 1024 * 1024;
 export const MAX_INLINE_VIDEO_BYTES = 12 * 1024 * 1024;
+export const MAX_INLINE_AUDIO_BYTES = 5 * 1024 * 1024;
 
 function guessImageMimeType(filePath) {
   const ext = path.extname(String(filePath || "")).toLowerCase();
@@ -27,6 +28,17 @@ function guessVideoMimeType(filePath) {
   if (ext === ".mov") return "video/quicktime";
   if (ext === ".mkv") return "video/x-matroska";
   return "video/mp4";
+}
+
+function guessAudioMimeType(filePath) {
+  const ext = path.extname(String(filePath || "")).toLowerCase();
+  if (ext === ".wav") return "audio/wav";
+  if (ext === ".m4a") return "audio/mp4";
+  if (ext === ".aac") return "audio/aac";
+  if (ext === ".ogg") return "audio/ogg";
+  if (ext === ".opus") return "audio/opus";
+  if (ext === ".flac") return "audio/flac";
+  return "audio/mpeg";
 }
 
 async function buildImagePromptBlocks(images) {
@@ -64,6 +76,29 @@ async function buildVideoPromptBlocks(videos) {
         resource: {
           uri: pathToFileURL(filePath).href,
           mimeType: guessVideoMimeType(filePath),
+          blob: buf.toString("base64"),
+        },
+      });
+    } catch {}
+  }
+  return blocks;
+}
+
+async function buildAudioPromptBlocks(audios) {
+  if (!Array.isArray(audios) || audios.length === 0) return [];
+  const blocks = [];
+  for (const item of audios) {
+    const filePath = typeof item === "string" ? item : item?.path;
+    if (!filePath) continue;
+    try {
+      const st = await fs.promises.stat(filePath);
+      if (!st.isFile() || st.size === 0 || st.size > MAX_INLINE_AUDIO_BYTES) continue;
+      const buf = await fs.promises.readFile(filePath);
+      blocks.push({
+        type: "resource",
+        resource: {
+          uri: pathToFileURL(filePath).href,
+          mimeType: guessAudioMimeType(filePath),
           blob: buf.toString("base64"),
         },
       });
@@ -426,7 +461,7 @@ export class AcpClient {
     return sessionId;
   }
 
-  async prompt(sessionId, text, { timeoutMs = DEFAULT_TIMEOUT_MS, isAborted = null, model = "", images = [], videos = [] } = {}) {
+  async prompt(sessionId, text, { timeoutMs = DEFAULT_TIMEOUT_MS, isAborted = null, model = "", images = [], videos = [], audios = [] } = {}) {
     await this.ensureReady();
     let effectiveModel = this.sessionModels.get(sessionId) || model;
     let modelSwitchFailed = false;
@@ -445,11 +480,12 @@ export class AcpClient {
       sawToolSinceStep: false,
     };
     this.activeTurns.set(sessionId, turn);
-    const [imgBlocks, vidBlocks] = await Promise.all([
+    const [imgBlocks, vidBlocks, audBlocks] = await Promise.all([
       buildImagePromptBlocks(images),
       buildVideoPromptBlocks(videos),
+      buildAudioPromptBlocks(audios),
     ]);
-    const promptBlocks = [{ type: "text", text }, ...imgBlocks, ...vidBlocks];
+    const promptBlocks = [{ type: "text", text }, ...imgBlocks, ...vidBlocks, ...audBlocks];
     try {
       const res = await this._sendRequest("session/prompt", {
         sessionId,

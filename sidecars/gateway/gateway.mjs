@@ -15,12 +15,15 @@ import {
   forgetMemoriesByQuery,
   getChatSession,
   getRecentChatLog,
+  invalidateBotGroupReply,
   parseMemoryCommand,
   purgeChatLogMessages,
+  recordBotGroupReply,
   recordTokenUsage,
   saveMemory,
   listChatSessions,
   setNoMemoryUser,
+  touchMemories,
   upsertChatSession,
   getLastChatContextTokens,
 } from "../../shared/memory.mjs";
@@ -38,17 +41,21 @@ import {
   setMsgEmojiLike,
 } from "../../shared/onebot.mjs";
 import { sendFormattedQQMessage, stripInlineMemoryTags } from "../../shared/outbound.mjs";
+import { stripAffinityTags } from "../../shared/memory-v2-helpers.mjs";
 import {
   fetchOpenMeteoWeather,
+  shouldChimeInWithDeepSeek,
 } from "../../shared/local-extras.mjs";
 import { pickStickerByTag, stealStickerFromUrl } from "../../shared/stickers.mjs";
 import { getPersona } from "../../shared/personas.mjs";
 import {
+  auditWithDeepSeek,
   blockUser,
   checkInboundSafety,
   ensureLocalAuditProxy,
   triggerLocalAuditProxyAuthCheck,
   isBlockedUser,
+  isSafetyAuditReady,
 } from "../../shared/safety-guard.mjs";
 import { getCatWorkspaceDir, syncCatWorkspace } from "../../shared/workspace.mjs";
 import { createGatewayReports } from "./lib/reports.mjs";
@@ -505,11 +512,13 @@ const chatAbortGen = new Map();
 const convSeenLogIds = new Map(); // convId -> Set<chat_log.id>
 const convSeenMemIds = new Map(); // convId -> Set<memories.id>
 const convSeenProfiles = new Map(); // convId -> Map<uid, profileText>
+const convSeenExtras = new Map(); // convId -> Map<extraKey, line>
 
 const {
   getSeenSet,
   getSeenMemSet,
   getSeenProfileMap,
+  getSeenExtraMap,
   formatRecentTimestamp,
   collectRecentContextLines,
   extractForwardLines,
@@ -524,6 +533,7 @@ const {
   convSeenLogIds,
   convSeenMemIds,
   convSeenProfiles,
+  convSeenExtras,
   restartNotifiedChats,
   GATEWAY_STARTED_TIME_STR,
   MAX_RECENT_CONTEXT_LINES,
@@ -729,6 +739,7 @@ async function cleanupOldConversation(oldConvId) {
     chatAcpClient.closeSession(id).catch(() => {});
   }
   convSeenProfiles.delete(id);
+  convSeenExtras.delete(id);
 
   // 1. Delete via Antigravity ConversationService HTTP API (best-effort)
   const lsAddr = (process.env.ANTIGRAVITY_LS_ADDRESS || "").trim();
@@ -810,7 +821,7 @@ const {
   log,
 });
 
-async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null, { isRestricted = false, isOwner = false, source = "chat", imagePaths = [], videoPaths = [], routeHint = null } = {}) {
+async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null, { isRestricted = false, isOwner = false, source = "chat", imagePaths = [], videoPaths = [], audioPaths = [], routeHint = null } = {}) {
   const myGen = getChatGen(chatKey);
   return enqueueChat(chatKey, async () => {
     if (getChatGen(chatKey) !== myGen) return { replied: false };
@@ -865,6 +876,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     }
 
     try {
+    let pendingTouchMeta = null;
     if (!shouldRotate) {
       const needPersona = existing.personaId !== personaStamp;
       const built = await buildPromptFn({
@@ -877,6 +889,8 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       pendingSeenLogIds = typeof built === "string" ? [] : (built.seenLogIds || []);
       pendingSeenMemIds = typeof built === "string" ? [] : (built.seenMemIds || []);
       const pendingSeenProfiles = typeof built === "string" ? [] : (built.seenProfiles || []);
+      const pendingSeenExtras = typeof built === "string" ? [] : (built.seenExtras || []);
+      pendingTouchMeta = typeof built === "string" ? null : (built.touchMeta || null);
       sentPromptText = promptText;
       prevMaxStep = useAcp ? -1 : getTranscriptMaxStep(existing.conversationId);
       try {
@@ -890,6 +904,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
               model,
               images: imagePaths,
               videos: videoPaths,
+              audios: audioPaths,
             });
           } catch (acpErr) {
             // Try loading persisted session once after ACP restart
@@ -905,6 +920,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
               model,
               images: imagePaths,
               videos: videoPaths,
+              audios: audioPaths,
             });
           }
         } else {
@@ -926,6 +942,10 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
           const pm = getSeenProfileMap(convId);
           for (const [uid, sig] of pendingSeenProfiles) pm.set(uid, sig);
         }
+        if (pendingSeenExtras.length > 0) {
+          const em = getSeenExtraMap(convId);
+          if (em) for (const [ek, ev] of pendingSeenExtras) em.set(ek, ev);
+        }
         log(`Forwarded to ${convId} (${chatKey}, turn=${nextTurnCount}, backend=${useAcp ? "acp" : "agentapi"}, model=${model}${personaChanged ? ", personaHotReload" : ""}${isProactive ? ", proactive-no-touch" : ""})`);
       } catch (err) {
         directReply = null;
@@ -945,6 +965,8 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       pendingSeenLogIds = typeof built === "string" ? [] : (built.seenLogIds || []);
       pendingSeenMemIds = typeof built === "string" ? [] : (built.seenMemIds || []);
       const pendingSeenProfilesNew = typeof built === "string" ? [] : (built.seenProfiles || []);
+      const pendingSeenExtrasNew = typeof built === "string" ? [] : (built.seenExtras || []);
+      pendingTouchMeta = typeof built === "string" ? null : (built.touchMeta || null);
       sentPromptText = promptText;
       if (useAcp) {
         const acp = getAcpClient({ isOwnerPrivate });
@@ -967,6 +989,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
               model,
               images: imagePaths,
               videos: videoPaths,
+              audios: audioPaths,
             });
           } catch (acpErr) {
             // Recover immediately instead of burning a second full timeout after a mid-turn ACP restart.
@@ -983,6 +1006,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
               model,
               images: imagePaths,
               videos: videoPaths,
+              audios: audioPaths,
             });
           }
         }
@@ -1013,6 +1037,10 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         if (pendingSeenProfilesNew.length > 0) {
           const pm = getSeenProfileMap(convId);
           for (const [uid, sig] of pendingSeenProfilesNew) pm.set(uid, sig);
+        }
+        if (pendingSeenExtrasNew.length > 0) {
+          const em = getSeenExtraMap(convId);
+          if (em) for (const [ek, ev] of pendingSeenExtrasNew) em.set(ek, ev);
         }
         log(`Created conversation ${convId} for ${chatKey} (backend=${useAcp ? "acp" : "agentapi"}, model=${model})`);
       }
@@ -1092,6 +1120,9 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       return { replied: false };
     }
     if (reply.alreadySentViaTool) {
+      if (pendingTouchMeta?.ids?.length) {
+        try { touchMemories(pendingTouchMeta.ids, pendingTouchMeta); } catch {}
+      }
       log(`Skipped relay for ${chatKey} (model already called qq_send_message)`);
       return { replied: true };
     }
@@ -1218,19 +1249,31 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         isOwner: !isRestricted,
       });
       if (res?.ok && !res.dryRun) {
+        if (pendingTouchMeta?.ids?.length) {
+          try { touchMemories(pendingTouchMeta.ids, pendingTouchMeta); } catch {}
+        }
         try {
-          const logCleanText = stripInlineMemoryTags(cleanReply).cleaned
+          const logCleanText = stripInlineMemoryTags(stripAffinityTags(cleanReply)).cleaned
             .replace(/<sticker:[^>]+>/gi, "")
             .replace(/<reply:[^>]+>/gi, "")
             .replace(/\|\|\|/g, " ")
             .trim();
+          const sentMsgId = res?.messageIds?.[0] || "";
           const insertedId = appendChatLog({
             chatKey,
             senderId: selfId || "bot",
             senderName: cfg.botName || "我",
-            messageId: "",
+            messageId: sentMsgId,
             text: logCleanText || cleanReply.replace(/\|\|\|/g, " "),
           });
+          if (relayTarget.targetType === "group" && logCleanText) {
+            recordBotGroupReply({
+              chatKey,
+              messageId: sentMsgId,
+              persona: persona?.id || "",
+              body: logCleanText,
+            });
+          }
           // Mark bot's own just-sent reply as seen in convId directly using inserted rowid
           if (insertedId > 0 && convId) {
             getSeenSet(convId).add(insertedId);
@@ -1238,7 +1281,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         } catch {}
       }
       log(
-        `Relayed direct reply to ${chatKey} (sent=${res?.sentCount || 0}, dryRun=${Boolean(res?.dryRun)}${res?.savedInlineMemories ? `, inlineMem=${res.savedInlineMemories}` : ""})`,
+        `Relayed direct reply to ${chatKey} (sent=${res?.sentCount || 0}, dryRun=${Boolean(res?.dryRun)}${res?.savedInlineMemories ? `, inlineMem=${res.savedInlineMemories}` : ""}${res?.affinityChangesApplied ? `, aff=${res.affinityChangesApplied}` : ""})`,
       );
       return { replied: Boolean(res?.ok && (res?.sentCount || 0) > 0) };
     } catch (err) {
@@ -1322,6 +1365,7 @@ const handleOwnerSlashCommand = createOwnerSlashCommandHandler({
   execFileAsync,
   gatewayEntryPath: fileURLToPath(import.meta.url),
   getSelfId: () => selfId,
+  runDistillNow: (cfg, opts) => scheduledTasks.runDistillNow(cfg, opts),
   getOwnerAcpClient: () => ownerAcpClient,
   getChatAcpClient: () => chatAcpClient,
   resolveAgyBinary,
@@ -1417,8 +1461,8 @@ async function flushGroupBuffer(groupId) {
     })
     .map((m) => {
       if (m.mentionedSelf) return m;
-      const stripped = String(m.text || "").replace(/\[(?:图片|视频)(?::[^\]]*)?\]/g, "").replace(/\s+/g, " ").trim();
-      return { ...m, text: stripped, images: [], videos: [] };
+      const stripped = String(m.text || "").replace(/\[(?:图片|视频|语音)(?::[^\]]*)?\]/g, "").replace(/\s+/g, " ").trim();
+      return { ...m, text: stripped, images: [], videos: [], audios: [] };
     })
     .filter((m) => m.mentionedSelf || Boolean(m.text));
   if (trimmedItems.length === 0) return;
@@ -1455,12 +1499,62 @@ async function flushGroupBuffer(groupId) {
     return;
   }
 
+  // Serialize chime-in/follow-up/audit checks per group so rapid batches don't race into duplicate calls
+  if ((isChimeInTurn || isFollowUpTurn) && activeGroupDispatches.has(groupId)) {
+    return;
+  }
+  const hasAtMention = trimmedItems.some((m) => m.mentionedSelf);
+  const hasOwnerNameMention = Boolean(cfg.ownerQQ && cfg.botName && trimmedItems.some((m) => String(m.senderId) === String(cfg.ownerQQ) && m.text.includes(cfg.botName)));
+  const isNameOnlyTrigger = hasExplicitTrigger && !hasAtMention && !hasOwnerNameMention;
+  const needChimeGate = (isChimeInTurn || isFollowUpTurn || isNameOnlyTrigger) && cfg.smartChimeInFilter !== false;
+  if (needChimeGate) {
+    activeGroupDispatches.add(groupId);
+  }
+  try {
+  if (needChimeGate) {
+    const rawPreview = trimmedItems.map((m) => `${m.senderName}: ${m.text}`).join("\n");
+    const preview = isNameOnlyTrigger
+      ? `[提示: 消息仅提到了机器人名字「${cfg.botName}」但未@，请判断对方是在直接对机器人说话，还是只是在跟别人聊起/吐槽机器人]\n${rawPreview}`
+      : rawPreview;
+    const gate = await shouldChimeInWithDeepSeek(preview, cfg);
+    if (!gate.chimeIn && (gate.checked || (gate.error && (isChimeInTurn || isFollowUpTurn)))) {
+      const kind = isFollowUpTurn ? "follow-up" : (isNameOnlyTrigger ? "name-mention" : "chime-in");
+      log(`DeepSeek ${kind} filter skipped group:${groupId} (${gate.reason})`);
+      return;
+    }
+  }
+
   const chatKey = `group:${groupId}`;
   const isOwnerOnly = Boolean(cfg.ownerQQ && trimmedItems.every((m) => String(m.senderId) === cfg.ownerQQ));
 
   // Prefer explicit @mention over casual botName keyword match so casual mentions don't hijack quote targets
   const explicitMention = [...trimmedItems].reverse().find((m) => m.mentionedSelf);
-  const { extraContext, imagePaths, videoPaths } = await resolveExtraContext(trimmedItems, cfg, { isGroup: true, isOwnerPrivate: false });
+  const lastTrigger = explicitMention
+    || [...trimmedItems].reverse().find((m) => cfg.botName && m.text.includes(cfg.botName))
+    || trimmedItems[trimmedItems.length - 1];
+  const { extraContext, quotedText, imagePaths, videoPaths, audioPaths } = await resolveExtraContext(trimmedItems, cfg, { isGroup: true, isOwnerPrivate: false });
+
+  // Layer 2: Optional DeepSeek / OpenAI-compatible multimodal semantic safety audit (text + quoted + forwards + images)
+  if (!isOwnerOnly && isSafetyAuditReady(cfg)) {
+    const nonOwnerLines = trimmedItems
+      .filter((m) => !cfg.ownerQQ || String(m.senderId) !== String(cfg.ownerQQ))
+      .map((m) => `${m.senderName}(${m.senderId}): ${m.text}`)
+      .join("\n");
+    const auditInput = quotedText ? `${nonOwnerLines}\n[QUOTED]\n${quotedText}` : nonOwnerLines;
+    const audit = await auditWithDeepSeek(auditInput, cfg, imagePaths);
+    if (audit.blocked) {
+      const suspects = trimmedItems.filter((m) => !cfg.ownerQQ || String(m.senderId) !== String(cfg.ownerQQ));
+      handleSafetyAuditBlocked(cfg, {
+        chatKey,
+        suspects,
+        messageIds: suspects.map((m) => m.messageId),
+        senderIds: suspects.map((m) => m.senderId),
+        audit,
+        preview: auditInput,
+      });
+      return;
+    }
+  }
   for (const m of trimmedItems) {
     if (m.messageId) seenMsgIds.add(String(m.messageId));
   }
@@ -1485,7 +1579,6 @@ async function flushGroupBuffer(groupId) {
   }
 
   activeGroupDispatches.add(groupId);
-  try {
     const dispatchRes = await dispatchToAntigravity(
       chatKey,
       ({ includePersona, persona, personaUpdated, convId }) =>
@@ -1511,7 +1604,7 @@ async function flushGroupBuffer(groupId) {
         atUserId: undefined,
         batchItems: trimmedItems,
       },
-      { isRestricted: !isOwnerOnly, source: isFollowUpTurn ? "follow_up" : (isChimeInTurn ? "chime_in" : "chat"), imagePaths, videoPaths },
+      { isRestricted: !isOwnerOnly, source: isFollowUpTurn ? "follow_up" : (isChimeInTurn ? "chime_in" : "chat"), imagePaths, videoPaths, audioPaths },
     );
     if (cfg.requireMentionInGroup) {
       if (dispatchRes?.replied && nextFollowUpRemaining > 0) {
@@ -1555,9 +1648,25 @@ function enqueuePrivateBufferedItem(senderId, item, cfg) {
     const pChatKey = getOwnerPrivateChatKey(senderId, latestIsOwner);
     const allPokes = items.every((it) => Boolean(it.isPoke));
     try {
-      const { extraContext, quotedText, imagePaths, videoPaths } = allPokes
-        ? { extraContext: "", quotedText: "", imagePaths: [], videoPaths: [] }
+      const { extraContext, quotedText, imagePaths, videoPaths, audioPaths } = allPokes
+        ? { extraContext: "", quotedText: "", imagePaths: [], videoPaths: [], audioPaths: [] }
         : await resolveExtraContext(items, latestCfg, { isGroup: false, isOwnerPrivate: latestIsOwner });
+      if (!latestIsOwner && !allPokes && isSafetyAuditReady(latestCfg)) {
+        const combinedText = items.map((it) => it.text).filter(Boolean).join("\n");
+        const auditInput = quotedText ? `${combinedText}\n[QUOTED]\n${quotedText}` : combinedText;
+        const audit = await auditWithDeepSeek(auditInput, latestCfg, imagePaths);
+        if (audit.blocked) {
+          handleSafetyAuditBlocked(latestCfg, {
+            chatKey: pChatKey,
+            suspects: items.map((it) => ({ senderId: it.senderId, senderName: it.senderName, text: it.text })),
+            messageIds: items.map((it) => it.messageId),
+            senderIds: [senderId],
+            audit,
+            preview: auditInput,
+          });
+          return;
+        }
+      }
       const routeItems = allPokes ? items : items.filter((it) => !it.isPoke);
       await dispatchToAntigravity(
         pChatKey,
@@ -1587,6 +1696,7 @@ function enqueuePrivateBufferedItem(senderId, item, cfg) {
           source: allPokes ? "poke" : "chat",
           imagePaths,
           videoPaths,
+          audioPaths,
           routeHint: {
             userText: routeItems.map((it) => it.text).filter(Boolean).join("\n"),
             quotedText,
@@ -1628,6 +1738,22 @@ async function handleOneBotEvent(evt) {
     selfId = expectedBotQQ;
   } else if (evtSelfId && !selfId) {
     selfId = evtSelfId;
+  }
+
+  if (evt.post_type === "notice" && evt.notice_type === "group_recall") {
+    const groupId = String(evt.group_id || "");
+    const recalledMsgId = String(evt.message_id || "");
+    if (groupId && recalledMsgId) {
+      const rKey = `group:${groupId}`;
+      try {
+        const inv = invalidateBotGroupReply(rKey, recalledMsgId);
+        const purged = purgeChatLogMessages(rKey, [recalledMsgId]);
+        if (inv > 0 || purged > 0) {
+          log(`Group recall invalidated ${rKey} msg=${recalledMsgId} (replies=${inv}, logs=${purged})`);
+        }
+      } catch {}
+    }
+    return;
   }
 
   if (evt.post_type === "notice" && evt.notice_type === "group_increase") {
@@ -1736,7 +1862,7 @@ async function handleOneBotEvent(evt) {
 
   const cfg = loadConfig();
   const senderName = String(evt.sender?.card || evt.sender?.nickname || senderId);
-  const { text, mentionedSelf, replyToId, images, videos, forwardIds } = extractEventTextAndMentions(evt, selfId);
+  const { text, mentionedSelf, replyToId, images, videos, audios, forwardIds } = extractEventTextAndMentions(evt, selfId);
   const isOwner = Boolean(cfg.ownerQQ && senderId === cfg.ownerQQ);
   if (isOwner) {
     lastOwnerActivityAt = Date.now();
@@ -1787,13 +1913,41 @@ async function handleOneBotEvent(evt) {
     const memCmd = parseMemoryCommand(stripSelfMention(text));
     if (memCmd) {
       try {
+        if (memCmd.action === "blocked_secret") {
+          await replyCommandOutput(evt, memCmd.reason || "包含敏感信息，不会写入长期记忆。");
+          return;
+        }
         if (memCmd.action === "no_memory") {
           setNoMemoryUser(senderId, memCmd.enabled);
+          if (memCmd.enabled) {
+            const curSess = getChatSession(chatKey);
+            if (curSess?.conversationId) {
+              convSeenMemIds.delete(curSess.conversationId);
+              convSeenProfiles.delete(curSess.conversationId);
+              convSeenExtras.delete(curSess.conversationId);
+              if (evt.message_type === "private") {
+                cleanupOldConversation(curSess.conversationId).catch(() => {});
+                deleteChatSession(chatKey);
+              }
+            }
+          }
           await replyCommandOutput(evt, memCmd.enabled ? "好啦，以后不再记你的事，之前的个人记忆也收起来了。" : "好耶，恢复记住你的事啦~");
           return;
         }
         if (memCmd.action === "forget") {
           const r = forgetMemoriesByQuery(memCmd.query, isOwner ? "" : senderId);
+          if (r.count > 0) {
+            const curSess = getChatSession(chatKey);
+            if (curSess?.conversationId) {
+              convSeenMemIds.delete(curSess.conversationId);
+              convSeenProfiles.delete(curSess.conversationId);
+              convSeenExtras.delete(curSess.conversationId);
+              if (evt.message_type === "private") {
+                cleanupOldConversation(curSess.conversationId).catch(() => {});
+                deleteChatSession(chatKey);
+              }
+            }
+          }
           await replyCommandOutput(evt, r.count > 0 ? `已经忘掉 ${r.count} 条相关记忆啦。` : "没翻到相关的记忆呢。");
           return;
         }
@@ -1921,6 +2075,7 @@ async function handleOneBotEvent(evt) {
         replyToId,
         images,
         videos,
+        audios,
         forwardIds,
         isPoke: false,
       },
@@ -1944,6 +2099,7 @@ async function handleOneBotEvent(evt) {
       replyToId,
       images,
       videos,
+      audios,
       forwardIds,
     });
     groupBuffers.set(groupId, list);
@@ -1977,6 +2133,9 @@ const scheduledTasks = createScheduledTasks({
   resolveContextBudgets,
   collectRecentContextLines,
   dispatchToAntigravity,
+  isAcpBackend,
+  getAcpClient,
+  cleanupOldConversation,
   checkWeeklyMemoryAuditTick: weeklyMemoryAuditor.checkWeeklyMemoryAuditTick,
   log,
 });
@@ -2089,10 +2248,15 @@ async function connectLoop() {
     }
   });
 
+  let errorHandled = false;
   ws.addEventListener("close", (e) => scheduleReconnect(`code=${e.code}`));
   ws.addEventListener("error", (e) => {
-    try { ws.close(); } catch {}
+    if (errorHandled) return;
+    errorHandled = true;
     scheduleReconnect(e?.message ? `error:${e.message}` : "error");
+    if (ws.readyState === WebSocket.OPEN) {
+      try { ws.close(); } catch {}
+    }
   });
 }
 

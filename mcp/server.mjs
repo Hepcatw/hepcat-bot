@@ -7,26 +7,51 @@ import { getDataDir, loadConfig, resolveModelId, saveConfig, resolveOneBotConnec
 import { syncCatWorkspace, getCatWorkspaceMountStatus } from "../shared/workspace.mjs";
 import {
   FACT_TIERS,
+  buildMemoryAssoc,
   clearChatLogs,
+  clearRecallLogs,
   clearTokenUsage,
+  deleteChatImpression,
+  deleteRelation,
   deleteUserProfile,
+  forgetPerson,
+  getDailyDistillBatches,
+  getMemoryEngineStats,
+  getMemoryRelated,
+  getPersonaNotes,
+  getPersonaOverview,
+  getPersonaPerson,
   getRecentChatLog,
   getTokenUsageStats,
   getUserChatMembershipMap,
   getUserProfile,
   listAllMemories,
+  listChatImpressions,
   listChatSessions,
   listNoMemoryUsers,
+  listRecallLogs,
+  listRelations,
   listUserProfiles,
+  nudgeAffinity,
+  previewMemoryAssoc,
   promoteMemoryTier,
+  resetPersonPrivateMemory,
+  restoreMemory,
+  saveChatImpression,
   saveMemory,
+  savePersonaPerson,
+  saveRelation,
   saveUserProfile,
   searchMemories,
+  searchMemoriesHybrid,
   listMemories,
+  setAffinity,
   setNoMemoryUser,
   supersedeMemory,
   updateMemoryContent,
+  updateRelation,
 } from "../shared/memory.mjs";
+import { isMemoryDistillReady, runMemoryDistillCycle, runMemoryMaintenanceCycle } from "../shared/memory-distiller.mjs";
 import {
   buildImageSegment,
   buildMessageSegments,
@@ -422,6 +447,27 @@ const TOOLS = [
         memoryDistillEnabled: { type: "boolean" },
         memoryDistillMinMessages: { type: "integer" },
         memoryDistillIntervalMin: { type: "integer" },
+        memoryDistillPresentOnly: { type: "boolean" },
+        memoryDistillDailyBatches: { type: "integer" },
+        memoryGroupImpressionEnabled: { type: "boolean" },
+        memoryShortTermEnabled: { type: "boolean" },
+        memoryShortTermHours: { type: "number" },
+        memoryShortTermChars: { type: "integer" },
+        memoryGroupPublicEnabled: { type: "boolean" },
+        memoryTierGrowEnabled: { type: "boolean" },
+        assocEnabled: { type: "boolean" },
+        assocExtraSlots: { type: "integer" },
+        assocHops: { type: "integer" },
+        assocMinSim: { type: "number" },
+        assocPerNode: { type: "integer" },
+        assocHopDecay: { type: "number" },
+        crossSessionEnabled: { type: "boolean" },
+        crossSessionMaxChars: { type: "integer" },
+        crossSessionMaxHours: { type: "integer" },
+        memoryCompressEnabled: { type: "boolean" },
+        memoryCompressAfterDays: { type: "integer" },
+        memoryCrystallizeMinHitDays: { type: "integer" },
+        affinityEnabled: { type: "boolean" },
         pokeCooldownSec: { type: "integer" },
         groupWelcomeEnabled: { type: "boolean" },
         welcomeCooldownSec: { type: "integer" },
@@ -438,6 +484,220 @@ const TOOLS = [
         blockReason: { type: "string" },
         unblockUserId: { type: "string" },
       },
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_distill_now",
+    description: "Run an immediate Aurabot-style background memory distillation pass.",
+    inputSchema: { type: "object", properties: { force: { type: "boolean" } } },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_relation_save",
+    description: "Add or update a person-to-person relation tuple.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        chatKey: { type: "string" },
+        subjName: { type: "string" },
+        subjQQ: { type: "string" },
+        pred: { type: "string" },
+        objName: { type: "string" },
+        objQQ: { type: "string" },
+        speakerQQ: { type: "string" },
+        quote: { type: "string" },
+      },
+      required: ["subjName", "pred", "objName"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_relation_delete",
+    description: "Delete a relation tuple by id.",
+    inputSchema: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_impression_save",
+    description: "Save or update a group/private chat impression.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        chatKey: { type: "string" },
+        vibe: { type: "string" },
+        topics: { type: "string" },
+        impression: { type: "string" },
+        shortTerm: { type: "string" },
+        overwrite: { type: "boolean" },
+      },
+      required: ["chatKey"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_impression_delete",
+    description: "Delete a group/private chat impression.",
+    inputSchema: { type: "object", properties: { chatKey: { type: "string" } }, required: ["chatKey"] },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_restore",
+    description: "Restore an obsolete memory back to active state.",
+    inputSchema: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_recalls",
+    description: "List or clear memory recall debug logs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["list", "clear"] },
+        limit: { type: "integer" },
+      },
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_assoc_preview",
+    description: "Preview 1-2 hop vector association recall, or rebuild the memory_assoc graph.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["preview", "rebuild"] },
+        query: { type: "string" },
+        allowedScopes: { type: "array", items: { type: "string" } },
+        limit: { type: "integer" },
+        hops: { type: "integer" },
+      },
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_affinity",
+    description: "Nudge or set a user's affinity score (-100..+100).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        userId: { type: "string" },
+        delta: { type: "number" },
+        score: { type: "number" },
+        reason: { type: "string" },
+      },
+      required: ["userId"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_maintain",
+    description: "Run memory crystallization/compression/merge maintenance cycle.",
+    inputSchema: { type: "object", properties: { force: { type: "boolean" } } },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_persona_wall_overview",
+    description: "List all known people for the Aurabot-style Persona Wall with affinity, tags, groups, activity, and counts.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        includeAvatars: { type: "boolean" },
+        groupNames: { type: "object" },
+      },
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_persona_wall_person",
+    description: "Get full Persona Wall detail for a specific user QQ.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        qq: { type: "string" },
+        notesLimit: { type: "integer" },
+        groupNames: { type: "object" },
+      },
+      required: ["qq"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_persona_wall_notes",
+    description: "Load more paginated memories about a person in the Persona Wall.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        qq: { type: "string" },
+        limit: { type: "integer" },
+        offset: { type: "integer" },
+      },
+      required: ["qq"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_persona_wall_save",
+    description: "Save impression fields and tags for a person in the Persona Wall.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        qq: { type: "string" },
+        nickname: { type: "string" },
+        alias: { type: "string" },
+        relationship: { type: "string" },
+        style: { type: "string" },
+        persona: { type: "string" },
+        handle: { type: "string" },
+        birthday: { type: "string" },
+        impression: { type: "string" },
+        text: { type: "string" },
+        isAutomated: { type: "boolean" },
+        tags: { type: "array", items: { type: "string" } },
+      },
+      required: ["qq"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_persona_wall_delete",
+    description: "Delete a person profile and archive all memories/relations about them.",
+    inputSchema: { type: "object", properties: { qq: { type: "string" } }, required: ["qq"] },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_persona_wall_reset",
+    description: "Clear a person's memories and reset their private chat session.",
+    inputSchema: { type: "object", properties: { qq: { type: "string" } }, required: ["qq"] },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_relation_update",
+    description: "Update an existing person-to-person relation tuple.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "integer" },
+        subjName: { type: "string" },
+        pred: { type: "string" },
+        objName: { type: "string" },
+        subjQQ: { type: "string" },
+        objQQ: { type: "string" },
+        quote: { type: "string" },
+      },
+      required: ["id", "subjName", "pred", "objName"],
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_memory_related",
+    description: "List memories related to a specific memory id.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "integer" },
+        limit: { type: "integer" },
+      },
+      required: ["id"],
     },
     _meta: APP_CALLABLE_META,
   },
@@ -643,7 +903,10 @@ async function collectStatusSnapshot() {
   const active = getPersona(cfg.activePersona || "default");
 
   const profiles = listUserProfiles(0);
-  const memories = listAllMemories(0);
+  const memories = listAllMemories(0, true);
+  const memoryCount = memories.filter((m) => Number(m.obsolete || 0) === 0).length;
+  const memoryStats = getMemoryEngineStats();
+  const recallLogs = listRecallLogs(30);
   const noMemoryUsers = listNoMemoryUsers();
   const sessions = listChatSessions().slice(0, 50);
   const rawBlocked = listBlockedUsers();
@@ -748,6 +1011,27 @@ async function collectStatusSnapshot() {
       memoryDistillEnabled: cfg.memoryDistillEnabled !== false,
       memoryDistillMinMessages: Number(cfg.memoryDistillMinMessages ?? 40),
       memoryDistillIntervalMin: Number(cfg.memoryDistillIntervalMin ?? 30),
+      memoryDistillPresentOnly: Boolean(cfg.memoryDistillPresentOnly),
+      memoryDistillDailyBatches: Number(cfg.memoryDistillDailyBatches ?? 24),
+      memoryGroupImpressionEnabled: cfg.memoryGroupImpressionEnabled !== false,
+      memoryShortTermEnabled: cfg.memoryShortTermEnabled !== false,
+      memoryShortTermHours: Number(cfg.memoryShortTermHours ?? 2),
+      memoryShortTermChars: Number(cfg.memoryShortTermChars ?? 150),
+      memoryGroupPublicEnabled: cfg.memoryGroupPublicEnabled !== false,
+      memoryTierGrowEnabled: cfg.memoryTierGrowEnabled !== false,
+      assocEnabled: cfg.assocEnabled !== false,
+      assocExtraSlots: Number.isFinite(Number(cfg.assocExtraSlots)) ? Math.max(0, Math.min(4, Math.round(Number(cfg.assocExtraSlots)))) : 2,
+      assocHops: Number.isFinite(Number(cfg.assocHops)) ? Math.max(1, Math.min(2, Math.round(Number(cfg.assocHops)))) : 2,
+      assocMinSim: Number.isFinite(Number(cfg.assocMinSim)) ? Math.max(0.25, Math.min(0.95, Number(cfg.assocMinSim))) : 0.45,
+      assocPerNode: Number.isFinite(Number(cfg.assocPerNode)) ? Math.max(1, Math.min(8, Math.round(Number(cfg.assocPerNode)))) : 4,
+      assocHopDecay: Number.isFinite(Number(cfg.assocHopDecay)) ? Math.max(0.1, Math.min(1, Number(cfg.assocHopDecay))) : 0.65,
+      crossSessionEnabled: cfg.crossSessionEnabled !== false,
+      crossSessionMaxChars: Number.isFinite(Number(cfg.crossSessionMaxChars)) ? Math.max(120, Math.min(1200, Math.round(Number(cfg.crossSessionMaxChars)))) : 400,
+      crossSessionMaxHours: Number.isFinite(Number(cfg.crossSessionMaxHours)) ? Math.max(1, Math.min(72, Math.round(Number(cfg.crossSessionMaxHours)))) : 24,
+      memoryCompressEnabled: Boolean(cfg.memoryCompressEnabled),
+      memoryCompressAfterDays: Number.isFinite(Number(cfg.memoryCompressAfterDays)) ? Math.max(3, Math.min(365, Math.round(Number(cfg.memoryCompressAfterDays)))) : 14,
+      memoryCrystallizeMinHitDays: Number.isFinite(Number(cfg.memoryCrystallizeMinHitDays)) ? Math.max(2, Math.min(30, Math.round(Number(cfg.memoryCrystallizeMinHitDays)))) : 3,
+      affinityEnabled: cfg.affinityEnabled !== false,
       pokeCooldownSec: Number(cfg.pokeCooldownSec ?? 10),
       groupWelcomeEnabled: cfg.groupWelcomeEnabled !== false,
       welcomeCooldownSec: Number(cfg.welcomeCooldownSec ?? 5),
@@ -764,6 +1048,12 @@ async function collectStatusSnapshot() {
     stickersCount: listStickers("", 100).length,
     profiles,
     memories,
+    memoryCount,
+    memoryStats,
+    recallLogs,
+    relations: listRelations({ limit: 200 }),
+    impressions: listChatImpressions(100),
+    distillDaily: getDailyDistillBatches(),
     noMemoryUsers,
     blockedUsers,
     avatars,
@@ -867,10 +1157,16 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "qq_memory_search") {
-    const rows = searchMemories({
+    const rows = await searchMemoriesHybrid({
       query: args.query || "",
       allowedScopes: args.allowedScopes || ["global"],
       limit: args.limit || 10,
+      period: args.period || "",
+      includeAssoc: args.includeAssoc !== false,
+      assocLimit: args.includeAssoc === false ? 0 : 2,
+      assocHops: 2,
+      logRecall: false,
+      touch: false,
     });
     return { ok: true, count: rows.length, memories: rows };
   }
@@ -1141,7 +1437,7 @@ async function handleToolCall(name, args = {}) {
       return { ok: true, unblocked: ok, userId: args.unblockUserId.trim() };
     }
     const patch = {};
-    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "safetyAuditEnabled", "safetyAuditFailClosed", "memoryDistillEnabled", "groupWelcomeEnabled", "smartChimeInFilter", "autoThinkingRouter", "catWorkspaceMountDismissed"]) {
+    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "safetyAuditEnabled", "safetyAuditFailClosed", "memoryDistillEnabled", "memoryDistillPresentOnly", "memoryGroupImpressionEnabled", "memoryShortTermEnabled", "memoryGroupPublicEnabled", "memoryTierGrowEnabled", "assocEnabled", "crossSessionEnabled", "memoryCompressEnabled", "affinityEnabled", "groupWelcomeEnabled", "smartChimeInFilter", "autoThinkingRouter", "catWorkspaceMountDismissed"]) {
       if (typeof args[k] === "boolean") patch[k] = args[k];
     }
     for (const k of ["botQQ", "ownerQQ", "botName", "modelFamily", "thinkingLevel", "activePersona", "safetyAuditBaseUrl", "safetyAuditModel", "safetyAuditAutoStartScript", "morningWeatherCity", "snowlumaConfigDir", "onebotHttpUrl", "onebotWsUrl"]) {
@@ -1209,6 +1505,42 @@ async function handleToolCall(name, args = {}) {
     if (Number.isFinite(Number(args.memoryDistillIntervalMin))) {
       patch.memoryDistillIntervalMin = Math.max(5, Math.min(1440, Math.round(Number(args.memoryDistillIntervalMin))));
     }
+    if (Number.isFinite(Number(args.memoryDistillDailyBatches))) {
+      patch.memoryDistillDailyBatches = Math.max(1, Math.min(200, Math.round(Number(args.memoryDistillDailyBatches))));
+    }
+    if (Number.isFinite(Number(args.memoryShortTermHours))) {
+      patch.memoryShortTermHours = Math.max(0.5, Math.min(24, Number(args.memoryShortTermHours)));
+    }
+    if (Number.isFinite(Number(args.memoryShortTermChars))) {
+      patch.memoryShortTermChars = Math.max(60, Math.min(300, Math.round(Number(args.memoryShortTermChars))));
+    }
+    if (Number.isFinite(Number(args.assocExtraSlots))) {
+      patch.assocExtraSlots = Math.max(0, Math.min(4, Math.round(Number(args.assocExtraSlots))));
+    }
+    if (Number.isFinite(Number(args.assocHops))) {
+      patch.assocHops = Math.max(1, Math.min(2, Math.round(Number(args.assocHops))));
+    }
+    if (Number.isFinite(Number(args.assocMinSim))) {
+      patch.assocMinSim = Math.max(0.25, Math.min(0.95, Number(args.assocMinSim)));
+    }
+    if (Number.isFinite(Number(args.assocPerNode))) {
+      patch.assocPerNode = Math.max(1, Math.min(8, Math.round(Number(args.assocPerNode))));
+    }
+    if (Number.isFinite(Number(args.assocHopDecay))) {
+      patch.assocHopDecay = Math.max(0.1, Math.min(1, Number(args.assocHopDecay)));
+    }
+    if (Number.isFinite(Number(args.crossSessionMaxChars))) {
+      patch.crossSessionMaxChars = Math.max(120, Math.min(1200, Math.round(Number(args.crossSessionMaxChars))));
+    }
+    if (Number.isFinite(Number(args.crossSessionMaxHours))) {
+      patch.crossSessionMaxHours = Math.max(1, Math.min(72, Math.round(Number(args.crossSessionMaxHours))));
+    }
+    if (Number.isFinite(Number(args.memoryCompressAfterDays))) {
+      patch.memoryCompressAfterDays = Math.max(3, Math.min(365, Math.round(Number(args.memoryCompressAfterDays))));
+    }
+    if (Number.isFinite(Number(args.memoryCrystallizeMinHitDays))) {
+      patch.memoryCrystallizeMinHitDays = Math.max(2, Math.min(30, Math.round(Number(args.memoryCrystallizeMinHitDays))));
+    }
     if (Number.isFinite(Number(args.pokeCooldownSec))) {
       patch.pokeCooldownSec = Math.max(0, Math.min(600, Math.round(Number(args.pokeCooldownSec))));
     }
@@ -1230,6 +1562,121 @@ async function handleToolCall(name, args = {}) {
     }
     const rangeHours = args.rangeHours !== undefined ? Number(args.rangeHours) : 24;
     return { ok: true, ...getTokenUsageStats({ rangeHours, chatKey }) };
+  }
+
+  if (name === "qq_memory_distill_now") {
+    const cfg = loadConfig();
+    if (!isMemoryDistillReady(cfg)) {
+      return { ok: false, reason: "deepseek_not_ready", message: "请先在设置中勾选「使用 DeepSeek API 后台整理长期记忆」并确认 API 可用，或在 QQ 私聊发 /整理记忆 触发主模型整理。" };
+    }
+    return await runMemoryDistillCycle(cfg, {
+      selfId: String(cfg.botQQ || ""),
+      force: args.force !== false,
+    });
+  }
+
+  if (name === "qq_memory_relation_save") {
+    return saveRelation(args);
+  }
+
+  if (name === "qq_memory_relation_delete") {
+    return deleteRelation(args.id);
+  }
+
+  if (name === "qq_memory_impression_save") {
+    return { ok: true, impression: saveChatImpression(args) };
+  }
+
+  if (name === "qq_memory_impression_delete") {
+    return deleteChatImpression(args.chatKey);
+  }
+
+  if (name === "qq_memory_restore") {
+    return restoreMemory(args.id);
+  }
+
+  if (name === "qq_memory_recalls") {
+    if (String(args.action || "list") === "clear") {
+      return clearRecallLogs();
+    }
+    return { ok: true, logs: listRecallLogs(args.limit || 30), stats: getMemoryEngineStats() };
+  }
+
+  if (name === "qq_memory_assoc_preview") {
+    if (String(args.action || "preview") === "rebuild") {
+      const rebuilt = buildMemoryAssoc();
+      return { ...rebuilt, stats: getMemoryEngineStats() };
+    }
+    return await previewMemoryAssoc({
+      query: args.query || "",
+      allowedScopes: args.allowedScopes || ["*"],
+      limit: args.limit || 6,
+      hops: args.hops || 2,
+    });
+  }
+
+  if (name === "qq_memory_affinity") {
+    const uid = String(args.userId || "").trim();
+    const cfg = loadConfig();
+    if (args.score !== undefined && args.score !== null && args.score !== "") {
+      return setAffinity(uid, Number(args.score), args.reason || "面板调整", { ownerQQ: cfg?.ownerQQ || "" });
+    }
+    if (args.delta !== undefined && Number(args.delta) !== 0) {
+      return nudgeAffinity(uid, Number(args.delta), args.reason || "面板调整", "panel", { ownerQQ: cfg?.ownerQQ || "" });
+    }
+    return { ok: true, profile: getUserProfile(uid) };
+  }
+
+  if (name === "qq_memory_maintain") {
+    const cfg = loadConfig();
+    return await runMemoryMaintenanceCycle(cfg, { force: Boolean(args.force) });
+  }
+
+  if (name === "qq_persona_wall_overview") {
+    const cfg = loadConfig();
+    const list = getPersonaOverview({ ownerQQ: cfg?.ownerQQ || "", groupNames: args.groupNames || {} });
+    const avatars = args.includeAvatars !== false ? await buildAvatarMap(list.map((p) => p.qq)) : {};
+    return { ok: true, list, total: list.length, avatars };
+  }
+
+  if (name === "qq_persona_wall_person") {
+    const cfg = loadConfig();
+    const detail = getPersonaPerson(args.qq, {
+      notesLimit: args.notesLimit || 20,
+      ownerQQ: cfg?.ownerQQ || "",
+      groupNames: args.groupNames || {},
+    });
+    if (!detail) return { ok: false, message: "没有找到这个人" };
+    const avatars = await buildAvatarMap([String(args.qq || "")]);
+    return { ok: true, ...detail, avatars };
+  }
+
+  if (name === "qq_persona_wall_notes") {
+    return { ok: true, ...getPersonaNotes(args.qq, { limit: args.limit || 20, offset: args.offset || 0 }) };
+  }
+
+  if (name === "qq_persona_wall_save") {
+    const cfg = loadConfig();
+    const { qq, ...patch } = args || {};
+    return savePersonaPerson(qq, patch, { ownerQQ: cfg?.ownerQQ || "" });
+  }
+
+  if (name === "qq_persona_wall_delete") {
+    const cfg = loadConfig();
+    return forgetPerson(args.qq, { ownerQQ: cfg?.ownerQQ || "" });
+  }
+
+  if (name === "qq_persona_wall_reset") {
+    const cfg = loadConfig();
+    return resetPersonPrivateMemory(args.qq, { ownerQQ: cfg?.ownerQQ || "" });
+  }
+
+  if (name === "qq_memory_relation_update") {
+    return updateRelation(args.id, args);
+  }
+
+  if (name === "qq_memory_related") {
+    return { ok: true, list: getMemoryRelated(args.id, { limit: args.limit || 6 }) };
   }
 
   throw new Error(`Unknown tool: ${name}`);

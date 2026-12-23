@@ -1,6 +1,15 @@
-// Periodic background tasks (proactive chat, embedding sync, weekly cleanup & audit).
+// Periodic background tasks (proactive chat, memory distill, weekly cleanup).
 import { loadConfig } from "../../../shared/config.mjs";
 import {
+  DISTILL_SYSTEM_PROMPT,
+  extractDistillJson,
+  isMemoryDistillReady,
+  runMemoryDistillCycle,
+  runMemoryMaintenanceCycle,
+} from "../../../shared/memory-distiller.mjs";
+import { getCatWorkspaceDir } from "../../../shared/workspace.mjs";
+import {
+  buildMemoryAssoc,
   runWeeklyChatLogClearIfDue,
   syncPendingMemoryEmbeddings,
 } from "../../../shared/memory.mjs";
@@ -20,6 +29,9 @@ export function createScheduledTasks(ctx) {
     resolveContextBudgets,
     collectRecentContextLines,
     dispatchToAntigravity,
+    isAcpBackend,
+    getAcpClient,
+    cleanupOldConversation,
     log,
   } = ctx;
 
@@ -117,6 +129,48 @@ export function createScheduledTasks(ctx) {
   }
 
 
+  async function runDistillNow(cfg, { force = false } = {}) {
+    if (cfg.memoryDistillEnabled !== false) {
+      if (!isMemoryDistillReady(cfg)) {
+        return { ok: false, reason: "deepseek_not_ready", results: [] };
+      }
+      return await runMemoryDistillCycle(cfg, { selfId: getSelfId(), force, log });
+    }
+
+    // Unchecked DeepSeek => distill via main model in an isolated temporary ACP session (low tier)
+    if (!isAcpBackend?.(cfg) || !getAcpClient) {
+      return { ok: false, reason: "acp_not_ready", results: [] };
+    }
+    let tempSessionId = "";
+    const acp = getAcpClient({ isOwnerPrivate: false });
+    const model = "gemini-helium-low";
+    const customDistillFn = async (userPrompt, _chatKey, sysPrompt) => {
+      if (!tempSessionId) {
+        tempSessionId = await acp.createSession({
+          cwd: getCatWorkspaceDir(),
+          mcpServers: [],
+          model,
+        });
+      }
+      const prompt = `${sysPrompt || DISTILL_SYSTEM_PROMPT}\n\n${userPrompt}`;
+      const reply = await acp.prompt(tempSessionId, prompt, { timeoutMs: 90000, model });
+      return extractDistillJson(reply?.text || "");
+    };
+    try {
+      return await runMemoryDistillCycle(cfg, {
+        selfId: getSelfId(),
+        force,
+        log,
+        customDistillFn,
+        sourceLabel: "self-distill",
+      });
+    } finally {
+      if (tempSessionId && cleanupOldConversation) {
+        cleanupOldConversation(tempSessionId).catch(() => {});
+      }
+    }
+  }
+
   async function checkMemoryDistillTick() {
     if (distillTickRunning) return;
     distillTickRunning = true;
@@ -130,6 +184,27 @@ export function createScheduledTasks(ctx) {
       const vecSync = await syncPendingMemoryEmbeddings(30).catch(() => null);
       if (vecSync?.synced > 0) {
         log(`Local ONNX synced ${vecSync.synced} memory embeddings.`);
+      }
+      if (cfg.assocEnabled !== false && ((vecSync?.synced || 0) > 0 || Math.random() < 0.25)) {
+        try {
+          const assocRes = buildMemoryAssoc();
+          if (assocRes?.ok && !assocRes.skipped) {
+            log(`Memory assoc rebuilt: nodes=${assocRes.nodes}, edges=${assocRes.edges}`);
+          }
+        } catch (err) {
+          log("Memory assoc rebuild error:", err?.message || String(err));
+        }
+      }
+      await runDistillNow(cfg, { force: false });
+      if (cfg.memoryCompressEnabled) {
+        try {
+          const maint = await runMemoryMaintenanceCycle(cfg, { force: false, log });
+          if (maint?.ran && (maint.crystallized > 0 || maint.compressed > 0 || maint.merged > 0)) {
+            log(`Memory maintenance: crystallized=${maint.crystallized}, compressed=${maint.compressed}, merged=${maint.merged}`);
+          }
+        } catch (err) {
+          log("Memory maintenance error:", err?.message || String(err));
+        }
       }
     } catch (err) {
       log("Memory distill tick error:", err?.message || String(err));
@@ -164,6 +239,7 @@ export function createScheduledTasks(ctx) {
 
   return {
     isQuietHour,
+    runDistillNow,
     checkProactiveTick,
     checkMemoryDistillTick,
     checkWeeklyChatLogClearTick,
