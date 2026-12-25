@@ -24,7 +24,7 @@ export const GROUP_SOFT_CTX_TOKENS = 60_000;
 export const GROUP_SOFT_IDLE_MS = 30 * 60 * 1000;
 export const GROUP_HARD_MAX_TURNS = 100;
 export const GROUP_HARD_CTX_TOKENS = 100_000;
-export const GROUP_MAX_IDLE_MS = 90 * 60 * 1000;
+export const GROUP_MAX_IDLE_MS = 60 * 60 * 1000;
 
 export function evaluateSessionRotation({
   chatKey = "",
@@ -64,7 +64,7 @@ export function evaluateSessionRotation({
   }
 
   // Group / non-owner private
-  if (idle > GROUP_MAX_IDLE_MS) return { shouldRotate: true, reason: "group_idle_90m" };
+  if (idle > GROUP_MAX_IDLE_MS) return { shouldRotate: true, reason: "group_idle_60m" };
   if (idle >= GROUP_KV_COLD_IDLE_MS && (turns >= GROUP_KV_COLD_MIN_TURNS || ctx >= GROUP_KV_COLD_CTX_TOKENS)) {
     return { shouldRotate: true, reason: "group_kv_cold_idle" };
   }
