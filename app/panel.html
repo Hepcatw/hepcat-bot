@@ -2036,7 +2036,7 @@
         <div class="row" style="gap:14px;">
           <label class="check"><input id="splitReplies" type="checkbox" /><span>按 ||| 自动拆条发送</span></label>
           <label class="check"><input id="proactiveEnabled" type="checkbox" /><span>允许主动找主人搭话</span></label>
-          <label class="check"><input id="autoThinkingRouter" type="checkbox" /><span>主人私聊自动切换思考档位（本地规则快通道，仅 Neon 生效）</span></label>
+          <label class="check"><input id="autoThinkingRouter" type="checkbox" /><span>自动切换思考档位（本地规则快通道，私聊 + 群聊均生效，群聊自动单轮隔离升档）</span></label>
         </div>
       </div>
 
@@ -2243,6 +2243,15 @@
           </div>
           <textarea id="chimeKeywords" rows="3" style="width:100%;font-size:12.5px;line-height:1.5;resize:vertical;" placeholder="用逗号或换行分隔，例如：Gemini, 谷歌, AI, bug, 猫猫, 游戏"></textarea>
           <div class="muted" style="font-size:11.5px;margin-top:4px">用逗号 / 顿号 / 换行分隔；改完点右上角「保存群聊设置」实时生效（清空则关闭关键词加权，点「恢复默认」一键还原）。</div>
+        </div>
+
+        <div class="chime-box" style="margin-top:10px;background:rgba(255,255,255,0.02);border-color:var(--border)">
+          <div class="between" style="margin-bottom:6px">
+            <span style="font-weight:700;font-size:13px">🤖 屏蔽群内其他 Bot（0-token 忽略）</span>
+            <span class="muted" style="font-size:11.5px">QQ 号逗号/换行分隔</span>
+          </div>
+          <input id="ignoredBotIds" class="mono" type="text" style="width:100%;font-size:12.5px;" placeholder="例如：3889000001, 2854196310（留空则仅靠内置 Bot 特征自动过滤）" />
+          <div class="muted" style="font-size:11.5px;margin-top:4px">命中此名单的账号发出的群消息不会触发插话/跟进/记忆蒸馏，直接 0-token 跳过；改完点右上角「保存群聊设置」生效。</div>
         </div>
 
         <div class="chime-box" style="margin-top:10px;background:rgba(255,255,255,0.02);border-color:var(--border)">
@@ -3908,6 +3917,7 @@
       if ($('maxDirectMsgChars')) $('maxDirectMsgChars').value = cfg.maxDirectMsgChars ?? 400;
       if ($('maxMemoriesPerTurn')) $('maxMemoriesPerTurn').value = cfg.maxMemoriesPerTurn ?? 3;
       $('allowedGroups').value = Array.isArray(cfg.allowedGroups) ? cfg.allowedGroups.join(', ') : '';
+      if ($('ignoredBotIds')) $('ignoredBotIds').value = Array.isArray(cfg.ignoredBotIds) ? cfg.ignoredBotIds.join(', ') : '';
       $('requireMention').checked = cfg.requireMentionInGroup !== false;
       const chimeVal = Math.max(0, Math.min(100, Number(cfg.groupChimeInProbability || 0)));
       if ($('chimeInProb')) $('chimeInProb').value = chimeVal;
@@ -4451,6 +4461,7 @@
 
     $('saveConfigBtn').addEventListener('click', async () => {
       const groups = $('allowedGroups').value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+      const ignoredBots = ($('ignoredBotIds')?.value || '').split(/[,，\s]+/).map((s) => s.trim()).filter((s) => /^\d{5,15}$/.test(s));
       await callTool('qq_config_update', {
         ownerQQ: $('ownerQQ').value.trim(),
         botName: $('botName').value.trim() || 'Hepcat',
@@ -4458,6 +4469,7 @@
         thinkingLevel: $('thinkingLevel').value,
         groupDebounceMs: Number($('debounceMs').value) || 3000,
         allowedGroups: groups,
+        ignoredBotIds: ignoredBots,
         requireMentionInGroup: $('requireMention').checked,
         splitReplies: $('splitReplies').checked,
         autoThinkingRouter: $('autoThinkingRouter') ? $('autoThinkingRouter').checked : true,
@@ -4883,8 +4895,10 @@
     $('saveWhitelistBtn')?.addEventListener('click', async () => {
       const rawList = ($('allowedGroups')?.value || '').split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
       const list = rawList.length ? rawList : Array.from(selectedWhitelist);
+      const ignoredBots = ($('ignoredBotIds')?.value || '').split(/[,，\s]+/).map((s) => s.trim()).filter((s) => /^\d{5,15}$/.test(s));
       await callTool('qq_config_update', {
         allowedGroups: list,
+        ignoredBotIds: ignoredBots,
         groupDebounceMs: Number($('debounceMs')?.value) || 3000,
         requireMentionInGroup: Boolean($('requireMention')?.checked),
         groupChimeInProbability: Math.max(0, Math.min(100, Number($('chimeInProb')?.value) || 0)),

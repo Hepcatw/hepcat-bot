@@ -431,6 +431,7 @@ const TOOLS = [
         groupChimeMaxPerHour: { type: "integer", description: "Default per-group max chime-ins per hour (0-60, 0=unlimited)." },
         groupChimeOverrides: { type: "object", description: "Per-group chime-in overrides keyed by groupId: { [groupId]: { maxPerHour?, cooldownMin?, probability? } }." },
         groupFollowUpReplies: { type: "integer", description: "0-10 follow-up replies after wake-up in a group without requiring another @mention." },
+        ignoredBotIds: { type: "array", items: { type: "string" }, description: "QQ IDs of other bots to ignore at 0-token in group chats." },
         chimeKeywords: { type: "string", description: "Comma-separated interest keywords that boost group chime-in probability (empty string disables keyword boost)." },
         firstTurnRecentContextLines: { type: "integer", description: "0-40 preceding chat lines injected as [RECENT] on the first turn of a new session." },
         maxRecentContextLines: { type: "integer", description: "0-20 preceding chat lines injected as [RECENT]." },
@@ -998,6 +999,7 @@ async function collectStatusSnapshot({ includeAvatars = true, includeObsoleteMem
       groupChimeMaxPerHour: Number.isFinite(Number(cfg.groupChimeMaxPerHour)) ? Math.max(0, Math.min(60, Math.round(Number(cfg.groupChimeMaxPerHour)))) : 4,
       groupChimeOverrides: normalizeGroupChimeOverrides(cfg.groupChimeOverrides),
       groupFollowUpReplies: Number.isFinite(Number(cfg.groupFollowUpReplies)) ? Math.max(0, Math.min(10, Math.round(Number(cfg.groupFollowUpReplies)))) : 0,
+      ignoredBotIds: Array.isArray(cfg.ignoredBotIds) ? cfg.ignoredBotIds.map(String).filter(Boolean) : [],
       chimeKeywords: typeof cfg.chimeKeywords === "string" ? cfg.chimeKeywords : DEFAULT_CHIME_KEYWORDS,
       defaultChimeKeywords: DEFAULT_CHIME_KEYWORDS,
       firstTurnRecentContextLines: Number.isFinite(Number(cfg.firstTurnRecentContextLines)) ? Math.max(0, Math.min(40, Math.round(Number(cfg.firstTurnRecentContextLines)))) : 20,
@@ -1407,6 +1409,9 @@ async function handleToolCall(name, args = {}) {
     }
     if (Number.isFinite(Number(args.groupFollowUpReplies))) {
       patch.groupFollowUpReplies = Math.max(0, Math.min(10, Math.round(Number(args.groupFollowUpReplies))));
+    }
+    if (Array.isArray(args.ignoredBotIds)) {
+      patch.ignoredBotIds = Array.from(new Set(args.ignoredBotIds.map((x) => String(x).trim()).filter((x) => /^\d{5,15}$/.test(x))));
     }
     if (Number.isFinite(Number(args.firstTurnRecentContextLines))) {
       patch.firstTurnRecentContextLines = Math.max(0, Math.min(40, Math.round(Number(args.firstTurnRecentContextLines))));
