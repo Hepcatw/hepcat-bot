@@ -57,6 +57,8 @@ import {
   isBlockedUser,
 } from "../../shared/safety-guard.mjs";
 import { getCatWorkspaceDir, syncCatWorkspace } from "../../shared/workspace.mjs";
+import { ensureSharedMlDaemon } from "../../shared/local-vector.mjs";
+import { evaluateSmartDebounceDelay } from "../../shared/smart-debounce.mjs";
 import { createGatewayReports } from "./lib/reports.mjs";
 import { createOwnerSlashCommandHandler } from "./lib/commands.mjs";
 import { createContextPromptBuilder } from "./lib/context-prompt.mjs";
@@ -370,8 +372,12 @@ function listActiveMutedGroups() {
   return out;
 }
 const groupTimers = new Map();
+const groupFirstAt = new Map();
+const groupDebounceSeq = new Map();
 const privateBuffers = new Map();
 const privateTimers = new Map();
+const privateFirstAt = new Map();
+const privateDebounceSeq = new Map();
 const MAX_PRIVATE_BATCH_ITEMS = 8;
 const activeChatRuns = new Map(); // chatKey -> { startedAt, fingerprint, model, tier, tierRank, convId }
 const recentCompletedPrivateTasks = new Map(); // chatKey -> { fingerprint, model, tier, tierRank, finishedAt }
@@ -1462,6 +1468,8 @@ const handleOwnerSlashCommand = createOwnerSlashCommandHandler({
 
 async function flushGroupBuffer(groupId) {
   groupTimers.delete(groupId);
+  groupFirstAt.delete(groupId);
+  groupDebounceSeq.set(groupId, (groupDebounceSeq.get(groupId) || 0) + 1);
   const rawItems = groupBuffers.get(groupId);
   groupBuffers.delete(groupId);
   if (!rawItems || rawItems.length === 0) return;
@@ -1684,8 +1692,18 @@ function enqueuePrivateBufferedItem(senderId, item, cfg) {
     clearTimeout(privateTimers.get(senderId));
     privateTimers.delete(senderId);
   }
+  const nowMs = Date.now();
+  if (!privateFirstAt.has(senderId)) {
+    privateFirstAt.set(senderId, nowMs);
+  }
+  const firstAtMs = privateFirstAt.get(senderId) || nowMs;
+  const seq = (privateDebounceSeq.get(senderId) || 0) + 1;
+  privateDebounceSeq.set(senderId, seq);
+
   const flushPrivate = async () => {
     privateTimers.delete(senderId);
+    privateFirstAt.delete(senderId);
+    privateDebounceSeq.set(senderId, (privateDebounceSeq.get(senderId) || 0) + 1);
     const items = privateBuffers.get(senderId);
     privateBuffers.delete(senderId);
     if (!items || !items.length) return;
@@ -1803,11 +1821,45 @@ function enqueuePrivateBufferedItem(senderId, item, cfg) {
   };
   const cfgDelay = Math.max(0, Number.isFinite(Number(cfg.privateDebounceMs)) ? Number(cfg.privateDebounceMs) : 5000);
   const allPokesNow = list.every((it) => Boolean(it.isPoke));
-  const delay = allPokesNow ? Math.max(2000, Math.min(cfgDelay || 2500, 3000)) : cfgDelay;
-  if (delay === 0 || list.length >= MAX_PRIVATE_BATCH_ITEMS) {
+  const baseDelay = allPokesNow ? Math.max(2000, Math.min(cfgDelay || 2500, 3000)) : cfgDelay;
+  const incompleteMs = Math.max(baseDelay, Number.isFinite(Number(cfg.smartDebounceIncompleteMs)) ? Number(cfg.smartDebounceIncompleteMs) : 15000);
+  const maxWaitMs = Math.max(baseDelay, Number.isFinite(Number(cfg.smartDebounceMaxWaitMs)) ? Number(cfg.smartDebounceMaxWaitMs) : 50000);
+  const remainingCap = Math.max(0, (firstAtMs + maxWaitMs) - nowMs);
+  const initialDelay = Math.min(baseDelay, remainingCap);
+
+  if (initialDelay === 0 || list.length >= MAX_PRIVATE_BATCH_ITEMS) {
     flushPrivate().catch(() => {});
   } else {
-    privateTimers.set(senderId, setTimeout(() => { flushPrivate().catch(() => {}); }, delay));
+    privateTimers.set(senderId, setTimeout(() => { flushPrivate().catch(() => {}); }, initialDelay));
+    if (!allPokesNow && cfg.smartDebounceEnabled !== false) {
+      const nonPokeTexts = list.filter((it) => !it.isPoke).map((it) => it.text || "");
+      const latestItem = list[list.length - 1];
+      const hasMedia = Boolean(
+        (latestItem?.images && latestItem.images.length > 0)
+        || (latestItem?.videos && latestItem.videos.length > 0)
+        || (latestItem?.audios && latestItem.audios.length > 0)
+        || (latestItem?.forwardIds && latestItem.forwardIds.length > 0),
+      );
+      evaluateSmartDebounceDelay({
+        texts: nonPokeTexts,
+        latestText: latestItem?.text || "",
+        hasMedia,
+        baseDelayMs: baseDelay,
+        incompleteDelayMs: incompleteMs,
+        maxWaitMs,
+        firstAtMs,
+        nowMs,
+      }).then((plan) => {
+        if (privateDebounceSeq.get(senderId) !== seq || privateBuffers.get(senderId) !== list) return;
+        const targetAt = nowMs + plan.delayMs;
+        const waitMore = Math.max(0, targetAt - Date.now());
+        if (plan.delayMs > initialDelay + 250) {
+          if (privateTimers.has(senderId)) clearTimeout(privateTimers.get(senderId));
+          privateTimers.set(senderId, setTimeout(() => { flushPrivate().catch(() => {}); }, waitMore));
+          log(`[SmartDebounce] private:${senderId} extended ${initialDelay}ms -> ${plan.delayMs}ms (${plan.reason})`);
+        }
+      }).catch(() => {});
+    }
   }
 }
 
@@ -2212,8 +2264,52 @@ async function handleOneBotEvent(evt) {
     if (groupTimers.has(groupId)) {
       clearTimeout(groupTimers.get(groupId));
     }
+    const gNowMs = Date.now();
+    if (!groupFirstAt.has(groupId)) groupFirstAt.set(groupId, gNowMs);
+    const gFirstAtMs = groupFirstAt.get(groupId) || gNowMs;
+    const gSeq = (groupDebounceSeq.get(groupId) || 0) + 1;
+    groupDebounceSeq.set(groupId, gSeq);
     const delay = Math.max(500, Number(cfg.groupDebounceMs) || 3000);
-    groupTimers.set(groupId, setTimeout(() => flushGroupBuffer(groupId), delay));
+    const gMaxWaitMs = Math.max(delay, Math.min(20000, Number(cfg.smartDebounceMaxWaitMs) || 20000));
+    const gInitialDelay = Math.max(0, Math.min(delay, (gFirstAtMs + gMaxWaitMs) - gNowMs));
+    groupTimers.set(groupId, setTimeout(() => flushGroupBuffer(groupId), gInitialDelay));
+
+    if (cfg.smartDebounceEnabled !== false && gInitialDelay > 0) {
+      const distinctSenders = new Set(list.map((m) => String(m.senderId || "")).filter(Boolean));
+      const fuState = groupFollowUpState.get(groupId);
+      const inFollowUp = Boolean(fuState && fuState.remaining > 0 && fuState.expiresAt > gNowMs);
+      const isDirectWake = list.some((m) => m.mentionedSelf || m.repliedToBot) || inFollowUp;
+      if (distinctSenders.size === 1 && isDirectWake) {
+        const gIncompleteMs = Math.min(
+          Math.max(delay * 2, 8000),
+          Math.max(delay, Number(cfg.smartDebounceIncompleteMs) || 15000),
+        );
+        const latestHasMedia = Boolean(
+          (images && images.length > 0)
+          || (videos && videos.length > 0)
+          || (audios && audios.length > 0)
+          || (forwardIds && forwardIds.length > 0),
+        );
+        evaluateSmartDebounceDelay({
+          texts: list.map((m) => m.text || ""),
+          latestText: text || "",
+          hasMedia: latestHasMedia,
+          baseDelayMs: delay,
+          incompleteDelayMs: gIncompleteMs,
+          maxWaitMs: gMaxWaitMs,
+          firstAtMs: gFirstAtMs,
+          nowMs: gNowMs,
+        }).then((plan) => {
+          if (groupDebounceSeq.get(groupId) !== gSeq || groupBuffers.get(groupId) !== list) return;
+          if (plan.delayMs > gInitialDelay + 250) {
+            if (groupTimers.has(groupId)) clearTimeout(groupTimers.get(groupId));
+            const waitMore = Math.max(0, (gNowMs + plan.delayMs) - Date.now());
+            groupTimers.set(groupId, setTimeout(() => flushGroupBuffer(groupId), waitMore));
+            log(`[SmartDebounce] group:${groupId} extended ${gInitialDelay}ms -> ${plan.delayMs}ms (${plan.reason})`);
+          }
+        }).catch(() => {});
+      }
+    }
   }
 }
 
@@ -2470,5 +2566,6 @@ process.on("SIGINT", () => {
   process.exit(0);
 });
 
+ensureSharedMlDaemon().catch(() => {});
 startGatewayControlIpc();
 connectLoop();

@@ -2223,6 +2223,18 @@
             <div class="muted" style="font-size:11.5px">连续消息等待合并后再回复，避免刷屏（推荐 3000~5000ms）。</div>
           </div>
           <div class="chime-box" style="background:rgba(255,255,255,0.02);border-color:var(--border)">
+            <div class="between" style="margin-bottom:6px">
+              <span style="font-weight:700;font-size:13px">🧠 智能防抖（消息完整性模型）</span>
+              <label class="toggle"><input id="smartDebounceEnabled" type="checkbox" /><span class="toggle-track"></span></label>
+            </div>
+            <div class="grid" style="gap:6px;margin-top:4px">
+              <label class="field">私聊基础防抖 (ms)<input id="privateDebounceMs" type="number" min="0" max="30000" step="500" /></label>
+              <label class="field">未说完延长 (ms)<input id="smartDebounceIncompleteMs" type="number" min="3000" max="45000" step="1000" /></label>
+              <label class="field">总等待封顶 (ms)<input id="smartDebounceMaxWaitMs" type="number" min="5000" max="120000" step="5000" /></label>
+            </div>
+            <div class="muted" style="font-size:11.5px;margin-top:4px">用共享本地 13MB 完整性模型（debouncer-small）判断话是否说完：说完按基础时间回，半截话/引子词/发图待配文自动宽限到延长档，最多不超过封顶时间。</div>
+          </div>
+          <div class="chime-box" style="background:rgba(255,255,255,0.02);border-color:var(--border)">
             <label class="field">唤醒后继续回复次数 (0~10)<input id="groupFollowUpReplies" type="number" min="0" max="10" step="1" /></label>
             <div class="muted" style="font-size:11.5px">被 @、叫名字或引用回复唤醒后，接下来几轮未 @ 消息也会自动跟进回复（0=关闭，3 分钟内有效，自动跳过水词与引用他人）。</div>
           </div>
@@ -3905,6 +3917,10 @@
       $('modelFamily').value = cfg.modelFamily || 'gemini-helium';
       $('thinkingLevel').value = cfg.thinkingLevel || 'low';
       $('debounceMs').value = cfg.groupDebounceMs || 3000;
+      if ($('smartDebounceEnabled')) $('smartDebounceEnabled').checked = cfg.smartDebounceEnabled !== false;
+      if ($('privateDebounceMs')) $('privateDebounceMs').value = cfg.privateDebounceMs ?? 5000;
+      if ($('smartDebounceIncompleteMs')) $('smartDebounceIncompleteMs').value = cfg.smartDebounceIncompleteMs ?? 15000;
+      if ($('smartDebounceMaxWaitMs')) $('smartDebounceMaxWaitMs').value = cfg.smartDebounceMaxWaitMs ?? 50000;
       if ($('groupFollowUpReplies')) $('groupFollowUpReplies').value = cfg.groupFollowUpReplies ?? 0;
       if ($('chimeKeywords')) {
         $('chimeKeywords').value = typeof cfg.chimeKeywords === 'string' ? cfg.chimeKeywords : (cfg.defaultChimeKeywords || '');
@@ -4468,6 +4484,10 @@
         modelFamily: $('modelFamily').value,
         thinkingLevel: $('thinkingLevel').value,
         groupDebounceMs: Number($('debounceMs').value) || 3000,
+        privateDebounceMs: Math.max(0, Math.min(30000, Number($('privateDebounceMs')?.value ?? 5000))),
+        smartDebounceEnabled: $('smartDebounceEnabled') ? $('smartDebounceEnabled').checked : true,
+        smartDebounceIncompleteMs: Math.max(3000, Math.min(45000, Number($('smartDebounceIncompleteMs')?.value ?? 15000))),
+        smartDebounceMaxWaitMs: Math.max(5000, Math.min(120000, Number($('smartDebounceMaxWaitMs')?.value ?? 50000))),
         allowedGroups: groups,
         ignoredBotIds: ignoredBots,
         requireMentionInGroup: $('requireMention').checked,
@@ -4900,6 +4920,10 @@
         allowedGroups: list,
         ignoredBotIds: ignoredBots,
         groupDebounceMs: Number($('debounceMs')?.value) || 3000,
+        privateDebounceMs: Math.max(0, Math.min(30000, Number($('privateDebounceMs')?.value ?? 5000))),
+        smartDebounceEnabled: $('smartDebounceEnabled') ? $('smartDebounceEnabled').checked : true,
+        smartDebounceIncompleteMs: Math.max(3000, Math.min(45000, Number($('smartDebounceIncompleteMs')?.value ?? 15000))),
+        smartDebounceMaxWaitMs: Math.max(5000, Math.min(120000, Number($('smartDebounceMaxWaitMs')?.value ?? 50000))),
         requireMentionInGroup: Boolean($('requireMention')?.checked),
         groupChimeInProbability: Math.max(0, Math.min(100, Number($('chimeInProb')?.value) || 0)),
         groupChimeCooldownMin: Math.max(0, Math.min(120, Number($('groupChimeCooldownMin')?.value ?? 10))),

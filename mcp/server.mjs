@@ -426,6 +426,10 @@ const TOOLS = [
         allowPrivateNonOwner: { type: "boolean" },
         requireMentionInGroup: { type: "boolean" },
         groupDebounceMs: { type: "integer" },
+        privateDebounceMs: { type: "integer" },
+        smartDebounceEnabled: { type: "boolean" },
+        smartDebounceIncompleteMs: { type: "integer" },
+        smartDebounceMaxWaitMs: { type: "integer" },
         groupChimeInProbability: { type: "integer" },
         groupChimeCooldownMin: { type: "integer", description: "Default per-group chime-in cooldown in minutes (0-120, 0=no cooldown)." },
         groupChimeMaxPerHour: { type: "integer", description: "Default per-group max chime-ins per hour (0-60, 0=unlimited)." },
@@ -1009,6 +1013,10 @@ async function collectStatusSnapshot({ includeAvatars = true, includeObsoleteMem
       maxDirectMsgChars: Number.isFinite(Number(cfg.maxDirectMsgChars)) ? Math.max(80, Math.min(2000, Math.round(Number(cfg.maxDirectMsgChars)))) : 400,
       maxMemoriesPerTurn: Number.isFinite(Number(cfg.maxMemoriesPerTurn)) ? Math.max(0, Math.min(10, Math.round(Number(cfg.maxMemoriesPerTurn)))) : 3,
       groupDebounceMs: cfg.groupDebounceMs,
+      privateDebounceMs: Number.isFinite(Number(cfg.privateDebounceMs)) ? Math.max(0, Math.min(30000, Math.round(Number(cfg.privateDebounceMs)))) : 5000,
+      smartDebounceEnabled: cfg.smartDebounceEnabled !== false,
+      smartDebounceIncompleteMs: Number.isFinite(Number(cfg.smartDebounceIncompleteMs)) ? Math.max(3000, Math.min(45000, Math.round(Number(cfg.smartDebounceIncompleteMs)))) : 15000,
+      smartDebounceMaxWaitMs: Number.isFinite(Number(cfg.smartDebounceMaxWaitMs)) ? Math.max(5000, Math.min(120000, Math.round(Number(cfg.smartDebounceMaxWaitMs)))) : 50000,
       groupAdminEnabled: Boolean(cfg.groupAdminEnabled),
       stickerSendProbability: Number.isFinite(Number(cfg.stickerSendProbability)) ? Math.max(0, Math.min(100, Number(cfg.stickerSendProbability))) : 25,
       customStickerPriority: Number.isFinite(Number(cfg.customStickerPriority)) ? Math.max(0, Math.min(100, Number(cfg.customStickerPriority))) : 65,
@@ -1394,6 +1402,18 @@ async function handleToolCall(name, args = {}) {
     }
     if (Number.isInteger(args.groupDebounceMs) && args.groupDebounceMs >= 500 && args.groupDebounceMs <= 30000) {
       patch.groupDebounceMs = args.groupDebounceMs;
+    }
+    if (Number.isFinite(Number(args.privateDebounceMs))) {
+      patch.privateDebounceMs = Math.max(0, Math.min(30000, Math.round(Number(args.privateDebounceMs))));
+    }
+    if (typeof args.smartDebounceEnabled === "boolean") {
+      patch.smartDebounceEnabled = args.smartDebounceEnabled;
+    }
+    if (Number.isFinite(Number(args.smartDebounceIncompleteMs))) {
+      patch.smartDebounceIncompleteMs = Math.max(3000, Math.min(45000, Math.round(Number(args.smartDebounceIncompleteMs))));
+    }
+    if (Number.isFinite(Number(args.smartDebounceMaxWaitMs))) {
+      patch.smartDebounceMaxWaitMs = Math.max(5000, Math.min(120000, Math.round(Number(args.smartDebounceMaxWaitMs))));
     }
     if (Number.isFinite(Number(args.groupChimeInProbability))) {
       patch.groupChimeInProbability = Math.max(0, Math.min(100, Math.round(Number(args.groupChimeInProbability))));

@@ -1260,13 +1260,20 @@ export async function syncPendingMemoryEmbeddings(maxBatch = 30) {
   const status = getLocalVectorStatus();
   if (!status.ready) return { ok: false, synced: 0, reason: status.reason };
   const db = getDb();
-  const safeBatch = Math.max(1, Math.min(200, Number(maxBatch) || 30));
+  const safeBatch = Math.max(1, Math.min(2000, Number(maxBatch) || 30));
+  const expectedBytes = (Number(status.dim) || 768) * 4;
   const rows = db
-    .prepare("SELECT id, subject, content FROM memories WHERE obsolete = 0 AND embedding IS NULL AND source != 'diary' ORDER BY id DESC LIMIT ?")
-    .all(safeBatch);
+    .prepare(
+      `SELECT id, subject, content FROM memories
+       WHERE obsolete = 0 AND source != 'diary'
+         AND (embedding IS NULL OR LENGTH(embedding) != ?)
+       ORDER BY id DESC LIMIT ?`,
+    )
+    .all(expectedBytes, safeBatch);
   let synced = 0;
   for (const r of rows) {
-    const text = `${r.subject ? `${r.subject} ` : ""}${r.content || ""}`.trim();
+    const cleanBody = stripLeadingMemoryTs(r.content || "");
+    const text = `${r.subject ? `${r.subject} ` : ""}${cleanBody}`.trim();
     if (!text) continue;
     try {
       const vec = await embedLocalText(text);
@@ -1278,7 +1285,7 @@ export async function syncPendingMemoryEmbeddings(maxBatch = 30) {
       break;
     }
   }
-  return { ok: true, synced, remaining: Math.max(0, rows.length - synced) };
+  return { ok: true, synced, remaining: Math.max(0, rows.length - synced), expectedDim: expectedBytes / 4 };
 }
 
 function applyGrowTier(tier, hitDays, tierSince, createdAt, now) {
@@ -3001,8 +3008,16 @@ export function getMemoryEngineStats() {
   let assocAt = 0;
   try { assocAt = Number(getAppMeta("assoc_rebuilt_at")) || 0; } catch {}
   const lastMaintDate = getAppMeta("last_memory_maintenance_date") || "";
-  const vectorReady = Boolean(getLocalVectorStatus().ready);
-  return { active, obsolete, permanent, embeddings, compressed, assocNodes, assocEdges, relations, groupImpressions, recallLogs, vectorReady, assocAt, lastDistillAt, lastMaintDate };
+  const vecStatus = getLocalVectorStatus();
+  const vectorReady = Boolean(vecStatus.ready);
+  return {
+    active, obsolete, permanent, embeddings, compressed, assocNodes, assocEdges, relations, groupImpressions, recallLogs,
+    vectorReady,
+    vectorModel: vecStatus.modelName || "",
+    vectorDim: vecStatus.dim || 0,
+    vectorShared: Boolean(vecStatus.sharedDaemon),
+    assocAt, lastDistillAt, lastMaintDate,
+  };
 }
 
 // ===== Persona Wall (ported from Aurabot engine/panel.ts + engine/people.ts) =====
