@@ -34,6 +34,7 @@ export const DEFAULT_CONFIG = {
   groupChimeMaxPerHour: 4,
   groupChimeOverrides: {},
   groupFollowUpReplies: 0,
+  ignoredBotIds: [],
   chimeKeywords: DEFAULT_CHIME_KEYWORDS,
   firstTurnRecentContextLines: 20,
   maxRecentContextLines: 5,

@@ -3,10 +3,11 @@
 // while strictly protecting permanent (tier 0) memories.
 
 import { loadConfig, resolveModelId } from "../../../shared/config.mjs";
+import { cosineSimilarity } from "../../../shared/local-vector.mjs";
 import {
   estimateTokensRough,
   getAppMeta,
-  listAllMemories,
+  listActiveMemoriesWithEmbeddings,
   recordTokenUsage,
   setAppMeta,
   supersedeMemory,
@@ -23,7 +24,198 @@ const META_DONE_RESET_KEY = "weekly_mem_audit_done_reset_key";
 
 const PROBE_INTERVAL_MS = 6 * 3600_000;
 const TRIGGER_WINDOW_MS = 2 * 3600_000;
-const BATCH_SIZE = 150;
+const AUDIT_CLUSTER_SIM_THRESHOLD = 0.82;
+const AUDIT_MAX_ITEMS_PER_BATCH = 60;
+const AUDIT_MAX_CLUSTERS = 60;
+const AUDIT_MAX_UNEMBEDDED = 40;
+
+const JUNK_PLACEHOLDER_RE = /^(?:[\s.…·\-_,，。!?！？~～]+|placeholder|test|测试|无|暂无|待补充|内容|事实)$/i;
+
+export function selectWeeklyAuditCandidates(
+  memories = [],
+  {
+    simThreshold = AUDIT_CLUSTER_SIM_THRESHOLD,
+    maxClusters = AUDIT_MAX_CLUSTERS,
+    maxUnembedded = AUDIT_MAX_UNEMBEDDED,
+  } = {},
+) {
+  if (!Array.isArray(memories) || memories.length === 0) {
+    return { junkItems: [], clusters: [], unembeddedItems: [], totalCandidates: 0 };
+  }
+
+  const junkItems = [];
+  const junkIds = new Set();
+  const unembeddedItems = [];
+  const normTextMap = new Map(); // bucketKey::normText -> memory[]
+
+  const normContent = (s) => String(s || "").replace(/\s+/g, "").replace(/[\p{P}\p{S}]+/gu, "").toLowerCase();
+
+  // 1. Rule-based junk & exact normalized duplicate detection (0 token)
+  const buckets = new Map(); // groupKey -> memory[]
+  for (const m of memories) {
+    const raw = String(m.content || "").replace(/\s+/g, " ").trim();
+    const clean = normContent(raw);
+    if (clean.length < 4 || JUNK_PLACEHOLDER_RE.test(raw)) {
+      junkItems.push(m);
+      junkIds.add(Number(m.id));
+      continue;
+    }
+    const aboutKey = String(m.about_qq || "").trim();
+    const bucketKey = aboutKey ? `u:${aboutKey}` : `s:${String(m.scope || "global")}`;
+    let arr = buckets.get(bucketKey);
+    if (!arr) {
+      arr = [];
+      buckets.set(bucketKey, arr);
+    }
+    arr.push(m);
+
+    const exactKey = `${bucketKey}::${clean}`;
+    let dupArr = normTextMap.get(exactKey);
+    if (!dupArr) {
+      dupArr = [];
+      normTextMap.set(exactKey, dupArr);
+    }
+    dupArr.push(m);
+
+    if (!m.embeddingVec && unembeddedItems.length < maxUnembedded) {
+      unembeddedItems.push(m);
+    }
+  }
+
+  // 2. 0-token local ONNX cosine similarity clustering within each bucket (Union-Find)
+  const clusters = [];
+  const clusteredIds = new Set();
+
+  for (const [, list] of buckets.entries()) {
+    if (list.length < 2) continue;
+    const n = list.length;
+    const parent = Array.from({ length: n }, (_, i) => i);
+    const find = (x) => {
+      while (parent[x] !== x) {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+      }
+      return x;
+    };
+    const union = (a, b) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent[ra] = rb;
+    };
+
+    const pairMaxSim = new Map(); // rootIdx -> maxSim
+    for (let i = 0; i < n; i += 1) {
+      const vi = list[i].embeddingVec;
+      const ni = normContent(list[i].content);
+      for (let j = i + 1; j < n; j += 1) {
+        let sim = 0;
+        if (ni && ni === normContent(list[j].content)) {
+          sim = 1.0;
+        } else if (vi && list[j].embeddingVec) {
+          sim = cosineSimilarity(vi, list[j].embeddingVec);
+        }
+        if (sim >= simThreshold) {
+          union(i, j);
+          const r = find(i);
+          pairMaxSim.set(r, Math.max(pairMaxSim.get(r) || 0, sim));
+        }
+      }
+    }
+
+    const groups = new Map();
+    for (let i = 0; i < n; i += 1) {
+      const r = find(i);
+      let g = groups.get(r);
+      if (!g) {
+        g = [];
+        groups.set(r, g);
+      }
+      g.push(list[i]);
+    }
+
+    for (const [r, items] of groups.entries()) {
+      if (items.length < 2) continue;
+      let maxSim = pairMaxSim.get(r) || simThreshold;
+      for (const it of items) clusteredIds.add(Number(it.id));
+      clusters.push({ maxSim, items });
+    }
+  }
+
+  clusters.sort((a, b) => b.maxSim - a.maxSim || b.items.length - a.items.length);
+  const selectedClusters = clusters.slice(0, maxClusters);
+  const selectedClusterIds = new Set();
+  for (const c of selectedClusters) {
+    for (const it of c.items) selectedClusterIds.add(Number(it.id));
+  }
+  const filteredUnembedded = unembeddedItems.filter(
+    (m) => !junkIds.has(Number(m.id)) && !selectedClusterIds.has(Number(m.id)),
+  );
+
+  const totalCandidates = junkItems.length + selectedClusterIds.size + filteredUnembedded.length;
+  return {
+    junkItems,
+    clusters: selectedClusters,
+    unembeddedItems: filteredUnembedded,
+    totalCandidates,
+  };
+}
+
+function packAuditBatches({ junkItems = [], clusters = [], unembeddedItems = [] }, maxItemsPerBatch = AUDIT_MAX_ITEMS_PER_BATCH) {
+  const batches = [];
+  let cur = { items: [], lines: [] };
+  const flush = () => {
+    if (cur.items.length > 0) {
+      batches.push(cur);
+      cur = { items: [], lines: [] };
+    }
+  };
+  const fmtMem = (m) => {
+    const tTag = Number(m.tier) === 0 ? "永久/T0" : `T${m.tier}`;
+    return `#${m.id} [${m.scope}] [${tTag}] ${m.subject || ""}: ${String(m.content || "").replace(/\s+/g, " ").trim()}`;
+  };
+
+  if (junkItems.length > 0) {
+    cur.lines.push("[疑似废条目/占位符]");
+    for (const m of junkItems) {
+      if (cur.items.length >= maxItemsPerBatch) {
+        flush();
+        cur.lines.push("[疑似废条目/占位符(续)]");
+      }
+      cur.items.push(m);
+      cur.lines.push(fmtMem(m));
+    }
+  }
+
+  for (let idx = 0; idx < clusters.length; idx += 1) {
+    const c = clusters[idx];
+    if (cur.items.length > 0 && cur.items.length + c.items.length > maxItemsPerBatch) {
+      flush();
+    }
+    cur.lines.push(`[相似簇 #${idx + 1} sim=${c.maxSim.toFixed(2)}]`);
+    for (const m of c.items) {
+      cur.items.push(m);
+      cur.lines.push(fmtMem(m));
+    }
+  }
+
+  if (unembeddedItems.length > 0) {
+    if (cur.items.length > 0 && cur.items.length + unembeddedItems.length > maxItemsPerBatch) {
+      flush();
+    }
+    cur.lines.push("[待向量化抽检]");
+    for (const m of unembeddedItems) {
+      if (cur.items.length >= maxItemsPerBatch) {
+        flush();
+        cur.lines.push("[待向量化抽检(续)]");
+      }
+      cur.items.push(m);
+      cur.lines.push(fmtMem(m));
+    }
+  }
+
+  flush();
+  return batches;
+}
 
 export function parseGeminiWeeklyResetMs(rawUsageText) {
   const lines = String(rawUsageText || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -87,110 +279,121 @@ export function createWeeklyMemoryAuditor(ctx) {
       log("[weekly-mem-audit] Skipped: requires ACP backend.");
       return { ok: false, reason: "not_acp" };
     }
-    const allMems = listAllMemories(0, false).filter((m) => m.source !== "diary");
+    const allMems = listActiveMemoriesWithEmbeddings();
     if (allMems.length < 20) {
-      return { ok: true, reviewed: allMems.length, superseded: 0, updated: 0, suggestions: [] };
+      return { ok: true, reviewed: allMems.length, candidates: 0, superseded: 0, updated: 0, suggestions: [] };
+    }
+
+    const pre = selectWeeklyAuditCandidates(allMems);
+    const batches = packAuditBatches(pre, AUDIT_MAX_ITEMS_PER_BATCH);
+    if (batches.length === 0) {
+      if (resetKey) setAppMeta(META_DONE_RESET_KEY, resetKey);
+      log(`[weekly-mem-audit] Local ONNX pre-filter scanned ${allMems.length} memories: 0 duplicate/junk candidates (0 LLM tokens used).`);
+      return { ok: true, reviewed: allMems.length, candidates: 0, superseded: 0, updated: 0, suggestions: [] };
     }
 
     const acp = getAcpClient({ isOwnerPrivate: false });
-    const primaryModel = "gemini-helium-medium";
-    const fallbackModel = resolveModelId({ ...cfg, thinkingLevel: "medium" });
+    const primaryModel = "gemini-helium-low";
+    const fallbackModel = resolveModelId({ ...cfg, thinkingLevel: "low" });
     let activeModel = primaryModel;
-    const sessionId = await acp.createSession({
-      cwd: getCatWorkspaceDir(),
-      mcpServers: [],
-      model: activeModel,
-    });
+
+    const runIsolatedBatch = async (promptText, modelToUse) => {
+      let sid = "";
+      try {
+        sid = await acp.createSession({
+          cwd: getCatWorkspaceDir(),
+          mcpServers: [],
+          model: modelToUse,
+        });
+        return await acp.prompt(sid, promptText, { timeoutMs: 90000, model: modelToUse });
+      } finally {
+        if (sid && cleanupOldConversation) {
+          cleanupOldConversation(sid).catch(() => {});
+        }
+      }
+    };
 
     let totalSuperseded = 0;
     let totalUpdated = 0;
     const suggestions = [];
 
-    try {
-      for (let i = 0; i < allMems.length; i += BATCH_SIZE) {
-        const batch = allMems.slice(i, i + BATCH_SIZE);
-        const editableIds = new Set(batch.map((m) => Number(m.id)));
-        const lines = batch.map((m) => {
-          const tTag = Number(m.tier) === 0 ? "永久/T0" : `T${m.tier}`;
-          return `#${m.id} [${m.scope}] [${tTag}] ${m.subject || ""}: ${String(m.content || "").replace(/\s+/g, " ").trim()}`;
-        });
-        const prompt = `${AUDIT_PROMPT_HEADER}\n\n[记忆批次 ${Math.floor(i / BATCH_SIZE) + 1}/${Math.ceil(allMems.length / BATCH_SIZE)}]\n${lines.join("\n")}`;
-        const startedAt = Date.now();
-        let reply = await acp.prompt(sessionId, prompt, { timeoutMs: 90000, model: activeModel });
-        if ((reply?.modelSwitchFailed || isTransientUpstreamReply(reply?.text)) && fallbackModel && activeModel !== fallbackModel) {
-          log(`[weekly-mem-audit] Model ${activeModel} unavailable, falling back to ${fallbackModel}`);
-          activeModel = fallbackModel;
-          reply = await acp.prompt(sessionId, prompt, { timeoutMs: 90000, model: activeModel });
-        }
-        try {
-          const u = reply?.usage;
-          const dur = Number(reply?.durationMs) || (Date.now() - startedAt);
-          if (u && u.totalTokens > 0) {
-            recordTokenUsage({
-              chatKey: "global",
-              model: reply?.effectiveModel || activeModel,
-              backend: "acp",
-              source: "weekly_audit",
-              isSilent: false,
-              inputTokens: u.inputTokens,
-              cachedReadTokens: u.cachedReadTokens,
-              cachedWriteTokens: u.cachedWriteTokens,
-              outputTokens: u.outputTokens,
-              thoughtTokens: u.thoughtTokens,
-              totalTokens: u.totalTokens,
-              estimated: false,
-              durationMs: dur,
-            });
-          } else {
-            const estIn = estimateTokensRough(prompt);
-            const estOut = estimateTokensRough(reply?.text || "");
-            recordTokenUsage({
-              chatKey: "global",
-              model: reply?.effectiveModel || activeModel,
-              backend: "acp",
-              source: "weekly_audit",
-              isSilent: false,
-              inputTokens: estIn,
-              outputTokens: estOut,
-              totalTokens: estIn + estOut,
-              estimated: true,
-              durationMs: dur,
-            });
-          }
-        } catch {}
-        const parsed = parseFirstJsonObject(reply?.text || "");
-        if (!parsed) continue;
-
-        for (const rawId of (Array.isArray(parsed.supersedeIds) ? parsed.supersedeIds : [])) {
-          const id = Number(rawId);
-          if (!Number.isInteger(id) || !editableIds.has(id)) continue;
-          try {
-            supersedeMemory(id);
-            totalSuperseded += 1;
-          } catch {}
-        }
-        for (const upd of (Array.isArray(parsed.updates) ? parsed.updates : [])) {
-          const id = Number(upd?.id);
-          const content = String(upd?.content || "").trim();
-          if (!Number.isInteger(id) || !editableIds.has(id) || content.length < 4) continue;
-          try {
-            const res = updateMemoryContent(id, content);
-            if (res?.ok) totalUpdated += 1;
-          } catch {}
-        }
-        for (const s of (Array.isArray(parsed.permanentSuggestions) ? parsed.permanentSuggestions : [])) {
-          const clean = String(s || "").trim();
-          if (clean && suggestions.length < 8) suggestions.push(clean);
-        }
+    for (let bIdx = 0; bIdx < batches.length; bIdx += 1) {
+      const batch = batches[bIdx];
+      const editableIds = new Set(batch.items.map((m) => Number(m.id)));
+      const prompt = `${AUDIT_PROMPT_HEADER}\n\n[向量预筛批次 ${bIdx + 1}/${batches.length} · 候选 ${batch.items.length}/${allMems.length} 条]\n${batch.lines.join("\n")}`;
+      const startedAt = Date.now();
+      let reply = await runIsolatedBatch(prompt, activeModel);
+      if ((reply?.modelSwitchFailed || isTransientUpstreamReply(reply?.text)) && fallbackModel && activeModel !== fallbackModel) {
+        log(`[weekly-mem-audit] Model ${activeModel} unavailable, falling back to ${fallbackModel}`);
+        activeModel = fallbackModel;
+        reply = await runIsolatedBatch(prompt, activeModel);
       }
-    } finally {
-      cleanupOldConversation(sessionId).catch(() => {});
+      try {
+        const u = reply?.usage;
+        const dur = Number(reply?.durationMs) || (Date.now() - startedAt);
+        if (u && u.totalTokens > 0) {
+          recordTokenUsage({
+            chatKey: "global",
+            model: reply?.effectiveModel || activeModel,
+            backend: "acp",
+            source: "weekly_audit",
+            isSilent: false,
+            inputTokens: u.inputTokens,
+            cachedReadTokens: u.cachedReadTokens,
+            cachedWriteTokens: u.cachedWriteTokens,
+            outputTokens: u.outputTokens,
+            thoughtTokens: u.thoughtTokens,
+            totalTokens: u.totalTokens,
+            estimated: false,
+            durationMs: dur,
+          });
+        } else {
+          const estIn = estimateTokensRough(prompt);
+          const estOut = estimateTokensRough(reply?.text || "");
+          recordTokenUsage({
+            chatKey: "global",
+            model: reply?.effectiveModel || activeModel,
+            backend: "acp",
+            source: "weekly_audit",
+            isSilent: false,
+            inputTokens: estIn,
+            outputTokens: estOut,
+            totalTokens: estIn + estOut,
+            estimated: true,
+            durationMs: dur,
+          });
+        }
+      } catch {}
+      const parsed = parseFirstJsonObject(reply?.text || "");
+      if (!parsed) continue;
+
+      for (const rawId of (Array.isArray(parsed.supersedeIds) ? parsed.supersedeIds : [])) {
+        const id = Number(rawId);
+        if (!Number.isInteger(id) || !editableIds.has(id)) continue;
+        try {
+          supersedeMemory(id);
+          totalSuperseded += 1;
+        } catch {}
+      }
+      for (const upd of (Array.isArray(parsed.updates) ? parsed.updates : [])) {
+        const id = Number(upd?.id);
+        const content = String(upd?.content || "").trim();
+        if (!Number.isInteger(id) || !editableIds.has(id) || content.length < 4) continue;
+        try {
+          const res = updateMemoryContent(id, content);
+          if (res?.ok) totalUpdated += 1;
+        } catch {}
+      }
+      for (const s of (Array.isArray(parsed.permanentSuggestions) ? parsed.permanentSuggestions : [])) {
+        const clean = String(s || "").trim();
+        if (clean && suggestions.length < 8) suggestions.push(clean);
+      }
     }
 
     if (resetKey) setAppMeta(META_DONE_RESET_KEY, resetKey);
     const summaryLines = [
-      `🧹 周额度重置前记忆整理完成（独立会话 · medium 档）`,
-      `· 审查记忆：${allMems.length} 条`,
+      `🧹 周额度重置前记忆整理完成（ONNX 预聚类 + 每批独立会话 · low 档）`,
+      `· 扫描总量：${allMems.length} 条 → 本地向量预筛候选：${pre.totalCandidates} 条（${pre.clusters.length} 相似簇 / ${pre.junkItems.length} 废条目，分 ${batches.length} 批）`,
       `· 淘汰重复/水梗/废条目：${totalSuperseded} 条`,
       `· 合并精炼：${totalUpdated} 条`,
       `· 永久记忆（T0）：已允许谨慎清理明显废条目/占位符`,
@@ -198,7 +401,7 @@ export function createWeeklyMemoryAuditor(ctx) {
     if (suggestions.length > 0) {
       summaryLines.push("· 永久记忆复核建议：", ...suggestions.map((s) => `  - ${s}`));
     }
-    log(`[weekly-mem-audit] Done: reviewed=${allMems.length}, superseded=${totalSuperseded}, updated=${totalUpdated}`);
+    log(`[weekly-mem-audit] Done: reviewed=${allMems.length}, candidates=${pre.totalCandidates}, batches=${batches.length}, superseded=${totalSuperseded}, updated=${totalUpdated}`);
     if (cfg.ownerQQ && !cfg.dryRun) {
       await sendFormattedQQMessage({
         targetType: "private",
@@ -207,7 +410,7 @@ export function createWeeklyMemoryAuditor(ctx) {
         isOwner: true,
       }).catch(() => {});
     }
-    return { ok: true, reviewed: allMems.length, superseded: totalSuperseded, updated: totalUpdated, suggestions };
+    return { ok: true, reviewed: allMems.length, candidates: pre.totalCandidates, batches: batches.length, superseded: totalSuperseded, updated: totalUpdated, suggestions };
   }
 
   async function checkWeeklyMemoryAuditTick() {

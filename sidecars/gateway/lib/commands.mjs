@@ -280,7 +280,8 @@ export function createOwnerSlashCommandHandler(ctx) {
         ? `group:${evt.group_id}`
         : getOwnerPrivateChatKey(evt.user_id, isOwnerPriv);
       const existing = getChatSession(targetKey);
-      const wasRunning = activeChatRuns.has(targetKey) || chatQueues.has(targetKey);
+      const runningInfo = activeChatRuns.get(targetKey);
+      const wasRunning = Boolean(runningInfo || chatQueues.has(targetKey));
       abortChatInFlight(targetKey);
       activeChatRuns.delete(targetKey);
       if (isGroup) {
@@ -291,9 +292,10 @@ export function createOwnerSlashCommandHandler(ctx) {
         }
         groupBuffers.delete(gid);
       }
-      const acp = isOwnerPriv ? getOwnerAcpClient() : getChatAcpClient();
-      if (acp && existing?.conversationId) {
-        acp.cancelTurn?.(existing.conversationId);
+      const cancelIds = new Set([runningInfo?.convId, existing?.conversationId].filter(Boolean));
+      for (const cid of cancelIds) {
+        getOwnerAcpClient()?.cancelTurn?.(cid);
+        getChatAcpClient()?.cancelTurn?.(cid);
       }
       await replyCommandOutput(
         evt,

@@ -246,6 +246,7 @@ export function getDb() {
 
   ensureColumn(db, "chat_sessions", "turn_count", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "chat_sessions", "persona_id", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "chat_sessions", "seen_state_json", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "memories", "importance", "INTEGER NOT NULL DEFAULT 3");
   ensureColumn(db, "memories", "access_count", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "memories", "last_accessed_at", "INTEGER NOT NULL DEFAULT 0");
@@ -326,30 +327,63 @@ export function getDb() {
 export function getChatSession(chatKey) {
   const db = getDb();
   const row = db
-    .prepare("SELECT conversation_id, last_active_at, turn_count, persona_id FROM chat_sessions WHERE chat_key = ?")
+    .prepare("SELECT conversation_id, last_active_at, turn_count, persona_id, seen_state_json FROM chat_sessions WHERE chat_key = ?")
     .get(String(chatKey));
-  return row
-    ? {
-        conversationId: row.conversation_id,
-        lastActiveAt: row.last_active_at,
-        turnCount: Number(row.turn_count) || 0,
-        personaId: row.persona_id || "",
-      }
-    : null;
+  if (!row) return null;
+  let seenState = null;
+  if (row.seen_state_json) {
+    try {
+      const parsed = JSON.parse(row.seen_state_json);
+      if (parsed && typeof parsed === "object") seenState = parsed;
+    } catch {}
+  }
+  return {
+    conversationId: row.conversation_id,
+    lastActiveAt: row.last_active_at,
+    turnCount: Number(row.turn_count) || 0,
+    personaId: row.persona_id || "",
+    seenState,
+  };
 }
 
 export function upsertChatSession(chatKey, conversationId, personaId = "", turnCount = 1, lastActiveAt = null) {
   const db = getDb();
   const ts = Number.isFinite(Number(lastActiveAt)) && Number(lastActiveAt) > 0 ? Number(lastActiveAt) : Date.now();
   db.prepare(
-    `INSERT INTO chat_sessions (chat_key, conversation_id, last_active_at, turn_count, persona_id)
-     VALUES (?, ?, ?, ?, ?)
+    `INSERT INTO chat_sessions (chat_key, conversation_id, last_active_at, turn_count, persona_id, seen_state_json)
+     VALUES (?, ?, ?, ?, ?, '')
      ON CONFLICT(chat_key) DO UPDATE SET
+       seen_state_json = CASE WHEN chat_sessions.conversation_id = excluded.conversation_id THEN chat_sessions.seen_state_json ELSE '' END,
        conversation_id = excluded.conversation_id,
        last_active_at = excluded.last_active_at,
        turn_count = excluded.turn_count,
        persona_id = excluded.persona_id`,
   ).run(String(chatKey), String(conversationId), ts, Math.max(1, Number(turnCount) || 1), String(personaId || ""));
+}
+
+export function saveChatSessionSeenState(chatKey, conversationId, seenState) {
+  if (!chatKey || !conversationId || !seenState || typeof seenState !== "object") return false;
+  try {
+    const db = getDb();
+    const raw = JSON.stringify(seenState);
+    const res = db
+      .prepare("UPDATE chat_sessions SET seen_state_json = ? WHERE chat_key = ? AND conversation_id = ?")
+      .run(raw, String(chatKey), String(conversationId));
+    return Number(res.changes || 0) > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function clearChatSessionSeenState(chatKey) {
+  if (!chatKey) return false;
+  try {
+    const db = getDb();
+    const res = db.prepare("UPDATE chat_sessions SET seen_state_json = '' WHERE chat_key = ?").run(String(chatKey));
+    return Number(res.changes || 0) > 0;
+  } catch {
+    return false;
+  }
 }
 
 export function deleteChatSession(chatKey) {
@@ -1686,6 +1720,25 @@ export function listAllMemories(limit = 0, includeObsolete = false) {
     ? db.prepare(`${baseSql} LIMIT ?`).all(Math.max(1, Math.min(5000, Math.round(num))))
     : db.prepare(baseSql).all();
   return rows.map((r) => enrichMemoryRow(r, now));
+}
+
+export function listActiveMemoriesWithEmbeddings() {
+  const db = getDb();
+  const now = Date.now();
+  const rows = db
+    .prepare(
+      `SELECT ${MEM_SELECT_COLS}, embedding
+       FROM memories
+       WHERE obsolete = 0 AND source != 'diary'
+       ORDER BY CASE WHEN tier = 0 THEN 0 ELSE 1 END, importance DESC, created_at DESC`,
+    )
+    .all();
+  return rows.map((r) => {
+    const embeddingVec = r.embedding ? bufferToFloat32(r.embedding) : null;
+    const enriched = enrichMemoryRow({ ...r, embedding: undefined }, now);
+    enriched.embeddingVec = embeddingVec;
+    return enriched;
+  });
 }
 
 export function searchMemories({

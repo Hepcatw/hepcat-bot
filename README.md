@@ -14,24 +14,24 @@
 - **原生 `agy acp` 双进程硬隔离（免桌面 IDE）**：
   - 通过 [shared/acp-client.mjs](./shared/acp-client.mjs) 长驻 `agy acp --stdio --include-default-customizations=false` 子进程，JSON-RPC 流式收发回复，零文件轮询延迟。
   - 自动拆分两个独立 ACP 进程与 Agent 配置：
-    - **`hepcat-owner`**（仅限主人私聊）：开放完整读写文件、执行命令等编程与运维工具，可通过 `HEPCAT_ACP_ADD_DIRS` 控制挂载目录，直接在 QQ 私聊里写代码、改配置、查日志；支持**主人私聊视频一轮直传读取**（≤12MB 通过 ACP `resource` 原画+原声一轮直读，12~30MB 自动回退 `read_file`；群聊自动忽略视频以省流量与 Token）。
-    - **`hepcat-chat`**（群聊与非主人私聊）：仅开放 `read_file`（看图）与 `search_web`（搜网），彻底裁掉写文件与终端工具，与主人私聊物理隔离。
-- **Token、缓存与分层会话轮换**：
+    - **`hepcat-owner`**（仅限主人私聊工作/编程模式）：开放完整读写文件、执行命令等编程与运维工具，可通过 `HEPCAT_ACP_ADD_DIRS` 控制挂载目录，直接在 QQ 私聊里写代码、改配置、查日志；内置编码切片读取/并发纪律与 `256k` 检查点交接提示。
+    - **`hepcat-chat`**（群聊、非主人私聊及**主人私聊日常闲聊模式**）：零额外内存解耦，仅开放 `read_file`（看图）与 `search_web`（搜网），彻底裁掉闲聊用不到的文件/终端工具 schema（单轮直省 ~3.5k token），与工作/运维权限物理隔离。
+- **Token 治理、KV 缓存优先轮换与一次性视觉旁路**：
+  - **按实测 10 分钟 KV 缓存 TTL 驱动的会话轮换（[sidecars/gateway/lib/session-rotation.mjs](./sidecars/gateway/lib/session-rotation.mjs)）**：根据实测 ~10m 缓存存活窗口精准控制轮转时机——热缓存期尽量“搭顺风车”，超过 10m 冷缓存后按上下文水位干净轮转，避免高缓存失效重算与上下文无限雪崩；主人工作模式满高水位时提供 `256k` 检查点交接而非粗暴断片。
+  - **多模态原视频一次性视觉旁路（[sidecars/gateway/lib/media-bypass.mjs](./sidecars/gateway/lib/media-bypass.mjs)）**：视频原画+原声先送入一次性独立旁路会话完整看完并提炼摘要塞回主会话，100% 保留音画细节且彻底杜绝多模态附件永久寄生污染后续每轮上下文（群聊默认忽略视频以省流量与 Token）。
+  - **队列长任务去重 & 切档抢占（[sidecars/gateway/lib/task-dedup.mjs](./sidecars/gateway/lib/task-dedup.mjs)）**：过滤重复触发/陈旧长任务并在切换思考档位时自动抢占，防止同一任务双跑烧额度。
   - **默认关闭 ACP MCP 挂载**：网关每轮已自动注入 `[RECENT]`、`[PROFILES]`、`[MEMORIES]`，默认不再挂载只读 MCP（省去调度工具 schema 与常驻 `mcp/server.mjs` 子进程；如需按需启用可设 `HEPCAT_ACP_ENABLE_MCP=1`）。
-  - **系统提示词去重 & 首轮近期上下文**：ACP 模式下自动移除工作区中重复的 `AGENTS.md`；新会话首轮自动多带一段近期聊天记录（默认 20 条），兼顾连贯性与零额外调用。
-  - **按步骤追踪上下文 & 分层轮换策略**：
-    - 主人私聊：软上限 `60 轮 + 闲置 15m` / `ctx ≥ 150k + 闲置 50m` / 兜底 `闲置 2h`；满 `120 轮` **仅发送提醒，不再强切**，避免做任务中途断片。
-    - 群聊：软上限 `100 轮` 或 `ctx ≥ 60k` 且闲置 `20m`；硬上限 `150 轮` 或 `ctx ≥ 100k`；兜底 `闲置 2h`。
+  - **系统提示词去重、瘦身 & 去重状态持久化**：ACP 模式下自动移除工作区中重复的 `AGENTS.md`；新会话首轮自动多带近期聊天记录（默认 20 条）；近期记忆去重表落库持久化，重启网关不再重复注入。
   - **群聊降噪**：未 @ 机器人时自动剥离图片占位符，减少无关视觉与上下文干扰。
-- **主人私聊工作/聊天双模式、分会话模型与自动思考档位路由**：
-  - **`/切换`（`/switch`）**：在主人私聊中一键切换 **日常聊天模式** 与 **独立工作模式**（独立会话与队列，并行互不阻塞，工作模式回复自动带 `[工作]` 前缀，`/reset` 仅重置当前模式）；支持 `/tasks` 实时查看运行状态。
+- **主人私聊工作/聊天双模式、分会话模型与全场景动态思考档位**：
+  - **`/切换`（`/switch`）**：在主人私聊中一键切换 **日常聊天模式（轻 Agent `hepcat-chat`）** 与 **独立工作模式（重 Agent `hepcat-owner`）**（独立会话与队列，并行互不阻塞，工作模式回复自动带 `[工作]` 前缀，`/reset` 仅重置当前模式）；支持 `/tasks` 实时查看运行状态。
   - **分会话模型切换与简写别名**：支持 `/model helium`、`/model neon`、`/model hydrogen`、`/model carbon`、`/model opus`、`/model sonnet` 等简写为**当前会话单独指定模型**，支持 `/model default` 恢复全局、`/model global <模型>`（或 `/model 全局 <模型>`）修改全局默认。
-  - **思考档位自动路由 & 当轮点名切档**：启用 `autoThinkingRouter` 后，主人私聊全量走本地零延迟规则引擎（已彻底移除外包 DeepSeek / OpenAI 兼容模型依赖）自动选 `low` / `medium` / `high`；消息里直接点名（如“用 xhigh 档位检查一下”）可直接切到 `low` / `medium` / `high` / `xhigh`。
-  - **本地智能群聊插话引擎（[sidecars/gateway/lib/chime-engine.mjs](./sidecars/gateway/lib/chime-engine.mjs)）**：零额外模型调用，结合对话跟进窗口、自定义插话关键词（支持在控制台实时编辑）、群热度评分与随机概率控制插话频率，防刷屏且不会在冷启动时死锁。
+  - **动态思考档位路由 & 群聊单轮隔离升档**：启用 `autoThinkingRouter` 后，主人私聊与群聊均走本地零延迟规则引擎自动选档（群聊日常低思考降本，遇深度问答时自动单轮隔离升档，避免污染主会话）；消息里直接点名（如“用 xhigh 档位检查一下”）可直接切到 `low` / `medium` / `high` / `xhigh`。
+  - **本地智能群聊插话引擎（[sidecars/gateway/lib/chime-engine.mjs](./sidecars/gateway/lib/chime-engine.mjs)）**：零额外模型调用，支持**群内其他 Bot 0-token 屏蔽（`ignoredBotIds` + 特征识别）**、**本机 ONNX 余温语义门控**、**沉默轮零污染隔离**，结合分群频控上限、自定义插话关键词、群热度评分与随机概率防刷屏。
 - **SQLite 长期记忆 v2、后台蒸馏器 & 周额度重置前自动整理**：
   - 使用 Node.js 内置 `node:sqlite`（JS BM25 + 可选本地 ONNX 向量检索，已移除冗余 FTS5 写放大触发器并优化群友档案复合索引）进行长期记忆与群友档案存储检索（仓库默认不内置 ONNX 依赖与向量模型，如需本地语义检索可自行放置 `onnxruntime-node` 与 `bge-small-zh-v1.5` 模型文件至 `HEPCAT_DATA_DIR/models` 后自动启用）。
-  - **记忆蒸馏器 v2（[shared/memory-distiller.mjs](./shared/memory-distiller.mjs) & [shared/memory-v2-helpers.mjs](./shared/memory-v2-helpers.mjs)）**：通过网关本地 Unix Socket IPC 复用常驻 ACP 进程（不再依赖外部模型 API），支持控制台一键触发「现在整理一次」与「运行老化维护」，低成本后台提炼、去重合并与分级留存（保护永久记忆 T0）。
-  - **周额度重置前自动整理（[sidecars/gateway/lib/weekly-audit.mjs](./sidecars/gateway/lib/weekly-audit.mjs)）**：在 Gemini 周额度重置前 2 小时内自动开启独立临时 ACP 会话（`gemini-helium-medium`），去重合并低价值与过期记忆，并保护永久记忆（T0）。
+  - **记忆蒸馏器 v2（[shared/memory-distiller.mjs](./shared/memory-distiller.mjs) & [shared/memory-v2-helpers.mjs](./shared/memory-v2-helpers.mjs)）**：通过网关本地 Unix Socket IPC 复用常驻 ACP 进程（彻底移除外部模型 API 依赖），内置 0-token 本地水话/复读/纯媒体降噪并修复后台批处理重复计算，支持控制台一键触发「现在整理一次」与「运行老化维护」，保护永久记忆（T0）。
+  - **周额度重置前自动整理（[sidecars/gateway/lib/weekly-audit.mjs](./sidecars/gateway/lib/weekly-audit.mjs)）**：先在本地执行规则 + ONNX 余弦相似度预聚类（0 token 筛出真实重复/垃圾候选；无候选时跳过 LLM 调用），再在周额度重置前 2 小时内用独立临时 ACP 会话去重合并低价值与过期记忆，严格保护永久记忆（T0）。
 - **实用斜杠指令、B 站工具与 Web 控制面板（`http://127.0.0.1:8091`）**：
   - 主人常用指令：`/help`、`/status`、`/tasks`、`/切换`、`/model`、`/think`、`/额度`（自动中文化并转换北京时间重置提示）、`/token`（群聊仅统计本群）、`/上下文`、`/收图`（二步确认收表情包）、`/天气`、`/记忆`、`/档案`、`/加白`、`/退白`、`/监控`、`/重启` 等。
   - 内置 `tools/bilictl.py` 命令行工具，方便在私聊/终端中按需管理 B 站账号操作（凭据独立保存于数据目录）。

@@ -3,8 +3,17 @@
 // filler/repeat/automated-bot vetoes, reply-to-bot tracking, and topic interest scoring.
 
 import { DEFAULT_CHIME_KEYWORDS } from "../../../shared/config.mjs";
+import { cosineSimilarity, embedLocalText } from "../../../shared/local-vector.mjs";
 
 export const FOLLOW_UP_WINDOW_MS = 3 * 60 * 1000;
+export const FOLLOW_UP_SEMANTIC_MIN_SIM = 0.45;
+const OTHER_BOT_BANTER_WINDOW_MS = 20 * 1000;
+const OTHER_BOT_LEARN_TTL_MS = 24 * 3600 * 1000;
+
+// Unmistakable other-bot command/menu/automated reply signatures (0-token auto-detection)
+const OTHER_BOT_OUTPUT_RE = /^(?:当前会话模型[:：]|已重置当前会话上下文|不认识模型「|可选模型[:：]|思考深度[:：]|模型剩余额度|今日运势|签到成功|抽卡结果|本群龙王|词云已生成|网关已重启就绪|已切换(?:全局)?模型)/;
+const FOLLOW_UP_DIRECT_CUE_RE = /(?:你|您|猫猫|猫娘|大小姐|哈基米|刚才|刚刚|上面|楼上|真的吗|为啥|为什么|然后呢|继续|展开说说|啥意思|什么意思|怎么说)/i;
+const SLASH_CMD_RE = /^(?:@\d{5,15}\s+)*\/[^\s]+/;
 export const CHIME_COOLDOWN_MS = 10 * 60 * 1000;
 export const CHIME_AFTER_BOT_SPOKE_MS = 3 * 60 * 1000;
 export const CHIME_NO_REPLY_BACKOFF_MS = 5 * 60 * 1000;
@@ -152,12 +161,15 @@ export function createGroupChimeEngine({
   getSelfId = () => "",
   getUserProfile = () => null,
   isNoiseOnlyMessage = () => false,
+  embedTextFn = embedLocalText,
   nowFn = () => Date.now(),
   randomFn = () => Math.random(),
 } = {}) {
   const groupState = new Map(); // groupId -> activity/cooldown state
   const recentBotMsgIds = new Map(); // groupId -> Set<messageId>
   const recentHumanMsgIds = new Map(); // groupId -> Set<messageId>
+  const recentOtherBotMsgIds = new Map(); // groupId -> Set<messageId>
+  const detectedOtherBots = new Map(); // senderId -> detectedAtMs
 
   function ensureState(groupId) {
     const gid = String(groupId || "");
@@ -169,6 +181,10 @@ export function createGroupChimeEngine({
         humanMsgsSinceBot: Math.max(0, CHIME_MIN_HUMAN_MSGS_SINCE_BOT - 2),
         recentMsgTimestamps: [],
         lastBotSpokeAt: 0,
+        lastBotReplyText: "",
+        lastBotReplyVec: null,
+        lastAddressedUsers: new Set(),
+        lastOtherBotSpokeAt: 0,
         lastChimeSuccessAt: 0,
         lastChimeAttemptAt: 0,
         chimeSuccessTimestamps: [],
@@ -178,17 +194,63 @@ export function createGroupChimeEngine({
     return s;
   }
 
+  function isKnownOtherBot(senderId, cfg = {}) {
+    const sid = String(senderId || "").trim();
+    if (!sid) return false;
+    const selfStr = String(getSelfId() || "").trim();
+    const ownerStr = String(cfg?.ownerQQ || "").trim();
+    if ((selfStr && sid === selfStr) || (ownerStr && sid === ownerStr)) return false;
+    if (Array.isArray(cfg?.ignoredBotIds) && cfg.ignoredBotIds.map((x) => String(x).trim()).includes(sid)) {
+      return true;
+    }
+    const detectedAt = detectedOtherBots.get(sid) || 0;
+    if (detectedAt && nowFn() - detectedAt <= OTHER_BOT_LEARN_TTL_MS) {
+      return true;
+    }
+    if (detectedAt) detectedOtherBots.delete(sid);
+    try {
+      return Boolean(getUserProfile(sid)?.is_automated);
+    } catch {
+      return false;
+    }
+  }
+
+  function markDetectedOtherBot(senderId, cfg = {}) {
+    const sid = String(senderId || "").trim();
+    if (!sid) return;
+    const selfStr = String(getSelfId() || "").trim();
+    const ownerStr = String(cfg?.ownerQQ || "").trim();
+    if ((selfStr && sid === selfStr) || (ownerStr && sid === ownerStr)) return;
+    detectedOtherBots.set(sid, nowFn());
+    if (detectedOtherBots.size > 300) {
+      const oldest = detectedOtherBots.keys().next().value;
+      if (oldest !== undefined) detectedOtherBots.delete(oldest);
+    }
+  }
+
   function recordBotMessageIds(groupId, messageIds = []) {
     for (const id of messageIds || []) {
       addBoundedId(recentBotMsgIds, groupId, id);
     }
   }
 
-  function recordInboundGroupMessage(groupId, { messageId = "", senderId = "", isAutomated = false } = {}) {
+  function recordInboundGroupMessage(groupId, { messageId = "", senderId = "", text = "", isAutomated = false, cfg = {} } = {}) {
     const gid = String(groupId || "");
     if (!gid) return;
+    const sid = String(senderId || "").trim();
+    const cleanText = String(text || "").trim();
+    const looksLikeBotOutput = Boolean(cleanText && OTHER_BOT_OUTPUT_RE.test(cleanText));
+    if (looksLikeBotOutput && sid) {
+      markDetectedOtherBot(sid, cfg);
+    }
+    const isOtherBot = Boolean(isAutomated || looksLikeBotOutput || isKnownOtherBot(sid, cfg));
+    if (isOtherBot) {
+      if (messageId) addBoundedId(recentOtherBotMsgIds, gid, messageId);
+      const s = ensureState(gid);
+      s.lastOtherBotSpokeAt = nowFn();
+      return;
+    }
     if (messageId) addBoundedId(recentHumanMsgIds, gid, messageId);
-    if (isAutomated) return;
     const s = ensureState(gid);
     const now = nowFn();
     s.humanMsgsSinceBot += 1;
@@ -208,6 +270,12 @@ export function createGroupChimeEngine({
     return Boolean(recentBotMsgIds.get(String(groupId || ""))?.has(mid));
   }
 
+  function isReplyToOtherBot(groupId, replyToId) {
+    const mid = String(replyToId || "").trim();
+    if (!mid) return false;
+    return Boolean(recentOtherBotMsgIds.get(String(groupId || ""))?.has(mid));
+  }
+
   function isReplyToOtherHuman(groupId, replyToId) {
     const mid = String(replyToId || "").trim();
     if (!mid) return false;
@@ -220,11 +288,19 @@ export function createGroupChimeEngine({
     s.lastChimeAttemptAt = nowFn();
   }
 
-  function recordBotGroupSpoke(groupId, { isChimeIn = false, messageIds = [] } = {}) {
+  function recordBotGroupSpoke(groupId, { isChimeIn = false, messageIds = [], replyText = "", addressedUserIds = [] } = {}) {
     const s = ensureState(groupId);
     const now = nowFn();
     s.humanMsgsSinceBot = 0;
     s.lastBotSpokeAt = now;
+    const cleanReply = String(replyText || "").replace(/\s+/g, " ").trim().slice(0, 220);
+    if (cleanReply) {
+      s.lastBotReplyText = cleanReply;
+      s.lastBotReplyVec = null;
+    }
+    if (Array.isArray(addressedUserIds) && addressedUserIds.length > 0) {
+      s.lastAddressedUsers = new Set(addressedUserIds.map((u) => String(u || "").trim()).filter(Boolean));
+    }
     if (isChimeIn) {
       s.lastChimeSuccessAt = now;
       s.chimeSuccessTimestamps.push(now);
@@ -240,20 +316,51 @@ export function createGroupChimeEngine({
     groupState.delete(String(groupId || ""));
   }
 
-  function isAllAutomatedSenders(items) {
+  function isAllAutomatedSenders(items, cfg = {}) {
     if (!items.length) return true;
-    return items.every((m) => {
-      try {
-        return Boolean(getUserProfile(m.senderId)?.is_automated);
-      } catch {
-        return false;
-      }
-    });
+    return items.every((m) => isKnownOtherBot(m.senderId, cfg));
   }
 
-  function evaluateFollowUp(groupId, items) {
+  function isOtherBotInteraction(groupId, items, cfg = {}) {
+    if (!items || items.length === 0) return false;
+    const selfStr = String(getSelfId() || "").trim();
+    const ownerStr = String(cfg?.ownerQQ || "").trim();
+    const botName = String(cfg?.botName || "").trim();
+
+    // 1. Every message is a slash command (often directed at other bots like `/模型` or `@otherBot /new`)
+    if (items.every((m) => SLASH_CMD_RE.test(String(m.text || "").trim()))) {
+      return true;
+    }
+    // 2. Every message explicitly @mentions or quotes a known/detected other bot
+    const allTargetOtherBot = items.every((m) => {
+      if (m.replyToId && isReplyToOtherBot(groupId, m.replyToId)) return true;
+      const mentions = [...String(m.text || "").matchAll(/@(\d{5,15})\b/g)].map((x) => x[1]);
+      if (mentions.length === 0) return false;
+      if (selfStr && mentions.includes(selfStr)) return false;
+      return mentions.some((uid) => isKnownOtherBot(uid, cfg));
+    });
+    if (allTargetOtherBot) return true;
+
+    // 3. Tight 20s banter immediately after another bot replied (unless owner/self/botName is involved)
+    const s = groupState.get(String(groupId || ""));
+    if (s && s.lastOtherBotSpokeAt && (nowFn() - s.lastOtherBotSpokeAt) <= OTHER_BOT_BANTER_WINDOW_MS) {
+      const combined = items.map((m) => String(m.text || "")).join("\n");
+      const mentionsOwnerOrSelf = Boolean(
+        (ownerStr && (items.some((m) => String(m.senderId) === ownerStr) || combined.includes(`@${ownerStr}`)))
+        || (selfStr && combined.includes(`@${selfStr}`))
+        || (botName && combined.includes(botName)),
+      );
+      if (!mentionsOwnerOrSelf && items.every((m) => String(m.text || "").trim().length <= 35)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function evaluateFollowUp(groupId, items, cfg = {}) {
     if (!items || items.length === 0) return { allow: false, reason: "empty" };
-    if (isAllAutomatedSenders(items)) return { allow: false, reason: "automated_bot" };
+    if (isAllAutomatedSenders(items, cfg)) return { allow: false, reason: "automated_bot" };
+    if (isOtherBotInteraction(groupId, items, cfg)) return { allow: false, reason: "other_bot_interaction" };
     if (isOnlyMentioningOthers(items, getSelfId())) return { allow: false, reason: "mentioning_others" };
     if (items.every((m) => m.replyToId && isReplyToOtherHuman(groupId, m.replyToId))) {
       return { allow: false, reason: "replying_to_other_human" };
@@ -262,6 +369,41 @@ export function createGroupChimeEngine({
       return { allow: false, reason: "dead_end_filler" };
     }
     return { allow: true, reason: "ok" };
+  }
+
+  async function evaluateFollowUpSemantic(groupId, items, cfg = {}) {
+    const syncEval = evaluateFollowUp(groupId, items, cfg);
+    if (!syncEval.allow) return syncEval;
+
+    const s = groupState.get(String(groupId || ""));
+    if (!s || !s.lastBotReplyText) return { allow: true, reason: "ok_no_ref" };
+
+    const botName = String(cfg?.botName || "").trim();
+    const combined = items.map((m) => String(m.text || "").trim()).filter(Boolean).join(" ");
+    // Fast allow: same speaker we just talked to, or explicit direct/second-person cue
+    const fromAddressedSpeaker = items.some((m) => s.lastAddressedUsers?.has(String(m.senderId || "").trim()));
+    if (fromAddressedSpeaker) return { allow: true, reason: "same_speaker" };
+    if (FOLLOW_UP_DIRECT_CUE_RE.test(combined) || (botName && combined.includes(botName))) {
+      return { allow: true, reason: "direct_cue" };
+    }
+
+    // Different speaker without direct cue -> verify semantic continuity via local 0-token ONNX
+    if (typeof embedTextFn !== "function") return { allow: true, reason: "no_embedder" };
+    try {
+      if (!s.lastBotReplyVec) {
+        s.lastBotReplyVec = await embedTextFn(s.lastBotReplyText);
+      }
+      if (!s.lastBotReplyVec) return { allow: true, reason: "embed_unavailable" };
+      const msgVec = await embedTextFn(combined.slice(0, 220));
+      if (!msgVec) return { allow: true, reason: "embed_unavailable" };
+      const sim = cosineSimilarity(s.lastBotReplyVec, msgVec);
+      if (sim < FOLLOW_UP_SEMANTIC_MIN_SIM) {
+        return { allow: false, reason: `semantic_topic_shift(sim=${sim.toFixed(2)})`, sim };
+      }
+      return { allow: true, reason: `semantic_hit(sim=${sim.toFixed(2)})`, sim };
+    } catch {
+      return { allow: true, reason: "embed_fallback" };
+    }
   }
 
   function evaluateChimeIn(groupId, items, cfg = {}) {
@@ -308,7 +450,8 @@ export function createGroupChimeEngine({
     const ownerQQ = String(cfg.ownerQQ || "").trim();
 
     // Quality vetoes
-    if (isAllAutomatedSenders(items)) return { allow: false, reason: "automated_bot" };
+    if (isAllAutomatedSenders(items, cfg)) return { allow: false, reason: "automated_bot" };
+    if (isOtherBotInteraction(groupId, items, cfg)) return { allow: false, reason: "other_bot_interaction" };
     if (isOnlyMentioningOthers(items, getSelfId(), ownerQQ)) return { allow: false, reason: "mentioning_others" };
     if (isRepeatPlusOneChain(items)) return { allow: false, reason: "repeat_chain" };
     if (items.every((m) => isNoiseOnlyMessage(m.text) || isLowValueFillerText(m.text))) {
@@ -394,6 +537,8 @@ export function createGroupChimeEngine({
     recordBotGroupSpoke,
     resetGroup,
     evaluateFollowUp,
+    evaluateFollowUpSemantic,
     evaluateChimeIn,
+    isKnownOtherBot,
   };
 }

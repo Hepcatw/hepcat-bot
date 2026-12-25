@@ -192,46 +192,45 @@ export function createScheduledTasks(ctx) {
       return { ok: false, reason: "disabled", results: [] };
     }
 
-    // Distill strictly via the main ACP model in an isolated temporary low-tier session
+    // Distill strictly via the main ACP model in isolated per-batch low-tier sessions
+    // (never reuse one session across chats/batches, avoiding O(B^2) context growth).
     if (!isAcpBackend?.(cfg) || !getAcpClient) {
       return { ok: false, reason: "acp_not_ready", results: [] };
     }
-    let tempSessionId = "";
     const acp = getAcpClient({ isOwnerPrivate: false });
     const { primary, fallback } = resolveBgModels(cfg, "low");
     let activeModel = primary;
-    const ensureSession = async (modelToUse) => {
-      if (!tempSessionId) {
-        tempSessionId = await acp.createSession({
+    const runIsolatedPrompt = async (promptText, modelToUse, timeoutMs = 90000) => {
+      let sid = "";
+      try {
+        sid = await acp.createSession({
           cwd: getCatWorkspaceDir(),
           mcpServers: [],
           model: modelToUse,
         });
+        return await acp.prompt(sid, promptText, { timeoutMs, model: modelToUse });
+      } finally {
+        if (sid && cleanupOldConversation) {
+          cleanupOldConversation(sid).catch(() => {});
+        }
       }
-      return tempSessionId;
     };
     const customDistillFn = async (userPrompt, chatKey, sysPrompt) => {
       const prompt = `${sysPrompt || DISTILL_SYSTEM_PROMPT}\n\n${userPrompt}`;
       const startedAt = Date.now();
       let reply;
       try {
-        const sid = await ensureSession(activeModel);
-        reply = await acp.prompt(sid, prompt, { timeoutMs: 90000, model: activeModel });
+        reply = await runIsolatedPrompt(prompt, activeModel, 90000);
         if ((reply?.modelSwitchFailed || isTransientUpstreamReply(reply?.text)) && fallback && activeModel !== fallback) {
           log(`Self-distill model ${activeModel} unavailable/switched-failed, falling back to ${fallback}`);
           activeModel = fallback;
-          reply = await acp.prompt(sid, prompt, { timeoutMs: 90000, model: activeModel });
+          reply = await runIsolatedPrompt(prompt, activeModel, 90000);
         }
       } catch (err) {
         if (fallback && activeModel !== fallback) {
           log(`Self-distill failed on ${activeModel} (${err?.message || err}), retrying on ${fallback}`);
           activeModel = fallback;
-          if (tempSessionId && cleanupOldConversation) {
-            cleanupOldConversation(tempSessionId).catch(() => {});
-            tempSessionId = "";
-          }
-          const sid = await ensureSession(activeModel);
-          reply = await acp.prompt(sid, prompt, { timeoutMs: 90000, model: activeModel });
+          reply = await runIsolatedPrompt(prompt, activeModel, 90000);
         } else {
           throw err;
         }
@@ -244,42 +243,43 @@ export function createScheduledTasks(ctx) {
       }
       return extractDistillJson(reply?.text || "");
     };
-    try {
-      return await runMemoryDistillCycle(cfg, {
-        selfId: getSelfId(),
-        force,
-        log,
-        customDistillFn,
-        sourceLabel: "self-distill",
-      });
-    } finally {
-      if (tempSessionId && cleanupOldConversation) {
-        cleanupOldConversation(tempSessionId).catch(() => {});
-      }
-    }
+    return await runMemoryDistillCycle(cfg, {
+      selfId: getSelfId(),
+      force,
+      log,
+      customDistillFn,
+      sourceLabel: "self-distill",
+    });
   }
 
   async function runMaintenanceNow(cfg, { force = false } = {}) {
-    let tempSessionId = "";
     let customAbstractFn = null;
     if (isAcpBackend?.(cfg) && getAcpClient) {
       const acp = getAcpClient({ isOwnerPrivate: false });
       const { primary, fallback } = resolveBgModels(cfg, "low");
       let activeModel = primary;
+      const runIsolatedAbstract = async (promptText, modelToUse) => {
+        let sid = "";
+        try {
+          sid = await acp.createSession({
+            cwd: getCatWorkspaceDir(),
+            mcpServers: [],
+            model: modelToUse,
+          });
+          return await acp.prompt(sid, promptText, { timeoutMs: 60000, model: modelToUse });
+        } finally {
+          if (sid && cleanupOldConversation) {
+            cleanupOldConversation(sid).catch(() => {});
+          }
+        }
+      };
       customAbstractFn = async (userPrompt, sysPrompt) => {
         const fullPrompt = `${sysPrompt}\n\n${userPrompt}`;
         const startedAt = Date.now();
-        if (!tempSessionId) {
-          tempSessionId = await acp.createSession({
-            cwd: getCatWorkspaceDir(),
-            mcpServers: [],
-            model: activeModel,
-          });
-        }
-        let reply = await acp.prompt(tempSessionId, fullPrompt, { timeoutMs: 60000, model: activeModel });
+        let reply = await runIsolatedAbstract(fullPrompt, activeModel);
         if ((reply?.modelSwitchFailed || isTransientUpstreamReply(reply?.text)) && fallback && activeModel !== fallback) {
           activeModel = fallback;
-          reply = await acp.prompt(tempSessionId, fullPrompt, { timeoutMs: 60000, model: activeModel });
+          reply = await runIsolatedAbstract(fullPrompt, activeModel);
         }
         recordBgUsage(reply, { chatKey: "global", model: activeModel, source: "memory_maintain", promptText: fullPrompt, startedAt });
         const txt = String(reply?.text || "").trim();
@@ -289,13 +289,7 @@ export function createScheduledTasks(ctx) {
         return txt;
       };
     }
-    try {
-      return await runMemoryMaintenanceCycle(cfg, { force, log, customAbstractFn });
-    } finally {
-      if (tempSessionId && cleanupOldConversation) {
-        cleanupOldConversation(tempSessionId).catch(() => {});
-      }
-    }
+    return await runMemoryMaintenanceCycle(cfg, { force, log, customAbstractFn });
   }
 
   async function checkMemoryDistillTick() {

@@ -201,3 +201,55 @@ export async function classifyThinkingTier(
     elapsedMs: Date.now() - startedAt,
   };
 }
+
+const GROUP_DEEP_QUERY_RE = /(?:分析|总结|解释|对比|区别|原理|怎么(?:写|修|解决|实现|排查)|为什么|帮我看|帮我查|错在哪|报错|评价一下|深入)/i;
+
+export function classifyGroupThinkingTier({
+  userText = "",
+  quotedText = "",
+  isDirect = false,
+} = {}) {
+  if (!isDirect) {
+    return { tier: "low", upgrade: false, reason: "group_ambient_low" };
+  }
+  const cleanUser = stripPlaceholdersForRoute(userText);
+  const cleanQuoted = stripPlaceholdersForRoute(quotedText);
+  const cleanUserNoUrls = cleanUser.replace(/https?:\/\/\S+/gi, " ");
+  const cleanQuotedNoUrls = cleanQuoted.replace(/https?:\/\/\S+/gi, " ");
+
+  if (HARD_TECH_FILE_RE.test(cleanUserNoUrls) || HARD_TECH_ACTION_RE.test(cleanUser)) {
+    return { tier: "medium", upgrade: true, reason: "group_hard_tech" };
+  }
+  if (cleanQuoted && (HARD_TECH_FILE_RE.test(cleanQuotedNoUrls) || HARD_TECH_ACTION_RE.test(cleanQuoted)) && GROUP_DEEP_QUERY_RE.test(cleanUser)) {
+    return { tier: "medium", upgrade: true, reason: "group_quoted_tech" };
+  }
+  if (cleanUser.length >= 160 && (/[?？]/.test(cleanUser) || GROUP_DEEP_QUERY_RE.test(cleanUser))) {
+    return { tier: "medium", upgrade: true, reason: "group_long_analysis" };
+  }
+  return { tier: "low", upgrade: false, reason: "group_casual_low" };
+}
+
+const OWNER_TOOL_EXTRA_RE = /(?:phonectl|bilictl|截屏|手机电量|手机温度|看看手机|打开(?:微信|qq|b站|应用|app)|点一下屏幕|酒馆|sillytavern|snowluma|重启网关|拉起服务|清缓存|发\s*release|打\s*tag|改(?:一下|个)?代码|帮我(?:改|写|修|查|看|跑|装|删|推|发|部署)|read_file|\[(?:VIDEOS|AUDIOS)\s+请\s+read_file)/i;
+
+export function needsOwnerCodingTools({
+  userText = "",
+  quotedText = "",
+  extraContext = "",
+  isPoke = false,
+} = {}) {
+  if (isPoke) return false;
+  const cleanUser = stripPlaceholdersForRoute(userText);
+  const cleanUserNoUrls = cleanUser.replace(/https?:\/\/\S+/gi, " ");
+  if (HARD_TECH_FILE_RE.test(cleanUserNoUrls) || HARD_TECH_ACTION_RE.test(cleanUser) || OWNER_TOOL_EXTRA_RE.test(cleanUser)) {
+    return true;
+  }
+  if (extraContext && /\[(?:VIDEOS|AUDIOS)\s+请\s+read_file/.test(extraContext)) {
+    return true;
+  }
+  const cleanQuoted = stripPlaceholdersForRoute(quotedText);
+  const cleanQuotedNoUrls = cleanQuoted.replace(/https?:\/\/\S+/gi, " ");
+  if (cleanQuoted && (HARD_TECH_FILE_RE.test(cleanQuotedNoUrls) || HARD_TECH_ACTION_RE.test(cleanQuoted)) && CONTINUATION_HINT_RE.test(cleanUser)) {
+    return true;
+  }
+  return false;
+}

@@ -1,0 +1,137 @@
+// Ephemeral media-bypass analyzer: watches full original videos / heavy audio / multi-image bursts
+// in an isolated low-tier temporary ACP session, extracts a high-fidelity structured text summary,
+// and injects only the text summary + local file paths into the persistent main session so heavy
+// media blobs never permanently parasitize subsequent turns.
+
+import fs from "node:fs";
+
+const AUDIO_BYPASS_MIN_BYTES = 300 * 1024; // 300 KB (~25s+ mp3)
+const MULTI_IMAGE_BYPASS_MIN_COUNT = 3;
+const MULTI_IMAGE_BYPASS_MIN_BYTES = 1500 * 1024; // 1.5 MB total
+
+function sumFileBytes(paths = []) {
+  let total = 0;
+  for (const p of paths || []) {
+    try {
+      const st = fs.statSync(p);
+      if (st.isFile()) total += st.size;
+    } catch {}
+  }
+  return total;
+}
+
+export function shouldUseMediaBypass({
+  videoPaths = [],
+  audioPaths = [],
+  imagePaths = [],
+  isEphemeralTurn = false,
+  useAcp = false,
+} = {}) {
+  if (!useAcp || isEphemeralTurn) return false;
+  if (Array.isArray(videoPaths) && videoPaths.length > 0) return true;
+  if (Array.isArray(audioPaths) && audioPaths.length > 0) {
+    if (audioPaths.length >= 2 || sumFileBytes(audioPaths) >= AUDIO_BYPASS_MIN_BYTES) return true;
+  }
+  if (Array.isArray(imagePaths) && imagePaths.length > 0) {
+    if (imagePaths.length >= MULTI_IMAGE_BYPASS_MIN_COUNT || sumFileBytes(imagePaths) >= MULTI_IMAGE_BYPASS_MIN_BYTES) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function buildMediaBypassPrompt(userHint = "") {
+  const cleanHint = String(userHint || "").replace(/\s+/g, " ").trim().slice(0, 240);
+  const lines = [
+    "你是多媒体信息提取助手。请完整观看/聆听随本消息附带的原始视频/图片/语音，输出一份高保真中文结构化摘要，供主对话后续回答使用：",
+    "1. 核心主题与场景（画面里发生了什么/谁在说什么）；",
+    "2. 关键文字与细节（画面标题、字幕、OCR 文字、人名、品牌、地点、薪资/价格/数字等，务必如实摘录，绝不编造）；",
+    "3. 语音/旁白要点（如有对话或解说，概括核心内容和态度）；",
+    "4. 长度 120~420 字，纯文本直出，不要寒暄或角色扮演。",
+  ];
+  if (cleanHint) {
+    lines.push(`用户本轮提问/附言（重点关注与此相关的细节）：${cleanHint}`);
+  }
+  return lines.join("\n");
+}
+
+export async function summarizeMediaInEphemeralSession({
+  acp,
+  cleanupOldConversation,
+  cwd,
+  model,
+  videoPaths = [],
+  audioPaths = [],
+  imagePaths = [],
+  userHint = "",
+  recordTokenUsage = null,
+  chatKey = "global",
+  log = () => {},
+} = {}) {
+  if (!acp) return { ok: false, reason: "no_acp" };
+  let sid = "";
+  const startedAt = Date.now();
+  const promptText = buildMediaBypassPrompt(userHint);
+  try {
+    sid = await acp.createSession({
+      cwd,
+      mcpServers: [],
+      model,
+    });
+    const reply = await acp.prompt(sid, promptText, {
+      timeoutMs: 90000,
+      model,
+      images: imagePaths,
+      videos: videoPaths,
+      audios: audioPaths,
+    });
+    const dur = Number(reply?.durationMs) || (Date.now() - startedAt);
+    if (typeof recordTokenUsage === "function") {
+      const u = reply?.usage;
+      if (u && u.totalTokens > 0) {
+        recordTokenUsage({
+          chatKey,
+          model: reply?.effectiveModel || model,
+          backend: "acp",
+          source: "media_bypass",
+          isSilent: false,
+          inputTokens: u.inputTokens,
+          cachedReadTokens: u.cachedReadTokens,
+          cachedWriteTokens: u.cachedWriteTokens,
+          outputTokens: u.outputTokens,
+          thoughtTokens: u.thoughtTokens,
+          totalTokens: u.totalTokens,
+          estimated: false,
+          durationMs: dur,
+        });
+      }
+    }
+    const summary = String(reply?.text || "").trim();
+    if (!summary || reply?.timedOut || reply?.aborted) {
+      return { ok: false, reason: reply?.timedOut ? "timeout" : "empty_summary" };
+    }
+    const allPaths = [...videoPaths, ...audioPaths, ...imagePaths].filter(Boolean);
+    log(`Media bypass analyzed ${allPaths.length} file(s) for ${chatKey} in ${dur}ms (${summary.length} chars, model=${reply?.effectiveModel || model})`);
+    return { ok: true, summary, mediaPaths: allPaths };
+  } catch (err) {
+    log(`Media bypass failed for ${chatKey}, falling back to inline:`, err?.message || String(err));
+    return { ok: false, reason: err?.message || String(err) };
+  } finally {
+    if (sid && typeof cleanupOldConversation === "function") {
+      cleanupOldConversation(sid).catch(() => {});
+    }
+  }
+}
+
+export function formatMediaBypassBlock(summary, mediaPaths = [], { isOwnerPrivate = false } = {}) {
+  const clean = String(summary || "").trim();
+  if (!clean) return "";
+  const lines = [
+    "[MEDIA_SUMMARY 独立视觉/听觉会话已完整解析原始媒体，请直接基于此回复]",
+    clean,
+  ];
+  if (isOwnerPrivate && Array.isArray(mediaPaths) && mediaPaths.length > 0) {
+    lines.push(`原文件本地路径（保留24h，仅当需二次核对极细微画面时才 read_file）：${mediaPaths.join(", ")}`);
+  }
+  return lines.join("\n");
+}

@@ -231,6 +231,7 @@ export class AcpClient {
       const rejectAllPending = (err) => {
         for (const [, p] of this.pending) {
           clearTimeout(p.timer);
+          if (p.idleTimer) clearTimeout(p.idleTimer);
           p.reject(err);
         }
         this.pending.clear();
@@ -278,6 +279,7 @@ export class AcpClient {
     const err = new Error(rejectReason);
     for (const [, p] of this.pending) {
       clearTimeout(p.timer);
+      if (p.idleTimer) clearTimeout(p.idleTimer);
       p.reject(err);
     }
     this.pending.clear();
@@ -297,18 +299,37 @@ export class AcpClient {
     this.proc.stdin.write(`${JSON.stringify(obj)}\n`);
   }
 
-  _sendRequest(method, params, timeoutMs = DEFAULT_TIMEOUT_MS) {
+  _sendRequest(method, params, timeoutMs = DEFAULT_TIMEOUT_MS, { idleTimeoutMs = 0, onTouchReady = null } = {}) {
     return new Promise((resolve, reject) => {
       const id = this.nextId++;
-      const timer = setTimeout(() => {
+      const entry = { resolve, reject, timer: null, idleTimer: null };
+      const cleanup = () => {
+        if (entry.timer) clearTimeout(entry.timer);
+        if (entry.idleTimer) clearTimeout(entry.idleTimer);
+        entry.timer = null;
+        entry.idleTimer = null;
+      };
+      const failTimeout = (label, ms) => {
+        if (!this.pending.has(id)) return;
         this.pending.delete(id);
-        reject(new Error(`ACP request timeout (${method}, ${timeoutMs}ms)`));
-      }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
+        cleanup();
+        reject(new Error(`ACP request timeout (${method}, ${label}=${ms}ms)`));
+      };
+      entry.timer = setTimeout(() => failTimeout("hard", timeoutMs), timeoutMs);
+      const resetIdle = () => {
+        if (!idleTimeoutMs || !this.pending.has(id)) return;
+        if (entry.idleTimer) clearTimeout(entry.idleTimer);
+        entry.idleTimer = setTimeout(() => failTimeout("idle", idleTimeoutMs), idleTimeoutMs);
+      };
+      if (idleTimeoutMs > 0) {
+        resetIdle();
+        if (typeof onTouchReady === "function") onTouchReady(resetIdle);
+      }
+      this.pending.set(id, entry);
       try {
         this._writeJson({ jsonrpc: "2.0", id, method, params });
       } catch (err) {
-        clearTimeout(timer);
+        cleanup();
         this.pending.delete(id);
         reject(err);
       }
@@ -330,6 +351,7 @@ export class AcpClient {
       if (!entry) return;
       this.pending.delete(msg.id);
       clearTimeout(entry.timer);
+      if (entry.idleTimer) clearTimeout(entry.idleTimer);
       if (msg.error) {
         entry.reject(new Error(`ACP error ${msg.error.code ?? ""}: ${msg.error.message || JSON.stringify(msg.error)}`));
       } else {
@@ -363,6 +385,7 @@ export class AcpClient {
       const sid = msg.params?.sessionId || msg.params?.session_id;
       const turn = sid ? this.activeTurns.get(sid) : null;
       if (!turn) return;
+      turn.touch?.();
       const upd = msg.params?.update || msg.params;
       const kind = upd?.sessionUpdate || upd?.type || "";
       if (kind === "tool_call") {
@@ -478,6 +501,7 @@ export class AcpClient {
       anonToolCalls: 0,
       llmSteps: 1,
       sawToolSinceStep: false,
+      touch: null,
     };
     this.activeTurns.set(sessionId, turn);
     const [imgBlocks, vidBlocks, audBlocks] = await Promise.all([
@@ -486,11 +510,18 @@ export class AcpClient {
       buildAudioPromptBlocks(audios),
     ]);
     const promptBlocks = [{ type: "text", text }, ...imgBlocks, ...vidBlocks, ...audBlocks];
+    // Activity-based idle timeout so active long-running tool/streaming turns are not cut off prematurely,
+    // while still enforcing a generous hard cap against truly wedged turns.
+    const idleTimeoutMs = Math.max(30000, Math.min(timeoutMs, 180000));
+    const hardTimeoutMs = Math.max(timeoutMs * 3, 15 * 60 * 1000);
     try {
       const res = await this._sendRequest("session/prompt", {
         sessionId,
         prompt: promptBlocks,
-      }, timeoutMs);
+      }, hardTimeoutMs, {
+        idleTimeoutMs,
+        onTouchReady: (fn) => { turn.touch = fn; },
+      });
       const durationMs = Date.now() - startedAt;
       const toolCallCount = turn.toolCallIds.size + turn.anonToolCalls;
       const llmSteps = Math.max(turn.llmSteps, toolCallCount > 0 ? 2 : 1);
@@ -516,12 +547,21 @@ export class AcpClient {
       if (String(err?.message || "").includes("timeout")) {
         const partial = turn.chunks.join("").trim();
         this.cancelTurn(sessionId);
-        // A turn that already streamed its answer only lags on the end-of-turn signal;
-        // deliver that answer instead of dropping it.
+        // Deliver already-streamed content with an explicit truncation notice instead of silently pretending it finished.
         if (partial) {
-          return { text: partial, aborted: false, timedOut: false, alreadySentViaTool: false, usage: null, durationMs, effectiveModel, modelSwitchFailed };
+          return {
+            text: `${partial}\n\n[任务超时已中止，以上为已生成的部分内容]`,
+            aborted: false,
+            timedOut: false,
+            truncated: true,
+            alreadySentViaTool: false,
+            usage: null,
+            durationMs,
+            effectiveModel,
+            modelSwitchFailed,
+          };
         }
-        return { text: "", aborted: false, timedOut: true, alreadySentViaTool: false, usage: null, durationMs, effectiveModel, modelSwitchFailed };
+        return { text: "", aborted: false, timedOut: true, truncated: false, alreadySentViaTool: false, usage: null, durationMs, effectiveModel, modelSwitchFailed };
       }
       throw err;
     } finally {

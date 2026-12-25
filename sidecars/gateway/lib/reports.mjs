@@ -252,10 +252,11 @@ export function createGatewayReports(ctx) {
       // 1. Prefer the current chat's own idle ACP session (zero cold-start + includes live context)
       const existing = getChatSession(targetKey);
       if (existing?.conversationId && !chatQueues.has(targetKey)) {
-        const acp = getAcpClient({ isOwnerPrivate });
+        const isWorkSession = Boolean(isOwnerPrivate && String(targetKey || "").endsWith(":work"));
+        const acp = getAcpClient({ isOwnerPrivate: isWorkSession });
         if (!acp.activeTurns.has(existing.conversationId)) {
           try {
-            const hit = await queryAcpUsageOnSession(acp, targetKey, existing.conversationId, isOwnerPrivate);
+            const hit = await queryAcpUsageOnSession(acp, targetKey, existing.conversationId, isWorkSession);
             if (hit?.raw) {
               return { raw: hit.raw, via: "acp", includeSession: true, durationMs: hit.durationMs };
             }
@@ -271,12 +272,12 @@ export function createGatewayReports(ctx) {
           .filter((s) => s.conversation_id && s.chat_key !== targetKey)
           .sort((a, b) => (b.last_active_at || 0) - (a.last_active_at || 0));
         for (const s of sessions) {
-          const isOwnerScope = String(s.chat_key || "").startsWith("private:");
-          const client = isOwnerScope ? getOwnerAcpClient() : getChatAcpClient();
+          const isWorkScope = String(s.chat_key || "").endsWith(":work");
+          const client = isWorkScope ? getOwnerAcpClient() : getChatAcpClient();
           const isWarm = Boolean(client && client.initialized && client.proc && !client.proc.killed && client.proc.exitCode === null);
           if (!isWarm || chatQueues.has(s.chat_key) || client.activeTurns.has(s.conversation_id)) continue;
           try {
-            const hit = await queryAcpUsageOnSession(client, s.chat_key, s.conversation_id, isOwnerScope);
+            const hit = await queryAcpUsageOnSession(client, s.chat_key, s.conversation_id, isWorkScope);
             if (hit?.raw) {
               return { raw: hit.raw, via: "acp", includeSession: false, durationMs: hit.durationMs };
             }

@@ -4,7 +4,11 @@ import {
   normalizeModelFamily,
   resolveModelId,
 } from "../../../shared/config.mjs";
-import { classifyThinkingTier, detectExplicitTierDirective } from "../../../shared/local-extras.mjs";
+import {
+  classifyGroupThinkingTier,
+  classifyThinkingTier,
+  detectExplicitTierDirective,
+} from "../../../shared/local-extras.mjs";
 import { getRecentChatLog } from "../../../shared/memory.mjs";
 
 export function createThinkingRouter(ctx) {
@@ -96,7 +100,29 @@ export function createThinkingRouter(ctx) {
   async function resolveTurnModelWithRouter(cfg, chatKey, isOwnerPrivate, routeHint = null) {
     const baseModel = resolveChatModelId(cfg, chatKey);
     if (!isOwnerPrivate) {
-      return { model: baseModel, routed: null };
+      const isGroupChat = String(chatKey || "").startsWith("group:");
+      const hasExplicitChatOverride = Boolean(cfg?.chatModels && chatKey && cfg.chatModels[chatKey]);
+      if (!isGroupChat || cfg.autoThinkingRouter === false || hasExplicitChatOverride) {
+        return { model: baseModel, routed: null, ephemeralUpgrade: false };
+      }
+      const decision = classifyGroupThinkingTier({
+        userText: routeHint?.userText || "",
+        quotedText: routeHint?.quotedText || "",
+        isDirect: Boolean(routeHint?.isDirectGroup),
+      });
+      const targetModel = applyTierToModelId(baseModel, decision.tier, cfg);
+      const routed = {
+        tier: decision.tier,
+        source: decision.upgrade ? "rule:group_upgrade" : "rule:group_low",
+        reason: decision.reason,
+        model: targetModel,
+        at: Date.now(),
+      };
+      lastRoutedTier.set(chatKey, routed);
+      if (decision.upgrade) {
+        log(`Group thinking upgrade ${chatKey}: ${decision.tier} via ${decision.reason} -> ${targetModel} (ephemeral)`);
+      }
+      return { model: targetModel, routed, ephemeralUpgrade: Boolean(decision.upgrade) };
     }
 
     const lock = manualTierLocks.get(chatKey);
