@@ -978,7 +978,7 @@ export function createOwnerSlashCommandHandler(ctx) {
       const helpLines = [
         "📖 主人可用指令列表：",
         "· /help | /帮助 — 查看本指令列表",
-        "· /status | /tasks | /切换 [工作|聊天] — 运行状态与双模式会话",
+        "· /status | /tasks | /切换 | /工作 | /聊天 — 运行状态与双模式会话",
         "· /控制台 | /panel — 获取 Web 控制台地址",
         "· /监控 [会话|日志 词|恢复] — 全局排障监控与单点恢复 ACP",
         "· /手机 | /服务 [重启 名] — 手机电量温度体检 & 遥控外围服务",
@@ -992,7 +992,7 @@ export function createOwnerSlashCommandHandler(ctx) {
         "· /model [全局] <家族> [档位] | /think [auto|off|low|med|high|xhigh] | /persona <人设> — 模型/思考路由/人设",
         "· /记忆 | /档案 [QQ/昵称|删 QQ] | /整理记忆 — 记忆与群友档案",
         "· /收图 | /偷图标签 — 表情包收藏与标签查看",
-        "· /天气 [城市] — 本地零 Token 天气查询",
+        "· /天气 [城市] | /github — 本地零 Token 天气查询与开源地址",
         "· /pause | /resume | /dryrun | /重启 — 暂停/演练/重启网关",
         "· /黑名单 | /拉黑 | /解封 — 黑名单管理",
       ];

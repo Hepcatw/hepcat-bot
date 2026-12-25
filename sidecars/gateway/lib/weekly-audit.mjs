@@ -256,10 +256,10 @@ function parseResetTimeToMs(isoText) {
 }
 
 const AUDIT_PROMPT_HEADER = [
-  "你是 QQ 机器人的每周记忆整理器。请在下面这批记忆中找出真正应该淘汰/合并的内容：",
+  "你是 QQ 机器人的每周记忆整理器。请在下面这批记忆中找出真正应该淘汰或合并的内容：",
   "1. supersedeIds：明显重复的旧条目、废占位符（如 `...`）、纯一次性水群梗或无意义吐槽。",
   "2. updates：若两条信息互补但重复，可保留一条并在 updates 里精炼合并（content 10~80字，保留时间前缀如有）。",
-  "3. permanentIds：仅在标为 [永久/T0] 的条里确实出现明显废弃占位符（如 `...`）、已失效或纯无意义垃圾时才放进 supersedeIds；正常核心身份/偏好/规则必须保留！",
+  "3. 永久记忆 [永久/T0]：正常核心身份/偏好/规则必须保留；仅在明显为废占位符或纯垃圾时才放进 supersedeIds；若拿不准但疑似过时或冲突，写入 permanentSuggestions 提醒主人复核。",
   '只输出纯 JSON：{"supersedeIds":[123],"updates":[{"id":456,"content":"精炼后"}],"permanentSuggestions":["可选提醒"]}',
 ].join("\n");
 

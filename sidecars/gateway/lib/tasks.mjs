@@ -13,6 +13,7 @@ import {
   buildMemoryAssoc,
   estimateTokensRough,
   getAppMeta,
+  getChatImpression,
   recordTokenUsage,
   runWeeklyChatLogClearIfDue,
   setAppMeta,
@@ -103,9 +104,10 @@ export function createScheduledTasks(ctx) {
       await dispatchToAntigravity(
         chatKey,
         ({ convId }) => {
-          const budgets = resolveContextBudgets(loadConfig());
+          const currentCfg = loadConfig();
+          const budgets = resolveContextBudgets(currentCfg);
           const lines = [
-            `[QQ_BRIDGE] ${chatKey} isOwner=true bot=${getSelfId() || "?"} proactive=true scopes=global,user:${cfg.ownerQQ},private:${cfg.ownerQQ}`,
+            `[QQ_BRIDGE] ${chatKey} isOwner=true proactive=true`,
           ];
           let seenLogIds = [];
           if (budgets.maxRecentContextLines > 0) {
@@ -115,6 +117,17 @@ export function createScheduledTasks(ctx) {
               lines.push("[RECENT]", ...recentRes.lines);
             }
           }
+          try {
+            if (currentCfg.memoryShortTermEnabled !== false) {
+              const imp = getChatImpression(chatKey);
+              if (imp?.short_term) {
+                const stHours = Math.max(0.5, Math.min(24, Number(currentCfg.memoryShortTermHours) || 2));
+                if (!imp.short_term_through || now - Number(imp.short_term_through) <= stHours * 3600_000 * 3) {
+                  lines.push(`[SHORT_TERM] ${imp.short_term}`);
+                }
+              }
+            }
+          } catch {}
           const bjNow = new Date(now + 8 * 3600 * 1000);
           const hh = String(bjNow.getUTCHours()).padStart(2, "0");
           const mm = String(bjNow.getUTCMinutes()).padStart(2, "0");

@@ -15,6 +15,7 @@ import {
   deleteChatSession,
   estimateTokensRough,
   forgetMemoriesByQuery,
+  getAppMeta,
   getChatSession,
   getRecentChatLog,
   getUserProfile,
@@ -26,6 +27,7 @@ import {
   saveChatSessionSeenState,
   saveMemory,
   listChatSessions,
+  setAppMeta,
   setNoMemoryUser,
   touchMemories,
   upsertChatSession,
@@ -384,7 +386,51 @@ const privateDebounceSeq = new Map();
 const MAX_PRIVATE_BATCH_ITEMS = 8;
 const activeChatRuns = new Map(); // chatKey -> { startedAt, fingerprint, model, tier, tierRank, convId }
 const recentCompletedPrivateTasks = new Map(); // chatKey -> { fingerprint, model, tier, tierRank, finishedAt }
-const ownerPrivateMode = new Map(); // senderId -> "chat" | "work"
+function createPersistedMap(metaKey, validateEntry = null) {
+  const map = new Map();
+  try {
+    const raw = getAppMeta(metaKey);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (!validateEntry || validateEntry(k, v)) {
+            map.set(k, v);
+          }
+        }
+      }
+    }
+  } catch {}
+  const persist = () => {
+    try {
+      setAppMeta(metaKey, JSON.stringify(Object.fromEntries(map.entries())));
+    } catch {}
+  };
+  const origSet = map.set.bind(map);
+  const origDelete = map.delete.bind(map);
+  const origClear = map.clear.bind(map);
+  map.set = (k, v) => {
+    const res = origSet(k, v);
+    persist();
+    return res;
+  };
+  map.delete = (k) => {
+    const res = origDelete(k);
+    if (res) persist();
+    return res;
+  };
+  map.clear = () => {
+    const hadItems = map.size > 0;
+    origClear();
+    if (hadItems) persist();
+  };
+  return map;
+}
+
+const ownerPrivateMode = createPersistedMap(
+  "owner_private_modes",
+  (_k, v) => v === "chat" || v === "work",
+); // senderId -> "chat" | "work"
 
 function getOwnerPrivateMode(senderId) {
   return ownerPrivateMode.get(String(senderId)) || "chat";
@@ -732,7 +778,10 @@ function registerConversationScope(convId, isRestricted) {
   } catch {}
 }
 
-const manualTierLocks = new Map(); // chatKey -> { tier: "low"|"medium"|"high"|"xhigh", lockedAt: number }
+const manualTierLocks = createPersistedMap(
+  "manual_tier_locks",
+  (_k, v) => Boolean(v && typeof v === "object" && /^(?:low|medium|high|xhigh)$/.test(String(v.tier || ""))),
+); // chatKey -> { tier: "low"|"medium"|"high"|"xhigh", lockedAt: number }
 const onceTierHints = new Map(); // chatKey -> { tier: "low"|"medium"|"high"|"xhigh", expiresAt: number }
 const lastRoutedTier = new Map(); // chatKey -> { tier, source, reason, model, at }
 const {
@@ -2172,11 +2221,15 @@ async function handleOneBotEvent(evt) {
 
   if (cfg.paused) return;
 
-  // Public zero-token local utility commands (/天气)
+  // Public zero-token local utility commands (/天气, /github)
   const cleanCmdText = stripSelfMention(text);
   const isAllowedChat = evt.message_type === "private"
     ? (isOwner || cfg.allowPrivateNonOwner)
     : (cfg.allowAllGroups || cfg.allowedGroups.includes(String(evt.group_id || "")));
+  if (isAllowedChat && /^\/(?:github|repo|开源)$/i.test(cleanCmdText)) {
+    await replyCommandOutput(evt, "📦 Hepcat Bot 开源项目地址：\nhttps://github.com/Hepcatw/hepcat-bot\n欢迎点个 Star 喵~");
+    return;
+  }
   if (isAllowedChat && /^\/(?:天气|weather)(?:\s+(.+))?$/i.test(cleanCmdText)) {
     const cityArg = cleanCmdText.replace(/^\/(?:天气|weather)\s*/i, "").trim() || cfg.morningWeatherCity || "北京";
     try {
@@ -2187,13 +2240,17 @@ async function handleOneBotEvent(evt) {
     }
     return;
   }
-  if (evt.message_type === "private" && isOwner && /^\/(?:切换|switch|mode)(?:\s+(\S+))?$/i.test(cleanCmdText)) {
-    const arg = (cleanCmdText.match(/^\/(?:切换|switch|mode)(?:\s+(\S+))?$/i)?.[1] || "").trim().toLowerCase();
+  const modeSwitchMatch = evt.message_type === "private" && isOwner
+    ? cleanCmdText.match(/^\/(切换|switch|mode|工作|work|干活|聊天|chat|日常)(?:\s+(\S+))?$/i)
+    : null;
+  if (modeSwitchMatch) {
+    const cmdName = (modeSwitchMatch[1] || "").trim().toLowerCase();
+    const arg = (modeSwitchMatch[2] || "").trim().toLowerCase();
     const cur = getOwnerPrivateMode(senderId);
     let next;
-    if (arg === "工作" || arg === "work" || arg === "干活") {
+    if (cmdName === "工作" || cmdName === "work" || cmdName === "干活" || arg === "工作" || arg === "work" || arg === "干活") {
       next = "work";
-    } else if (arg === "聊天" || arg === "chat" || arg === "日常" || arg === "main") {
+    } else if (cmdName === "聊天" || cmdName === "chat" || cmdName === "日常" || arg === "聊天" || arg === "chat" || arg === "日常" || arg === "main") {
       next = "chat";
     } else {
       next = cur === "work" ? "chat" : "work";
@@ -2202,8 +2259,8 @@ async function handleOneBotEvent(evt) {
     await replyCommandOutput(
       evt,
       next === "work"
-        ? "已切换到【工作模式】（独立会话，专心干活不污染聊天上下文；发 /reset 只重置工作会话，发 /切换 随时切回聊天）喵~"
-        : "已切换到【聊天模式】（回到咱俩日常主会话；发 /切换 随时切去工作模式）喵~",
+        ? "已切换到【工作模式】（独立会话，专心干活不污染聊天上下文；发 /reset 只重置工作会话，发 /聊天 或 /切换 随时切回聊天）喵~"
+        : "已切换到【聊天模式】（回到咱俩日常主会话；发 /工作 或 /切换 随时切去工作模式）喵~",
     );
     return;
   }
