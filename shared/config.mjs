@@ -2,6 +2,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+export const DEFAULT_CHIME_KEYWORDS = [
+  "Gemini", "谷歌", "Google", "小基米", "AI", "人工智能", "大模型", "GPT", "ChatGPT", "OpenAI",
+  "Claude", "Anthropic", "DeepSeek", "Grok", "Qwen", "千问", "豆包", "Kimi", "Cursor", "Antigravity",
+  "模型", "降智", "幻觉", "提示词", "prompt", "token", "越狱", "蒸馏",
+  "代码", "写代码", "编程", "程序员", "bug", "报错", "崩溃", "服务器", "GitHub", "Linux", "Python", "Node",
+  "电脑", "显卡", "GPU", "CPU", "手机", "安卓", "Android", "iOS", "苹果", "鸿蒙", "系统", "升级", "更新", "插件", "脚本", "爬虫", "开源",
+  "猫猫", "猫娘", "小猫", "猫咪", "喵", "哈基米", "吸猫", "撸猫", "猫耳", "傲娇", "大小姐",
+  "熬夜", "通宵", "加班", "摸鱼", "下班", "周末", "假期",
+  "游戏", "原神", "崩铁", "鸣潮", "王者", "LOL", "Steam", "Switch", "二次元", "番剧", "动画", "漫画", "cos", "抽卡", "歪了", "保底", "欧皇", "非酋",
+].join(", ");
+
 export const DEFAULT_CONFIG = {
   paused: false,
   dryRun: true,
@@ -20,6 +31,7 @@ export const DEFAULT_CONFIG = {
   requireMentionInGroup: true,
   groupChimeInProbability: 0,
   groupFollowUpReplies: 0,
+  chimeKeywords: DEFAULT_CHIME_KEYWORDS,
   firstTurnRecentContextLines: 20,
   maxRecentContextLines: 5,
   maxGroupBatchItems: 6,
@@ -28,6 +40,7 @@ export const DEFAULT_CONFIG = {
   maxMemoriesPerTurn: 3,
   groupAdminEnabled: false,
   stickerSendProbability: 25,
+  customStickerPriority: 65,
   proactiveEnabled: false,
   proactiveIntervalMin: 120,
   proactiveQuietStart: 23,
@@ -37,12 +50,6 @@ export const DEFAULT_CONFIG = {
   onebotHttpToken: "",
   onebotWsUrl: "",
   onebotWsToken: "",
-  safetyAuditEnabled: false,
-  safetyAuditBaseUrl: "https://api.deepseek.com",
-  safetyAuditModel: "deepseek-chat",
-  safetyAuditApiKey: "",
-  safetyAuditFailClosed: false,
-  safetyAuditAutoStartScript: "",
   memoryDistillEnabled: true,
   memoryDistillMinMessages: 40,
   memoryDistillIntervalMin: 30,
@@ -71,7 +78,6 @@ export const DEFAULT_CONFIG = {
   groupWelcomeEnabled: true,
   welcomeCooldownSec: 5,
   morningWeatherCity: "北京",
-  smartChimeInFilter: true,
   autoThinkingRouter: true,
   catWorkspaceMountDismissed: false,
 };

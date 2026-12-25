@@ -1,4 +1,5 @@
 // Gateway quota, monitor, health, service, and profile reporting helpers.
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -704,6 +705,7 @@ export function createGatewayReports(ctx) {
       ["WebUI(:8090)", "webui.mjs"],
       ["Hepcat 网关", "hepcat-bot/sidecars/gateway/gateway.mjs"],
       ["HepcatUI(:8091)", "hepcat-bot/app/web-panel.mjs"],
+      ["SillyTavern(:8000)", "server.js --port 8000"],
       ["WorkBuddy(:3212)", "wbproxy/proxy.mjs"],
       ["Xvfb", "Xvfb :1"],
     ];
@@ -723,7 +725,7 @@ export function createGatewayReports(ctx) {
       const rep = wb.checkin.lastReport || wb.checkin.lastResult || "-";
       lines.push(`· 签到状态：${d}｜${rep}`);
     }
-    lines.push("💡 重启单项：/服务 重启 snow | dsh | web | qq2 | hepcatui | wbproxy");
+    lines.push("💡 重启单项：/服务 重启 snow | dsh | web | qq2 | hepcatui | wbproxy | st（酒馆详细控制发 /酒馆）");
     return lines.join("\n");
   }
 
@@ -761,13 +763,294 @@ export function createGatewayReports(ctx) {
       const wb = await probeWbProxyHealth();
       return `✅ WorkBuddy 反代已重启：${wb.alive ? `HTTP ${wb.status} (${wb.latencyMs}ms)` : (String(stdout || "").trim() || "请稍候检查")}`;
     }
+    if (t === "st" || t === "sillytavern" || t === "tavern" || t === "酒馆") {
+      return await controlSillyTavern("restart");
+    }
     if (t === "hepcat" || t === "gateway") {
       return "重启 Hepcat 网关本身请直接发 /重启（或只恢复卡死 ACP 发 /监控 恢复）。";
     }
     if (t === "qq" || t === "qq主号") {
       return "⚠️ 重启 QQ 主号会断开当前 OneBot 连接且可能需扫码，为防失联已禁止误触；如确需重启请在控制台 http://127.0.0.1:8090 操作。";
     }
-    return "支持重启的服务：snow、dsh、web、qq2、hepcatui、wbproxy（用法：/服务 重启 wbproxy）";
+    return "支持重启的服务：snow、dsh、web、qq2、hepcatui、wbproxy、st（用法：/服务 重启 st）";
+  }
+
+  const ST_DIR = "/opt/SillyTavern";
+  const ST_PORT = 8000;
+  const ST_URL = `http://127.0.0.1:${ST_PORT}`;
+  const ST_LOG = "/root/logs/sillytavern.log";
+  const ST_MATCH = "server.js --port 8000";
+
+  async function findSillyTavernPids() {
+    try {
+      const { stdout } = await execFileAsync("pgrep", ["-f", ST_MATCH], { timeout: 2000 });
+      return String(stdout || "")
+        .trim()
+        .split(/\s+/)
+        .map((s) => Number(s))
+        .filter((n) => Number.isInteger(n) && n > 1);
+    } catch {
+      return [];
+    }
+  }
+
+  async function probeSillyTavernHealth() {
+    const result = { alive: false, status: 0, latencyMs: 0, version: null };
+    const t0 = Date.now();
+    try {
+      const res = await fetch(`${ST_URL}/version`, {
+        signal: AbortSignal.timeout(2500),
+      });
+      result.status = res.status;
+      result.latencyMs = Date.now() - t0;
+      result.alive = res.ok;
+      if (res.ok) {
+        result.version = await res.json().catch(() => null);
+      }
+    } catch {}
+    return result;
+  }
+
+  async function waitForSillyTavernReady(maxWaitMs = 25000) {
+    const deadline = Date.now() + maxWaitMs;
+    while (Date.now() < deadline) {
+      const probe = await probeSillyTavernHealth();
+      if (probe.alive) return probe;
+      const pids = await findSillyTavernPids();
+      if (pids.length === 0) return probe;
+      await new Promise((r) => setTimeout(r, 1200));
+    }
+    return await probeSillyTavernHealth();
+  }
+
+  async function readSillyTavernGitMeta() {
+    const meta = { pkgVersion: "", branch: "", rev: "" };
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(ST_DIR, "package.json"), "utf8"));
+      meta.pkgVersion = String(pkg?.version || "");
+    } catch {}
+    try {
+      const { stdout } = await execFileAsync("git", ["-C", ST_DIR, "rev-parse", "--abbrev-ref", "HEAD"], { timeout: 3000 });
+      meta.branch = String(stdout || "").trim();
+    } catch {}
+    try {
+      const { stdout } = await execFileAsync("git", ["-C", ST_DIR, "rev-parse", "--short", "HEAD"], { timeout: 3000 });
+      meta.rev = String(stdout || "").trim();
+    } catch {}
+    return meta;
+  }
+
+  function spawnSillyTavernDetached() {
+    fs.mkdirSync(path.dirname(ST_LOG), { recursive: true });
+    const outFd = fs.openSync(ST_LOG, "a");
+    try {
+      const child = spawn(process.execPath, ["server.js", "--port", String(ST_PORT), "--browserLaunchEnabled", "false"], {
+        cwd: ST_DIR,
+        detached: true,
+        stdio: ["ignore", outFd, outFd],
+        env: {
+          ...process.env,
+          HOME: "/root",
+          NODE_ENV: "production",
+          TZ: "Asia/Shanghai",
+          PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        },
+      });
+      child.unref();
+      return child.pid;
+    } finally {
+      try { fs.closeSync(outFd); } catch {}
+    }
+  }
+
+  async function stopSillyTavernProcess() {
+    const pids = await findSillyTavernPids();
+    if (pids.length === 0) return { stopped: false, pids: [] };
+    for (const pid of pids) {
+      try { process.kill(pid, "SIGTERM"); } catch {}
+    }
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const left = await findSillyTavernPids();
+      if (left.length === 0) return { stopped: true, pids };
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    const still = await findSillyTavernPids();
+    for (const pid of still) {
+      try { process.kill(pid, "SIGKILL"); } catch {}
+    }
+    await new Promise((r) => setTimeout(r, 300));
+    return { stopped: true, pids };
+  }
+
+  function readSillyTavernLogTail(linesCount = 25) {
+    try {
+      const stat = fs.statSync(ST_LOG);
+      const readSize = Math.min(stat.size, 32 * 1024);
+      const fd = fs.openSync(ST_LOG, "r");
+      const buf = Buffer.alloc(readSize);
+      fs.readSync(fd, buf, 0, readSize, Math.max(0, stat.size - readSize));
+      fs.closeSync(fd);
+      const text = buf.toString("utf8");
+      const arr = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+      return arr.slice(-Math.max(5, Math.min(60, linesCount))).join("\n") || "(日志为空)";
+    } catch {
+      return "(暂无 SillyTavern 日志)";
+    }
+  }
+
+  function getSillyTavernLanUrls() {
+    const ifaces = os.networkInterfaces();
+    const urls = [];
+    for (const [name, addrs] of Object.entries(ifaces)) {
+      if (/^tun/i.test(name)) continue;
+      for (const a of addrs || []) {
+        if (a && a.family === "IPv4" && !a.internal && a.address && !a.address.startsWith("198.18.")) {
+          urls.push(`http://${a.address}:${ST_PORT}`);
+        }
+      }
+    }
+    return urls;
+  }
+
+  async function buildSillyTavernStatusReport() {
+    const [pids, probe, gitMeta] = await Promise.all([
+      findSillyTavernPids(),
+      probeSillyTavernHealth(),
+      readSillyTavernGitMeta(),
+    ]);
+    const running = pids.length > 0;
+    const rssMb = running ? readProcRssMb(pids[0]) : null;
+    const ver = probe.version?.pkgVersion || gitMeta.pkgVersion || "未知";
+    const branch = probe.version?.gitBranch || gitMeta.branch || "release";
+    const rev = probe.version?.gitRevision || gitMeta.rev || "-";
+    const latestTag = probe.version?.isLatest === true
+      ? "（已是最新 ✅）"
+      : probe.version?.isLatest === false
+        ? "（有新版本可用 ⬆️）"
+        : "";
+    const lanUrls = getSillyTavernLanUrls();
+    const lines = [
+      "🍺 SillyTavern 酒馆状态",
+      `· 进程状态：${running ? `运行中 ✅ (PID ${pids.join(",")}${rssMb != null ? `, 内存 ${rssMb}MB` : ""})` : "未运行 ❌"}`,
+      `· 接口连通：${probe.alive ? `正常 HTTP ${probe.status} (${probe.latencyMs}ms)` : (running ? "启动/编译中 ⏳" : "未监听")}`,
+      `· 当前版本：v${ver} (${branch}@${rev})${latestTag}`,
+      `· 本机地址：${ST_URL}`,
+      ...(lanUrls.length > 0 ? [`· 局域网地址：${lanUrls.join(" | ")}`] : []),
+      "💡 指令：/酒馆 [状态|启动|停止|重启|打开|日志 [行数]|更新]",
+    ];
+    return lines.join("\n");
+  }
+
+  async function controlSillyTavern(actionRaw, extraArg = "") {
+    const act = String(actionRaw || "status").trim().toLowerCase();
+    if (!act || act === "状态" || act === "status" || act === "st") {
+      return await buildSillyTavernStatusReport();
+    }
+    if (act === "启动" || act === "开" || act === "start" || act === "up") {
+      const existing = await findSillyTavernPids();
+      if (existing.length > 0) {
+        const probe = await probeSillyTavernHealth();
+        return `🍺 SillyTavern 已在运行中（PID ${existing.join(",")}，${probe.alive ? `HTTP ${probe.status}` : "正在初始化"}）\n· 地址：${ST_URL}`;
+      }
+      if (!fs.existsSync(path.join(ST_DIR, "server.js"))) {
+        return `❌ 未找到 SillyTavern 目录：${ST_DIR}`;
+      }
+      const pid = spawnSillyTavernDetached();
+      const probe = await waitForSillyTavernReady(25000);
+      if (probe.alive) {
+        const ver = probe.version?.pkgVersion ? ` v${probe.version.pkgVersion}` : "";
+        return `✅ SillyTavern${ver} 已启动（PID ${pid}，${probe.latencyMs}ms）\n· 地址：${ST_URL}`;
+      }
+      const stillAlive = (await findSillyTavernPids()).length > 0;
+      return stillAlive
+        ? `⏳ SillyTavern 已拉起（PID ${pid}），前端资源可能还在编译中，稍候发 /酒馆 状态 确认或看 /酒馆 日志。`
+        : `❌ SillyTavern 启动后退出，最近日志：\n${readSillyTavernLogTail(12)}`;
+    }
+    if (act === "停止" || act === "关" || act === "stop" || act === "down") {
+      const res = await stopSillyTavernProcess();
+      return res.stopped
+        ? `🛑 已停止 SillyTavern（释放 PID ${res.pids.join(",")}）。`
+        : "🍺 SillyTavern 当前本来就没有在运行。";
+    }
+    if (act === "重启" || act === "restart" || act === "reload") {
+      await stopSillyTavernProcess();
+      const pid = spawnSillyTavernDetached();
+      const probe = await waitForSillyTavernReady(25000);
+      if (probe.alive) {
+        const ver = probe.version?.pkgVersion ? ` v${probe.version.pkgVersion}` : "";
+        return `✅ SillyTavern${ver} 已重启就绪（PID ${pid}，${probe.latencyMs}ms）\n· 地址：${ST_URL}`;
+      }
+      const stillAlive = (await findSillyTavernPids()).length > 0;
+      return stillAlive
+        ? `⏳ SillyTavern 已重启（PID ${pid}），仍在初始化/编译前端，稍候发 /酒馆 查看。`
+        : `❌ SillyTavern 重启失败，最近日志：\n${readSillyTavernLogTail(12)}`;
+    }
+    if (act === "打开" || act === "open" || act === "url") {
+      let startNote = "";
+      const pids = await findSillyTavernPids();
+      if (pids.length === 0) {
+        const pid = spawnSillyTavernDetached();
+        const probe = await waitForSillyTavernReady(20000);
+        startNote = probe.alive ? `已自动启动（PID ${pid}）并` : `已后台拉起（PID ${pid}）并`;
+      }
+      try {
+        await execFileAsync("/usr/local/bin/phonectl", ["app", "open-url", ST_URL], { timeout: 10000 });
+        return `🍺 ${startNote}在手机浏览器打开 SillyTavern：${ST_URL}`;
+      } catch (err) {
+        return `⚠️ ${startNote}尝试唤起手机浏览器失败（${err?.message || String(err)}），可手动访问：${ST_URL}`;
+      }
+    }
+    if (act === "日志" || act === "log" || act === "logs") {
+      const n = Number(extraArg) || 25;
+      return `📜 SillyTavern 最近日志（${n} 行）：\n${readSillyTavernLogTail(n)}`;
+    }
+    if (act === "更新" || act === "update" || act === "upgrade") {
+      const env = {
+        ...process.env,
+        HOME: "/root",
+        NODE_ENV: "production",
+        PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      };
+      const before = await readSillyTavernGitMeta();
+      const branch = before.branch || "release";
+      const { stdout: statusOut } = await execFileAsync("git", ["-C", ST_DIR, "status", "--porcelain"], { timeout: 5000, env });
+      const dirty = Boolean(String(statusOut || "").trim());
+      if (dirty) {
+        await execFileAsync("git", ["-C", ST_DIR, "stash", "push", "-u", "-m", `auto-stash-before-update-${Date.now()}`], { timeout: 15000, env });
+      }
+      try {
+        await execFileAsync("git", ["-C", ST_DIR, "fetch", "origin", branch, "--tags", "--depth=50"], { timeout: 90000, env });
+        const { stdout: behindOut } = await execFileAsync("git", ["-C", ST_DIR, "rev-list", "--count", `HEAD..origin/${branch}`], { timeout: 5000, env });
+        const behind = Number(String(behindOut || "0").trim()) || 0;
+        if (behind === 0) {
+          if (dirty) {
+            await execFileAsync("git", ["-C", ST_DIR, "stash", "pop"], { timeout: 15000, env }).catch(() => {});
+          }
+          return `🍺 SillyTavern 已是最新（v${before.pkgVersion} ${branch}@${before.rev}），无需更新。`;
+        }
+        await execFileAsync("git", ["-C", ST_DIR, "merge", "--ff-only", `origin/${branch}`], { timeout: 30000, env });
+        let stashNote = "";
+        if (dirty) {
+          try {
+            await execFileAsync("git", ["-C", ST_DIR, "stash", "pop"], { timeout: 15000, env });
+            stashNote = "\n· 本地改动已自动重新应用";
+          } catch {
+            stashNote = "\n· ⚠️ 本地改动与新版有冲突，已暂存在 git stash 中未丢失";
+          }
+        }
+        await execFileAsync("npm", ["install", "--no-save", "--no-audit", "--no-fund", "--loglevel=error", "--no-progress", "--omit=dev", "--ignore-scripts"], { cwd: ST_DIR, timeout: 120000, env });
+        const after = await readSillyTavernGitMeta();
+        const restartMsg = await controlSillyTavern("restart");
+        return `⬆️ SillyTavern 更新完成：v${before.pkgVersion}(${before.rev}) → v${after.pkgVersion}(${after.rev})（合并 ${behind} 个提交）${stashNote}\n${restartMsg}`;
+      } catch (err) {
+        if (dirty) {
+          await execFileAsync("git", ["-C", ST_DIR, "stash", "pop"], { timeout: 15000, env }).catch(() => {});
+        }
+        throw err;
+      }
+    }
+    return "用法：/酒馆 [状态|启动|停止|重启|打开|日志 [行数]|更新]";
   }
 
   function formatProfileReport(argRaw) {
@@ -853,6 +1136,8 @@ export function createGatewayReports(ctx) {
     isPatternRunning,
     buildServicesStatusReport,
     restartAllowedService,
+    buildSillyTavernStatusReport,
+    controlSillyTavern,
     formatProfileReport,
   };
 }

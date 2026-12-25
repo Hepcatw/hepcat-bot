@@ -1503,7 +1503,7 @@
             <div class="mc-head">
               <div>
                 <h3 class="mc-title">记忆整理与预算</h3>
-                <p class="mc-desc">长期记忆来自聊天中的主动记事、后台提炼与手动添加；可选择用 DeepSeek API 后台整理或交给主模型独立会话整理。</p>
+                <p class="mc-desc">长期记忆来自聊天中的主动记事、主模型独立会话后台提炼与手动添加。</p>
               </div>
               <div class="row" style="gap:6px;">
                 <button id="memSettingsDistillBtn" class="btn sm">现在整理一次</button>
@@ -1513,8 +1513,8 @@
             <div class="mem-pref-rows">
               <div class="mem-pref-row">
                 <div class="mem-pref-info">
-                  <div class="mem-pref-label">使用 DeepSeek API 后台整理长期记忆</div>
-                  <div class="mem-pref-hint">关闭后改由主模型在独立低档临时会话里整理；DeepSeek 地址与 Key 在「模型与回复 → 前置安全审核」卡片中统一配置。</div>
+                  <div class="mem-pref-label">启用主模型后台自动整理长期记忆</div>
+                  <div class="mem-pref-hint">定时由主模型在独立低档临时会话里整理新聊天的事实、档案与关系；也可在 QQ 私聊发 <code>/整理记忆</code> 立即触发。</div>
                 </div>
                 <div class="mem-pref-ctrl">
                   <label class="mem-switch"><input id="memoryDistillEnabled" type="checkbox" /><span class="sl"></span></label>
@@ -1757,7 +1757,7 @@
               <div class="mem-pref-row">
                 <div class="mem-pref-info">
                   <div class="mem-pref-label">启用每日旧记忆压缩 / 结晶 / 合并</div>
-                  <div class="mem-pref-hint">每日一次：把临期高命中记忆结晶，再用外部 API 把过期簇浓缩为概括记忆（保留数字并防编造）。</div>
+                  <div class="mem-pref-hint">每日一次：把临期高命中记忆结晶，并在开启浓缩时由主模型低档会话将过期簇合并为概括记忆（保留数字并防编造）。</div>
                 </div>
                 <div class="mem-pref-ctrl">
                   <label class="mem-switch"><input id="memoryCompressEnabled" type="checkbox" /><span class="sl"></span></label>
@@ -2036,6 +2036,7 @@
         <div class="row" style="gap:14px;">
           <label class="check"><input id="splitReplies" type="checkbox" /><span>按 ||| 自动拆条发送</span></label>
           <label class="check"><input id="proactiveEnabled" type="checkbox" /><span>允许主动找主人搭话</span></label>
+          <label class="check"><input id="autoThinkingRouter" type="checkbox" /><span>主人私聊自动切换思考档位（本地规则快通道，仅 Neon 生效）</span></label>
         </div>
       </div>
 
@@ -2055,38 +2056,6 @@
             <span>记忆召回 / 联想条数</span>
             <button id="jumpMemSettingsFromBudget" type="button" class="btn sm" style="align-self:flex-start;">前往「长期记忆 → 记忆设置」</button>
           </div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <h2 class="card-title">✦ 前置安全审核（DeepSeek / OpenAI 兼容 API）</h2>
-          <div class="row">
-            <button id="testAuditBtn" class="btn sm">测试连通性</button>
-            <button id="saveAuditBtn" class="btn primary sm">保存审核设置</button>
-          </div>
-        </div>
-        <div id="auditTestResult" class="muted mono" style="font-size:12px;display:none;margin-bottom:4px;"></div>
-        <div class="muted" style="font-size:12px;">在非主人消息发给 Antigravity 前，先用外部 API 语义检测 NSFW / 炼铜隐喻 / 越狱蒸馏；命中即静默拦截、重置当前会话并私聊通知主人，由主人决定是否 <code>/拉黑</code>。</div>
-        <div class="row" style="gap:14px;">
-          <label class="check"><input id="safetyAuditEnabled" type="checkbox" /><span>启用 DeepSeek 前置语义审核</span></label>
-          <label class="check"><input id="safetyAuditFailClosed" type="checkbox" /><span>审核 API 故障/超时时拦截非主人消息（严格模式）</span></label>
-          <label class="check"><input id="smartChimeInFilter" type="checkbox" /><span>复用该 API 筛选群聊智能插话（不值得则不唤醒主模型）</span></label>
-          <label class="check"><input id="autoThinkingRouter" type="checkbox" /><span>主人私聊自动切换思考档位（规则快通道 + 复用该 API 按难度当轮秒切 low/medium/high）</span></label>
-        </div>
-        <div class="grid">
-          <label class="field">API Base URL<input id="safetyAuditBaseUrl" type="text" /></label>
-          <label class="field">审核模型<input id="safetyAuditModel" type="text" /></label>
-          <label class="field">API Key <span id="safetyAuditKeyBadge" class="chip">未配置</span>
-            <input id="safetyAuditApiKey" type="password" />
-          </label>
-          <label class="field">本机反代自动启动脚本（可选）
-            <input id="safetyAuditAutoStartScript" type="text" />
-          </label>
-        </div>
-        <div class="row" style="justify-content:space-between;align-items:center;margin-top:4px;">
-          <span class="muted" style="font-size:12px;">后台记忆整理、联想图、跨会话、压缩与好感度设置已统一收口到「长期记忆 → 记忆设置」。</span>
-          <button id="jumpMemSettingsFromAudit" type="button" class="btn sm">打开记忆设置</button>
         </div>
       </div>
 
@@ -2126,9 +2095,14 @@
             <button id="saveMediaBtn" class="btn primary sm">保存概率</button>
           </div>
         </div>
-        <label class="field">表情发送概率: <span id="stickerProbLabel" class="mono">20%</span>
-          <input id="stickerProb" type="range" min="0" max="100" step="5" value="20" />
-        </label>
+        <div class="grid">
+          <label class="field">表情发送概率: <span id="stickerProbLabel" class="mono">20%</span>
+            <input id="stickerProb" type="range" min="0" max="100" step="5" value="20" />
+          </label>
+          <label class="field">自定义（偷图）表情优先概率: <span id="customStickerPriLabel" class="mono">65%</span>
+            <input id="customStickerPri" type="range" min="0" max="100" step="5" value="65" />
+          </label>
+        </div>
         <div class="muted">支持 <code>:表情名:</code> 与 <code>&lt;sticker:标签&gt;</code> 零图片 Token 发送，点击表情可复制暗号；QQ 内可发 <code>/偷图标签</code> 查看已收图标签。</div>
         <div id="stolenTagsBar" class="row" style="gap:6px;flex-wrap:wrap;"></div>
         <div id="stickerGrid" class="sticker-grid"><div class="muted">点击「加载表情」预览全部内置表情包</div></div>
@@ -2242,7 +2216,7 @@
               <span id="chimeInProbLabel" class="chip norm mono">0% · 关闭</span>
             </div>
             <input id="chimeInProb" class="chime-range" type="range" min="0" max="100" step="1" value="0" />
-            <div class="muted" style="font-size:11.5px">开启「需 @ 才触发」时，未点名也有该概率随机插嘴活跃气氛（建议 5% ~ 20%）。</div>
+            <div class="muted" style="font-size:11.5px">开启「需 @ 才触发」时，无需先被 @ 也能自动潜水冒泡：结合冷却防刷屏、水词过滤与关键词/热闹度动态加权（建议 5% ~ 15%）。</div>
           </div>
           <div class="chime-box" style="background:rgba(255,255,255,0.02);border-color:var(--border)">
             <label class="field">群聊防抖合并时间 (ms)<input id="debounceMs" type="number" min="500" max="30000" step="500" /></label>
@@ -2250,8 +2224,17 @@
           </div>
           <div class="chime-box" style="background:rgba(255,255,255,0.02);border-color:var(--border)">
             <label class="field">唤醒后继续回复次数 (0~10)<input id="groupFollowUpReplies" type="number" min="0" max="10" step="1" /></label>
-            <div class="muted" style="font-size:11.5px">被 @ 或叫名字唤醒后，接下来几轮未 @ 消息也会自动跟进回复（0=关闭，5 分钟内有效）。</div>
+            <div class="muted" style="font-size:11.5px">被 @、叫名字或引用回复唤醒后，接下来几轮未 @ 消息也会自动跟进回复（0=关闭，3 分钟内有效，自动跳过水词与引用他人）。</div>
           </div>
+        </div>
+
+        <div class="chime-box" style="margin-top:10px;background:rgba(255,255,255,0.02);border-color:var(--border)">
+          <div class="between" style="margin-bottom:6px">
+            <span style="font-weight:700;font-size:13px">🎯 插话兴趣关键词（命中后插话概率 ×3）</span>
+            <button id="resetChimeKeywordsBtn" type="button" class="btn sm">恢复默认</button>
+          </div>
+          <textarea id="chimeKeywords" rows="3" style="width:100%;font-size:12.5px;line-height:1.5;resize:vertical;" placeholder="用逗号或换行分隔，例如：Gemini, 谷歌, AI, bug, 猫猫, 游戏"></textarea>
+          <div class="muted" style="font-size:11.5px;margin-top:4px">用逗号 / 顿号 / 换行分隔；改完点右上角「保存群聊设置」实时生效（清空则关闭关键词加权，点「恢复默认」一键还原）。</div>
         </div>
       </div>
 
@@ -2405,7 +2388,9 @@
     }
 
     async function refreshStatus() {
-      const data = await callTool('qq_get_status', {});
+      const data = await callTool('qq_get_status', {
+        includeObsoleteMemories: Boolean($('memShowObsolete')?.checked),
+      });
       if (data) render(data);
     }
 
@@ -2496,10 +2481,11 @@
         return sp;
       };
       if (!/^\d{5,15}$/.test(cleanQQ)) return makeFallback();
-      const cachedDataUri = state?.avatars?.[cleanQQ];
+      const cachedDataUri = state?.avatars?.[cleanQQ] || (window.__HEPCAT_WEB_MODE__ ? `/api/avatar/user/${cleanQQ}` : '');
       if (!cachedDataUri) return makeFallback();
       const img = document.createElement('img');
       img.className = 'qq-avatar';
+      img.loading = 'lazy';
       img.src = cachedDataUri;
       img.alt = label || cleanQQ;
       img.onerror = () => {
@@ -2517,10 +2503,11 @@
         sp.textContent = ch;
         return sp;
       };
-      const uri = state?.groupMeta?.[cleanGid]?.avatar;
+      const uri = state?.groupMeta?.[cleanGid]?.avatar || (window.__HEPCAT_WEB_MODE__ && /^\d{5,15}$/.test(cleanGid) ? `/api/avatar/group/${cleanGid}` : '');
       if (!uri) return makeFallback();
       const img = document.createElement('img');
       img.className = 'qq-avatar';
+      img.loading = 'lazy';
       img.src = uri;
       img.alt = label || cleanGid;
       img.onerror = () => img.replaceWith(makeFallback());
@@ -3382,9 +3369,14 @@
       }
 
       $('kpiModel').textContent = cfg.resolvedModelId || `${cfg.modelFamily}-${cfg.thinkingLevel}`;
-      $('kpiPersona').textContent = data.activePersona?.name || cfg.activePersona || '--';
-      $('kpiMemCount').textContent = `${(data.memories || []).length} 条`;
+      const activePersonaObj = (data.personas || []).find((p) => p.id === (typeof data.activePersona === 'string' ? data.activePersona : data.activePersona?.id));
+      $('kpiPersona').textContent = activePersonaObj?.name || data.activePersona?.name || cfg.activePersona || '--';
+      const activeMemCnt = data.memoryCount ?? (data.memories || []).filter((m) => Number(m.obsolete || 0) === 0).length;
+      $('kpiMemCount').textContent = `${activeMemCnt} 条`;
       if ($('kpiSessCount')) $('kpiSessCount').textContent = String((data.sessions || []).length);
+      if ($('pwTotalCnt') && $('pwTotalCnt').textContent === '0' && Array.isArray(data.profiles) && data.profiles.length > 0) {
+        $('pwTotalCnt').textContent = String(data.profiles.length);
+      }
 
       $('pillPaused').className = 'pill ' + (paused ? 'warn' : 'ok');
       $('pillPaused').textContent = paused ? '已暂停（点此恢复）' : '运行中（点此暂停）';
@@ -3889,6 +3881,10 @@
       $('thinkingLevel').value = cfg.thinkingLevel || 'low';
       $('debounceMs').value = cfg.groupDebounceMs || 3000;
       if ($('groupFollowUpReplies')) $('groupFollowUpReplies').value = cfg.groupFollowUpReplies ?? 0;
+      if ($('chimeKeywords')) {
+        $('chimeKeywords').value = typeof cfg.chimeKeywords === 'string' ? cfg.chimeKeywords : (cfg.defaultChimeKeywords || '');
+        $('chimeKeywords').dataset.defaultValue = cfg.defaultChimeKeywords || '';
+      }
       if ($('firstTurnRecentContextLines')) $('firstTurnRecentContextLines').value = cfg.firstTurnRecentContextLines ?? 20;
       if ($('maxRecentContextLines')) $('maxRecentContextLines').value = cfg.maxRecentContextLines ?? 5;
       if ($('maxGroupBatchItems')) $('maxGroupBatchItems').value = cfg.maxGroupBatchItems ?? 6;
@@ -3911,8 +3907,6 @@
       $('proactiveInterval').value = cfg.proactiveIntervalMin || 120;
       $('quietStart').value = cfg.proactiveQuietStart ?? 23;
       $('quietEnd').value = cfg.proactiveQuietEnd ?? 8;
-      if ($('safetyAuditEnabled')) $('safetyAuditEnabled').checked = Boolean(cfg.safetyAuditEnabled);
-      if ($('safetyAuditFailClosed')) $('safetyAuditFailClosed').checked = Boolean(cfg.safetyAuditFailClosed);
       if ($('memoryDistillEnabled')) $('memoryDistillEnabled').checked = cfg.memoryDistillEnabled !== false;
       if ($('memoryDistillMinMessages')) $('memoryDistillMinMessages').value = cfg.memoryDistillMinMessages ?? 40;
       if ($('memoryDistillIntervalMin')) $('memoryDistillIntervalMin').value = cfg.memoryDistillIntervalMin ?? 30;
@@ -3938,22 +3932,17 @@
       if ($('memoryCompressAfterDays')) $('memoryCompressAfterDays').value = cfg.memoryCompressAfterDays ?? 14;
       if ($('memoryCrystallizeMinHitDays')) $('memoryCrystallizeMinHitDays').value = cfg.memoryCrystallizeMinHitDays ?? 3;
       updateMemoryControlReadouts();
-      if ($('smartChimeInFilter')) $('smartChimeInFilter').checked = cfg.smartChimeInFilter !== false;
       if ($('autoThinkingRouter')) $('autoThinkingRouter').checked = cfg.autoThinkingRouter !== false;
       if ($('pokeCooldownSec')) $('pokeCooldownSec').value = cfg.pokeCooldownSec ?? 10;
       if ($('groupWelcomeEnabled')) $('groupWelcomeEnabled').checked = cfg.groupWelcomeEnabled !== false;
       if ($('welcomeCooldownSec')) $('welcomeCooldownSec').value = cfg.welcomeCooldownSec ?? 5;
       if ($('morningWeatherCity')) $('morningWeatherCity').value = cfg.morningWeatherCity || '北京';
-      if ($('safetyAuditBaseUrl')) $('safetyAuditBaseUrl').value = cfg.safetyAuditBaseUrl || 'https://api.deepseek.com';
-      if ($('safetyAuditModel')) $('safetyAuditModel').value = cfg.safetyAuditModel || 'deepseek-chat';
-      if ($('safetyAuditAutoStartScript')) $('safetyAuditAutoStartScript').value = cfg.safetyAuditAutoStartScript || '';
-      if ($('safetyAuditKeyBadge')) {
-        $('safetyAuditKeyBadge').className = cfg.safetyAuditHasKey ? 'chip ok' : 'chip';
-        $('safetyAuditKeyBadge').textContent = cfg.safetyAuditHasKey ? '已配置' : '未配置';
-      }
       const probVal = cfg.stickerSendProbability ?? 20;
       $('stickerProb').value = probVal;
       $('stickerProbLabel').textContent = `${probVal}%`;
+      const customPriVal = cfg.customStickerPriority ?? 65;
+      if ($('customStickerPri')) $('customStickerPri').value = customPriVal;
+      if ($('customStickerPriLabel')) $('customStickerPriLabel').textContent = `${customPriVal}%`;
 
       // SnowLuma
       const slBar = $('slStatusBar');
@@ -3989,12 +3978,16 @@
       const botDispName = cfg.botName || 'Hepcat';
       const heroAvatarEl = $('heroAvatar');
       if (heroAvatarEl) {
-        const botAvatarUri = data.avatars?.[String(activeQQ)] || data.avatars?.[String(cfg.botQQ || '')];
+        const cleanHeroQQ = /^\d{5,15}$/.test(String(activeQQ)) ? String(activeQQ) : (/^\d{5,15}$/.test(String(cfg.botQQ || '')) ? String(cfg.botQQ) : '');
+        const botAvatarUri = data.avatars?.[String(activeQQ)]
+          || data.avatars?.[String(cfg.botQQ || '')]
+          || (window.__HEPCAT_WEB_MODE__ && cleanHeroQQ ? `/api/avatar/user/${cleanHeroQQ}` : '');
         if (botAvatarUri) {
           heroAvatarEl.innerHTML = '';
           const img = document.createElement('img');
           img.src = botAvatarUri;
           img.alt = botDispName;
+          img.onerror = () => { heroAvatarEl.textContent = botDispName.slice(0, 1); };
           heroAvatarEl.appendChild(img);
         } else {
           heroAvatarEl.textContent = botDispName.slice(0, 1);
@@ -4167,6 +4160,10 @@
       if (state) renderGroupedMemories(state.memories || [], state.profiles || [], state.config?.ownerQQ || '');
     });
     $('memShowObsolete')?.addEventListener('change', () => {
+      if ($('memShowObsolete')?.checked && state && !state.obsoleteIncluded) {
+        refreshStatus();
+        return;
+      }
       if (state) renderGroupedMemories(state.memories || [], state.profiles || [], state.config?.ownerQQ || '');
     });
     $('memRefreshBtn').addEventListener('click', refreshStatus);
@@ -4195,7 +4192,6 @@
       switchMemorySubTab('settings');
     };
     $('jumpMemSettingsFromBudget')?.addEventListener('click', jumpToMemSettings);
-    $('jumpMemSettingsFromAudit')?.addEventListener('click', jumpToMemSettings);
     ['maxMemoriesPerTurn', 'assocExtraSlots', 'assocMinSim', 'assocHopDecay', 'assocEnabled'].forEach((id) => {
       $(id)?.addEventListener('input', updateMemoryControlReadouts);
       $(id)?.addEventListener('change', updateMemoryControlReadouts);
@@ -4442,6 +4438,7 @@
         allowedGroups: groups,
         requireMentionInGroup: $('requireMention').checked,
         splitReplies: $('splitReplies').checked,
+        autoThinkingRouter: $('autoThinkingRouter') ? $('autoThinkingRouter').checked : true,
         groupAdminEnabled: $('groupAdminEnabled').checked,
         proactiveEnabled: $('proactiveEnabled').checked,
         allowAllGroups: $('allowAllGroups').checked,
@@ -4450,6 +4447,7 @@
         proactiveQuietStart: Number($('quietStart').value) || 23,
         proactiveQuietEnd: Number($('quietEnd').value) || 8,
         groupFollowUpReplies: Math.max(0, Math.min(10, Number($('groupFollowUpReplies')?.value ?? 0))),
+        chimeKeywords: $('chimeKeywords') ? $('chimeKeywords').value.trim() : undefined,
         firstTurnRecentContextLines: Math.max(0, Math.min(40, Number($('firstTurnRecentContextLines')?.value ?? 20))),
         maxRecentContextLines: Math.max(0, Math.min(20, Number($('maxRecentContextLines')?.value ?? 5))),
         maxGroupBatchItems: Math.max(1, Math.min(20, Number($('maxGroupBatchItems')?.value ?? 6))),
@@ -4474,62 +4472,6 @@
       toast('上下文与省 Token 预算已保存（实时生效）');
     });
 
-    $('testAuditBtn')?.addEventListener('click', async () => {
-      const btn = $('testAuditBtn');
-      const out = $('auditTestResult');
-      if (btn) btn.disabled = true;
-      if (out) {
-        out.style.display = 'block';
-        out.style.color = 'var(--muted)';
-        out.textContent = '⏳ 正在测试反代 / API 连通性...';
-      }
-      try {
-        const payload = {
-          testAuditProxy: true,
-          safetyAuditBaseUrl: $('safetyAuditBaseUrl')?.value.trim() || 'https://api.deepseek.com',
-          safetyAuditModel: $('safetyAuditModel')?.value.trim() || 'deepseek-chat',
-          safetyAuditAutoStartScript: $('safetyAuditAutoStartScript')?.value.trim() || '',
-        };
-        const newKey = $('safetyAuditApiKey')?.value.trim();
-        if (newKey) payload.safetyAuditApiKey = newKey;
-        const r = await callTool('qq_config_update', payload);
-        if (r?.ok) {
-          const autoTag = r.autoStarted ? ' · 已自动拉起本机反代' : '';
-          const msg = `✓ 反代已跑通 (${r.latencyMs ?? 0}ms${autoTag}) · 模型 ${r.model || ''} · 回复: ${r.replyPreview || 'OK'}`;
-          if (out) { out.style.color = 'var(--ok)'; out.textContent = msg; }
-          toast(`反代测试通过（${r.latencyMs ?? 0}ms）`);
-        } else {
-          const msg = `✗ 测试失败 (${r?.latencyMs ?? 0}ms): ${r?.error || '未知错误'} · ${r?.endpoint || ''}`;
-          if (out) { out.style.color = 'var(--err)'; out.textContent = msg; }
-          toast(`反代测试失败：${r?.error || '请检查地址或反代进程'}`, true);
-        }
-      } catch (err) {
-        const msg = `✗ 测试异常: ${err?.message || err}`;
-        if (out) { out.style.color = 'var(--err)'; out.textContent = msg; }
-        toast(msg, true);
-      } finally {
-        if (btn) btn.disabled = false;
-      }
-    });
-
-    $('saveAuditBtn')?.addEventListener('click', async () => {
-      const payload = {
-        safetyAuditEnabled: $('safetyAuditEnabled').checked,
-        safetyAuditFailClosed: $('safetyAuditFailClosed').checked,
-        smartChimeInFilter: $('smartChimeInFilter') ? $('smartChimeInFilter').checked : true,
-        autoThinkingRouter: $('autoThinkingRouter') ? $('autoThinkingRouter').checked : true,
-        safetyAuditBaseUrl: $('safetyAuditBaseUrl').value.trim() || 'https://api.deepseek.com',
-        safetyAuditModel: $('safetyAuditModel').value.trim() || 'deepseek-chat',
-        safetyAuditAutoStartScript: $('safetyAuditAutoStartScript')?.value.trim() || '',
-      };
-      const newKey = $('safetyAuditApiKey').value.trim();
-      if (newKey) payload.safetyAuditApiKey = newKey;
-      await callTool('qq_config_update', payload);
-      $('safetyAuditApiKey').value = '';
-      await refreshStatus();
-      toast('安全审核设置已保存');
-    });
-
     $('saveLocalExtrasBtn')?.addEventListener('click', async () => {
       await callTool('qq_config_update', {
         pokeCooldownSec: Number($('pokeCooldownSec')?.value ?? 10),
@@ -4544,10 +4486,16 @@
     $('stickerProb').addEventListener('input', () => {
       $('stickerProbLabel').textContent = `${$('stickerProb').value}%`;
     });
+    $('customStickerPri')?.addEventListener('input', () => {
+      if ($('customStickerPriLabel')) $('customStickerPriLabel').textContent = `${$('customStickerPri').value}%`;
+    });
     $('saveMediaBtn').addEventListener('click', async () => {
-      await callTool('qq_config_update', { stickerSendProbability: Number($('stickerProb').value) });
+      await callTool('qq_config_update', {
+        stickerSendProbability: Number($('stickerProb').value),
+        customStickerPriority: $('customStickerPri') ? Number($('customStickerPri').value) : 65,
+      });
       await refreshStatus();
-      toast('表情发送概率已保存');
+      toast('表情概率设置已保存（实时生效）');
     });
     let stickerOffset = 0;
     async function renderStickers(append = false) {
@@ -4810,6 +4758,12 @@
       const desc = v === 0 ? '关闭' : (v <= 15 ? '偶尔冒泡' : (v <= 40 ? '比较活跃' : '话痨模式'));
       if ($('chimeInProbLabel')) $('chimeInProbLabel').textContent = `${v}% · ${desc}`;
     });
+    $('resetChimeKeywordsBtn')?.addEventListener('click', () => {
+      const el = $('chimeKeywords');
+      if (!el) return;
+      el.value = el.dataset.defaultValue || state?.config?.defaultChimeKeywords || '';
+      toast('已恢复默认插话关键词，记得点「保存群聊设置」生效');
+    });
     $('saveWhitelistBtn')?.addEventListener('click', async () => {
       const rawList = ($('allowedGroups')?.value || '').split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
       const list = rawList.length ? rawList : Array.from(selectedWhitelist);
@@ -4819,6 +4773,7 @@
         requireMentionInGroup: Boolean($('requireMention')?.checked),
         groupChimeInProbability: Math.max(0, Math.min(100, Number($('chimeInProb')?.value) || 0)),
         groupFollowUpReplies: Math.max(0, Math.min(10, Number($('groupFollowUpReplies')?.value ?? 0))),
+        chimeKeywords: $('chimeKeywords') ? $('chimeKeywords').value.trim() : undefined,
         allowAllGroups: Boolean($('allowAllGroups')?.checked),
         allowPrivateNonOwner: Boolean($('allowPrivateNonOwner')?.checked),
         groupAdminEnabled: Boolean($('groupAdminEnabled')?.checked),
@@ -5219,7 +5174,7 @@
       const recent = Array.isArray(res.recent) ? res.recent : [];
       const recentList = $('tokRecentList');
       if (recentList) {
-        const srcLabel = { chat: '对话', follow_up: '追问', chime_in: '插嘴', proactive: '主动', memory_distill: '记忆提炼', safety_audit: '安全审计', chime_filter: '插嘴过滤' };
+        const srcLabel = { chat: '对话', follow_up: '追问', chime_in: '插嘴', name_mention: '提及名字', proactive: '主动', poke: '戳一戳', memory_distill: '记忆提炼', memory_maintain: '记忆维护', weekly_audit: '周度整理', safety_audit: '安全审计', chime_filter: '插嘴过滤' };
         recentList.innerHTML = recent.length === 0
           ? '<div class="muted">暂无数据</div>'
           : recent.map((r) => `<div class="tok-chat-row" style="padding:6px 10px">
@@ -5301,9 +5256,10 @@
       const label = pwDisplayName(p);
       const wrap = document.createElement('span');
       wrap.className = 'pw-face' + (big ? ' big' : '');
-      const uri = state?.avatars?.[qq];
+      const uri = state?.avatars?.[qq] || (window.__HEPCAT_WEB_MODE__ && /^\d{5,15}$/.test(qq) ? `/api/avatar/user/${qq}` : '');
       if (uri) {
         const img = document.createElement('img');
+        img.loading = 'lazy';
         img.src = uri;
         img.alt = label;
         img.onerror = () => {

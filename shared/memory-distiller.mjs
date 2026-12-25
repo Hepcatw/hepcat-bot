@@ -1,5 +1,5 @@
-// Aurabot-aligned background memory distiller powered by auxiliary OpenAI-compatible API
-// (or fallback main-model temporary ACP session).
+// Aurabot-aligned background memory distiller powered by the main ACP model
+// in an isolated low-tier temporary session.
 // Extracts 5 structured artifacts in one pass:
 //   1. facts (add / update / outdated, status: fact|hearsay|guess, validity window, tier, scope: group)
 //   2. people (alias / style / persona / handle / like + speaker + quote evidence + automated bot detection)
@@ -46,20 +46,12 @@ import {
   stripLeadingMemoryTs,
 } from "./memory-v2-helpers.mjs";
 import {
-  callAuxChatCompletion,
   extractBalancedJsonObjects as _extractBalanced,
-  isAuxApiReady,
-} from "./openai-compat.mjs";
+} from "./json-extract.mjs";
 import {
   checkInboundSafety,
-  ensureLocalAuditProxy,
   isBlockedUser,
 } from "./safety-guard.mjs";
-
-export function isMemoryDistillReady(cfg = {}) {
-  if (cfg?.memoryDistillEnabled === false) return false;
-  return isAuxApiReady(cfg);
-}
 
 export function buildDistillSystemPrompt(cfg = {}, {
   botName = "小基米",
@@ -182,11 +174,22 @@ function repairSimpleJson(input) {
   return cleaned;
 }
 
+const TRANSIENT_UPSTREAM_REPLY_RE = /(?:individual\s+)?quota\s+reached|rate\s+limit|RESOURCE_EXHAUSTED|too\s+many\s+requests|overloaded|service\s+unavailable|\bHTTP\s+(?:429|503)\b/i;
+
+export function isTransientUpstreamReply(rawReply) {
+  return TRANSIENT_UPSTREAM_REPLY_RE.test(String(rawReply || ""));
+}
+
 export function extractDistillJson(rawReply) {
   const raw = String(rawReply || "").trim();
   if (!raw) {
     const err = new Error("Distill reply is empty");
     err.code = "DISTILL_JSON_PARSE";
+    throw err;
+  }
+  if (isTransientUpstreamReply(raw)) {
+    const err = new Error(`Transient upstream quota/rate-limit reply: ${raw.replace(/\s+/g, " ").slice(0, 180)}`);
+    err.code = "DISTILL_QUOTA_OR_TRANSIENT";
     throw err;
   }
 
@@ -320,59 +323,6 @@ function formatStamp(ms) {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-async function callDeepSeekDistill(systemPrompt, userPrompt, cfg, chatKey = "") {
-  const baseMessages = [
-    { role: "system", content: systemPrompt },
-    { role: "user", content: userPrompt },
-  ];
-
-  let lastErr = null;
-  let lastRaw = "";
-  let lastFinishReason = "";
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const messages = attempt === 0
-      ? baseMessages
-      : [
-          ...baseMessages,
-          ...(lastRaw ? [{ role: "assistant", content: lastRaw.slice(0, 600) }] : []),
-          {
-            role: "user",
-            content: lastFinishReason === "length"
-              ? "上一次输出被截断导致 JSON 不完整。请精简内容（最多保留 4 条最重要的 facts 和必要的 people/relations），只输出一个完整闭合的纯 JSON 对象，不要 markdown 代码块或额外说明。"
-              : "上一次输出不是合法 JSON。请严格只输出一个合法、闭合的纯 JSON 对象，不要使用 markdown 代码块、不要尾逗号、不要任何前后解释文字。",
-          },
-        ];
-    const data = await callAuxChatCompletion({
-      cfg,
-      messages,
-      temperature: 0.2,
-      maxTokens: attempt === 0 ? 1500 : 1800,
-      timeoutMs: 30000,
-      source: "memory_distill",
-      chatKey,
-      ensureLocalProxy: ensureLocalAuditProxy,
-    });
-    const choice = data?.choices?.[0];
-    const rawReply = String(choice?.message?.content || "").trim();
-    const finishReason = String(choice?.finish_reason || "").trim();
-    lastRaw = rawReply;
-    lastFinishReason = finishReason;
-
-    try {
-      const parsed = extractDistillJson(rawReply);
-      return normalizeDistillPayload(parsed);
-    } catch (err) {
-      lastErr = err;
-      if (finishReason === "length") {
-        lastErr = new Error(`Distill JSON truncated (finish_reason=length): ${rawReply.replace(/\s+/g, " ").slice(0, 180)}`);
-        lastErr.code = "DISTILL_JSON_PARSE";
-      }
-    }
-  }
-
-  throw lastErr || new Error("Distill JSON failed after retry");
-}
-
 let distillRunning = false;
 const distillParseFailCounts = new Map();
 const MAX_DISTILL_PARSE_FAILURES = 3;
@@ -380,7 +330,7 @@ const MAX_DISTILL_PARSE_FAILURES = 3;
 export async function distillChatKey(
   chatKey,
   cfg,
-  { selfId = "", afterLogId = 0, limit = 50, log = () => {}, customDistillFn = null, sourceLabel = "deepseek-distill" } = {},
+  { selfId = "", afterLogId = 0, limit = 50, log = () => {}, customDistillFn = null, sourceLabel = "self-distill" } = {},
 ) {
   const rawLogs = getChatLogsAfter(chatKey, afterLogId, limit);
   if (rawLogs.length === 0) {
@@ -575,11 +525,12 @@ export async function distillChatKey(
   const failKey = `${chatKey}:${afterLogId}`;
   if (distillParseFailCounts.size > 100) distillParseFailCounts.clear();
 
+  if (typeof customDistillFn !== "function") {
+    throw new Error("distillChatKey requires customDistillFn (main ACP model).");
+  }
   let result;
   try {
-    result = customDistillFn
-      ? normalizeDistillPayload(await customDistillFn(promptParts.join("\n"), chatKey, systemPrompt))
-      : await callDeepSeekDistill(systemPrompt, promptParts.join("\n"), cfg, chatKey);
+    result = normalizeDistillPayload(await customDistillFn(promptParts.join("\n"), chatKey, systemPrompt));
     distillParseFailCounts.delete(failKey);
   } catch (err) {
     if (err?.code === "DISTILL_JSON_PARSE") {
@@ -928,13 +879,13 @@ function isChatKeyAllowedForDistill(chatKey, cfg = {}) {
 
 export async function runMemoryDistillCycle(
   cfg,
-  { selfId = "", force = false, log = () => {}, customDistillFn = null, sourceLabel = "deepseek-distill" } = {},
+  { selfId = "", force = false, log = () => {}, customDistillFn = null, sourceLabel = "self-distill" } = {},
 ) {
   if (distillRunning) {
     return { ok: false, reason: "already_running", results: [] };
   }
-  if (!customDistillFn && !isMemoryDistillReady(cfg)) {
-    return { ok: false, reason: "not_ready", results: [] };
+  if (typeof customDistillFn !== "function") {
+    return { ok: false, reason: "acp_not_ready", results: [] };
   }
   const dailyCap = Math.max(1, Math.min(200, Number(cfg?.memoryDistillDailyBatches) || 24));
   if (!force) {
@@ -987,10 +938,15 @@ export async function runMemoryDistillCycle(
           break;
         } catch (err) {
           log(`Memory distill (${sourceLabel}) failed for ${c.chatKey}:`, err?.message || String(err));
+          if (err?.code === "DISTILL_QUOTA_OR_TRANSIENT") {
+            log(`Memory distill (${sourceLabel}) aborting remaining chats in cycle due to quota/rate-limit.`);
+            break;
+          }
           activeChats += 1;
           break;
         }
       }
+      if (results.length === 0 && activeChats === 0) break;
     }
     try {
       const pruned = pruneExpiredMemories();
@@ -1033,21 +989,13 @@ export async function runMemoryMaintenanceCycle(cfg = {}, { force = false, log =
   let compressed = 0;
   let merged = 0;
 
-  const canCallLlm = Boolean(customAbstractFn) || isAuxApiReady(cfg);
+  const canCallLlm = typeof customAbstractFn === "function";
   if (canCallLlm) {
     const askAbstract = async (items, mode = "compress") => {
       const lines = items.map((r, idx) => `${idx + 1}. ${stripLeadingMemoryTs(r.content)}`);
       const userPrompt = `${mode === "merge" ? "合并以下重复/相近记忆为 1 条" : "浓缩概括以下旧记忆为 1 条"}：\n${lines.join("\n")}`;
-      if (customAbstractFn) {
-        const out = await customAbstractFn(userPrompt, ABSTRACT_SYS_PROMPT, mode);
-        return typeof out === "string" ? (parseAbstract(out) || out.trim()) : String(out?.text || "").trim();
-      }
-      await ensureLocalAuditProxy(cfg);
-      const raw = await callAuxChatCompletion(cfg, [
-        { role: "system", content: ABSTRACT_SYS_PROMPT },
-        { role: "user", content: userPrompt },
-      ], { maxTokens: 220, temperature: 0.2, timeoutMs: 25000 });
-      return parseAbstract(raw);
+      const out = await customAbstractFn(userPrompt, ABSTRACT_SYS_PROMPT, mode);
+      return typeof out === "string" ? (parseAbstract(out) || out.trim()) : String(out?.text || "").trim();
     };
 
     const ownerQQ = String(cfg?.ownerQQ || "").trim();
@@ -1100,6 +1048,10 @@ export async function runMemoryMaintenanceCycle(cfg = {}, { force = false, log =
     }
   }
 
-  setAppMeta("last_memory_maintenance_date", today);
-  return { ok: true, ran: true, crystallized: cryst.crystallized || 0, compressed, merged };
+  // Only mark today's maintenance complete if LLM compression wasn't needed or actually had an LLM runner;
+  // prevents a degraded fallback (without customAbstractFn) from blocking real compression later today.
+  if (canCallLlm || !cfg?.memoryCompressEnabled) {
+    setAppMeta("last_memory_maintenance_date", today);
+  }
+  return { ok: true, ran: true, llmAvailable: canCallLlm, crystallized: cryst.crystallized || 0, compressed, merged };
 }

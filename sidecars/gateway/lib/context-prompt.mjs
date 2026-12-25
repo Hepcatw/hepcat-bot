@@ -97,9 +97,9 @@ export function createContextPromptBuilder(ctx) {
     return `[${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hhmm}] `;
   }
 
-  function collectRecentContextLines(chatKey, items, convId, ownerQQ = "", maxHistory = MAX_RECENT_CONTEXT_LINES) {
+  function collectRecentContextLines(chatKey, items, convId, ownerQQ = "", maxHistory = MAX_RECENT_CONTEXT_LINES, { includeMsgIdsTail = 0 } = {}) {
     try {
-      const recent = getRecentChatLog(chatKey, 30);
+      const recent = getRecentChatLog(chatKey, Math.max(30, maxHistory + 12));
       if (!recent || recent.length === 0) return { lines: [], logIds: [] };
 
       const batchMsgIds = new Set(items.map((it) => String(it.messageId || "")).filter(Boolean));
@@ -139,13 +139,15 @@ export function createContextPromptBuilder(ctx) {
 
       const unseen = lastTen.filter((r) => !seen || !seen.has(r.id));
       const nowMs = Date.now();
-      const lines = unseen.map((r) => {
+      const tailStartIdx = includeMsgIdsTail > 0 ? Math.max(0, unseen.length - includeMsgIdsTail) : unseen.length;
+      const lines = unseen.map((r, idx) => {
         const sid = String(r.sender_id || "");
         const isBot = sid === "bot" || (getSelfId() && sid === String(getSelfId()));
         const isBoss = ownerQQ && sid === String(ownerQQ);
         const roleTag = isBot ? "[我] " : (isBoss ? "[老大] " : "");
         const timeTag = formatRecentTimestamp(r.created_at, nowMs);
-        return `  · ${timeTag}${roleTag}${r.sender_name || r.sender_id}: ${safeTruncate(r._cleanText, 120)}`;
+        const mid = !isBot && idx >= tailStartIdx && r.message_id ? `[msg=${r.message_id}] ` : "";
+        return `  · ${timeTag}${mid}${roleTag}${r.sender_name || r.sender_id}: ${safeTruncate(r._cleanText, 120)}`;
       });
 
       const allTrackedIds = [...unseen.map((r) => r.id), ...currentBatchLogIds];
@@ -220,7 +222,8 @@ export function createContextPromptBuilder(ctx) {
     const seenForwardIds = new Set();
 
     for (const it of items) {
-      const allowRichForItem = !isGroup || Boolean(it.mentionedSelf);
+      const isNamedSelf = Boolean(cfg.botName && String(it.text || "").includes(cfg.botName));
+      const allowRichForItem = !isGroup || Boolean(it.mentionedSelf) || Boolean(it.repliedToBot) || isNamedSelf;
       if (allowRichForItem) {
         for (const img of it.images || []) {
           allImages.push(img);
@@ -442,6 +445,8 @@ export function createContextPromptBuilder(ctx) {
     personaUpdated = false,
     extraContext = "",
     convId = null,
+    turnMode = "chat",
+    chimeHint = "",
   }) {
     const scopes = targetType === "private"
       ? ["global", `user:${targetId}`, `private:${targetId}`]
@@ -464,13 +469,38 @@ export function createContextPromptBuilder(ctx) {
 
     // Inject preceding chat messages: first turn uses firstTurnRecentContextLines, subsequent turns use maxRecentContextLines
     const isFirstTurn = !convId || Boolean(includePersona);
-    const recentLimit = isFirstTurn ? budgets.firstTurnRecentContextLines : budgets.maxRecentContextLines;
+    const baseRecentLimit = isFirstTurn ? budgets.firstTurnRecentContextLines : budgets.maxRecentContextLines;
+    const recentLimit = turnMode === "chime_in" && baseRecentLimit > 0 ? Math.max(baseRecentLimit, 16) : baseRecentLimit;
     let seenLogIds = [];
     if (recentLimit > 0) {
-      const recentRes = collectRecentContextLines(chatKey, items, convId, ownerQQ, recentLimit);
+      const recentRes = collectRecentContextLines(
+        chatKey,
+        items,
+        convId,
+        ownerQQ,
+        recentLimit,
+        { includeMsgIdsTail: turnMode === "chime_in" ? 8 : 0 },
+      );
       seenLogIds = recentRes.logIds;
       if (recentRes.lines.length > 0) {
         lines.push("[RECENT]", ...recentRes.lines);
+      }
+    }
+
+    if (targetType === "group") {
+      if (turnMode === "chime_in") {
+        const hintLabel = chimeHint ? ` · ${chimeHint}` : "";
+        lines.push(
+          `[SCENE: 潜水插话${hintLabel}] 群里没人 @ 你，你是潜水围观路过主动插嘴！结合上面语境找准一个最好玩的切入点（吐槽暴论、抓错字口误、护老大、傲娇点评 AI/日常梗）用一两句话快准狠插一嘴（可用 <reply:msg值> 对准目标，或只贴个 <react:msg值|表情> 暗中表态），一击脱离别长篇大论；仅当群友在严肃聊私事、真吵架或完全无话可接时才回 NO_REPLY。`,
+        );
+      } else if (turnMode === "follow_up") {
+        lines.push(
+          "[SCENE: 余温接话] 你刚才在群里发过言，当前处于免 @ 连续对话窗口。若群友是在回你、追问你或顺着刚才的话题往下聊，请自然接话（话题收尾也可只贴 <react:msg值|表情>）；若已转头跟别人聊无关话题，直接输出 NO_REPLY。",
+        );
+      } else if (turnMode === "name_mention") {
+        lines.push(
+          "[SCENE: 提及名字] 群友提到了你的名字但没有直接 @ 你。若是在喊你、逗你、吐槽你或聊你的事，直接按人设接话或回怼；若只是跟别人聊天顺口带过无需搭理，可只贴 <react:msg值|表情> 或输出 NO_REPLY。",
+        );
       }
     }
 
@@ -555,9 +585,11 @@ export function createContextPromptBuilder(ctx) {
     // and restricted strictly to people participating in or mentioned by the current message)
     const seenMemIds = [];
     let touchMeta = null;
-    const isNonOwnerGroup = targetType === "group" && !isOwner;
+    // Privacy isolation: ANY group chat shares one conversation context across all members,
+    // so never inject owner private memories or global owner relations even when owner speaks alone.
+    const isPublicGroup = targetType === "group";
     const ownerStr = String(ownerQQ || "").trim();
-    const excludeAbout = isNonOwnerGroup && ownerStr ? [ownerStr] : [];
+    const excludeAbout = isPublicGroup && ownerStr ? [ownerStr] : [];
     const queryText = items.map((i) => i.text).join(" ").slice(0, 200);
     if (budgets.maxMemoriesPerTurn > 0) try {
       const activeIds = new Set([...speakerIds].map((id) => String(id)));
@@ -568,14 +600,14 @@ export function createContextPromptBuilder(ctx) {
       for (const m of fullTurnText.matchAll(/@(\d{5,15})\b|\((\d{5,15})\)/g)) {
         const mentionedUid = m[1] || m[2];
         if (!mentionedUid || (getSelfId() && mentionedUid === String(getSelfId()))) continue;
-        // Privacy fix: never pull owner personal memories via @ownerQQ in non-owner group chat
-        if (isNonOwnerGroup && ownerStr && mentionedUid === ownerStr) continue;
+        // Privacy fix: never pull owner personal memories via @ownerQQ in any group chat
+        if (isPublicGroup && ownerStr && mentionedUid === ownerStr) continue;
         activeIds.add(mentionedUid);
       }
 
       const memScopes = [...scopes];
       for (const uid of activeIds) {
-        if (isNonOwnerGroup && ownerStr && uid === ownerStr) continue;
+        if (isPublicGroup && ownerStr && uid === ownerStr) continue;
         const us = `user:${uid}`;
         if (!memScopes.includes(us)) memScopes.push(us);
       }
@@ -603,7 +635,7 @@ export function createContextPromptBuilder(ctx) {
         if (isSelfMemoryCandidate(m, { selfId: getSelfId(), cfg: currentCfg })) continue;
         const scopeUidMatch = String(m.scope || "").match(/^(?:user|private):(\d{5,15})$/);
         const targetUid = String(m.about_qq || (scopeUidMatch ? scopeUidMatch[1] : "")).trim();
-        if (isNonOwnerGroup && ownerStr && targetUid === ownerStr) continue;
+        if (isPublicGroup && ownerStr && targetUid === ownerStr) continue;
         if (targetUid) {
           const targetName = String(m.about_name || "").trim();
           const ok = activeIds.has(targetUid) || (targetName.length >= 2 && fullTurnText.includes(targetName));
@@ -632,12 +664,12 @@ export function createContextPromptBuilder(ctx) {
         lines.push(`[MEMORIES] ${compact}`);
       }
 
-      // Inject relevant person relations graph (hide global owner relations in non-owner rooms)
+      // Inject relevant person relations graph (hide global owner relations in any group or non-owner private room)
       try {
         const rawRels = listRelations({ chatKey, userIds: [...activeIds], limit: 12 });
         const rels = rawRels
           .filter((r) => {
-            if ((isNonOwnerGroup || (targetType === "private" && !isOwner)) && ownerStr) {
+            if ((isPublicGroup || (targetType === "private" && !isOwner)) && ownerStr) {
               if (!r.chat_key && (String(r.subj_qq || "") === ownerStr || String(r.obj_qq || "") === ownerStr)) {
                 return false;
               }

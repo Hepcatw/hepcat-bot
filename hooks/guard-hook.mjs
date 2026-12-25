@@ -28,6 +28,10 @@ const BLOCKED_QQ_TOOLS = new Set([
   "qq_snowluma_start",
   "qq_snowluma_stop",
   "qq_snowluma_autoconfig",
+  "qq_persona_save",
+  "qq_persona_delete",
+  "qq_persona_wall_delete",
+  "qq_persona_wall_reset",
 ]);
 
 const PROTECTED_WRITE_PREFIXES = [

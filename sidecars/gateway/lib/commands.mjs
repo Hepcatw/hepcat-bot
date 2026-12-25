@@ -14,7 +14,6 @@ import {
   saveConfig,
 } from "../../../shared/config.mjs";
 import { truncateText as safeTruncate } from "../../../shared/md-to-plain.mjs";
-import { isMemoryDistillReady, runMemoryDistillCycle } from "../../../shared/memory-distiller.mjs";
 import {
   clearTokenUsage,
   deleteChatSession,
@@ -86,6 +85,7 @@ export function createOwnerSlashCommandHandler(ctx) {
     buildPhoneHealthReport,
     buildServicesStatusReport,
     restartAllowedService,
+    controlSillyTavern,
     formatProfileReport,
   } = reports;
 
@@ -481,10 +481,31 @@ export function createOwnerSlashCommandHandler(ctx) {
           const msg = await restartAllowedService(target);
           await replyCommandOutput(evt, msg);
         } else {
-          await replyCommandOutput(evt, "用法：/服务（查看状态与WorkBuddy签到）｜ /服务 重启 <snow|dsh|web|qq2|hepcatui|wbproxy>");
+          await replyCommandOutput(evt, "用法：/服务（查看状态与WorkBuddy签到）｜ /服务 重启 <snow|dsh|web|qq2|hepcatui|wbproxy|st>");
         }
       } catch (err) {
         await replyCommandOutput(evt, `服务操作失败：${err?.message || String(err)}`);
+      }
+      return true;
+    }
+
+    // 6.5) /酒馆 — SillyTavern local service control (status/start/stop/restart/open/log/update)
+    if (cmd === "/酒馆" || cmd === "/st" || cmd === "/tavern" || cmd === "/sillytavern") {
+      const subParts = arg ? arg.split(/\s+/) : [];
+      const sub = (subParts[0] || "状态").toLowerCase();
+      const extra = subParts.slice(1).join(" ").trim();
+      try {
+        if (sub === "更新" || sub === "update" || sub === "upgrade") {
+          await replyCommandOutput(evt, "🔄 正在拉取 SillyTavern 最新版本并更新依赖，请稍候...");
+        } else if (sub === "重启" || sub === "restart" || sub === "reload") {
+          await replyCommandOutput(evt, "🔄 正在重启 SillyTavern 酒馆，请稍候...");
+        } else if (sub === "启动" || sub === "开" || sub === "start" || sub === "up") {
+          await replyCommandOutput(evt, "🚀 正在检查/启动 SillyTavern 酒馆...");
+        }
+        const msg = await controlSillyTavern(sub, extra);
+        await replyCommandOutput(evt, safeTruncate(msg, 2800));
+      } catch (err) {
+        await replyCommandOutput(evt, `酒馆操作失败：${err?.message || String(err)}`);
       }
       return true;
     }
@@ -627,10 +648,53 @@ export function createOwnerSlashCommandHandler(ctx) {
       await replyCommandOutput(evt, ok ? `已解除 ${targetQQ} 的黑名单限制。` : `黑名单里没有找到 ${targetQQ}。`);
       return true;
     }
-    if (cmd === "/model") {
+    if (cmd === "/model" || cmd === "/模型") {
       const targetKey = evt.message_type === "group" && evt.group_id
         ? `group:${evt.group_id}`
         : getOwnerPrivateChatKey(evt.user_id, Boolean(cfg.ownerQQ && String(evt.user_id) === String(cfg.ownerQQ)));
+      const famListText = Object.keys(MODEL_PLACEHOLDER_MAP).join("、");
+      const lvlListText = VALID_THINKING_LEVELS.join(" | ");
+      const normalizeLevelArg = (raw) => {
+        const s = String(raw || "").trim().toLowerCase();
+        if (!s) return "";
+        if (s === "med") return "medium";
+        if (s === "x-high") return "xhigh";
+        return s;
+      };
+      const parseFamilyAndLevel = (tokens) => {
+        let first = String(tokens[0] || "").trim();
+        let second = normalizeLevelArg(tokens[1] || "");
+        if (!first) return { family: "", level: "", error: "" };
+        // Allow changing only thinking level (e.g. "/model 全局 medium")
+        const asLevelOnly = normalizeLevelArg(first);
+        if (!second && isValidThinkingLevel(asLevelOnly)) {
+          return { family: cfg.modelFamily || "gemini-helium", level: asLevelOnly, error: "" };
+        }
+        // Allow combined "<family>-<level>" (e.g. "carbon-medium" / "gemini-4-neon-high")
+        if (!second) {
+          const m = first.match(/^(.+?)-(low|med|medium|high|x-?high)$/i);
+          if (m && isKnownModelFamily(m[1])) {
+            first = m[1];
+            second = normalizeLevelArg(m[2]);
+          }
+        }
+        if (!isKnownModelFamily(first)) {
+          return {
+            family: "",
+            level: "",
+            error: `未知模型家族：${first}\n可用家族：${famListText}（支持别名 neon/helium/hydrogen/carbon/opus/sonnet）`,
+          };
+        }
+        if (second && !isValidThinkingLevel(second)) {
+          return {
+            family: "",
+            level: "",
+            error: `未知思考档位：${second}\n可用档位：${lvlListText}`,
+          };
+        }
+        return { family: normalizeModelFamily(first), level: second, error: "" };
+      };
+
       if (!arg) {
         const globalModel = resolveModelId(cfg);
         const overrides = cfg.chatModels && typeof cfg.chatModels === "object" ? cfg.chatModels : {};
@@ -645,32 +709,54 @@ export function createOwnerSlashCommandHandler(ctx) {
         if (others.length) {
           lines.push(`· 其他覆盖：${others.map(([k, v]) => `${k} → ${v}`).join("，")}`);
         }
-        lines.push(`用法：/model <家族> [档位] | /model global <家族> [档位] | /model default`);
+        lines.push(`用法：/model <家族> [档位]（仅当前会话）`);
+        lines.push(`      /model 全局 <家族> [档位]（切全局并清覆盖，也支持 global/all）`);
+        lines.push(`      /model default [all]（恢复跟随全局）`);
         await replyCommandOutput(evt, lines.join("\n"));
         return true;
       }
       const modelParts = arg.split(/\s+/);
-      const famListText = Object.keys(MODEL_PLACEHOLDER_MAP).join("、");
-      const lvlListText = VALID_THINKING_LEVELS.join(" | ");
-      if (modelParts[0] === "global" && modelParts[1]) {
-        if (!isKnownModelFamily(modelParts[1])) {
-          await replyCommandOutput(evt, `未知模型家族：${modelParts[1]}\n可用家族：${famListText}（支持别名 neon/helium/hydrogen/carbon/opus/sonnet）`);
+      const firstLow = modelParts[0].toLowerCase();
+      const isGlobalSub = firstLow === "global" || firstLow === "全局" || firstLow === "all" || firstLow === "全部";
+      if (isGlobalSub) {
+        if (!modelParts[1]) {
+          await replyCommandOutput(
+            evt,
+            `🌐 当前全局默认模型：${resolveModelId(cfg)}\n用法：/model 全局 <家族> [档位]（例：/model 全局 carbon medium、/model 全局 neon-high、/model 全局 low）\n可用家族：${famListText}（别名 neon/helium/hydrogen/carbon/opus/sonnet）`,
+          );
           return true;
         }
-        if (modelParts[2] && !isValidThinkingLevel(modelParts[2])) {
-          await replyCommandOutput(evt, `未知思考档位：${modelParts[2]}\n可用档位：${lvlListText}`);
+        const parsed = parseFamilyAndLevel(modelParts.slice(1));
+        if (parsed.error) {
+          await replyCommandOutput(evt, parsed.error);
           return true;
         }
-        const fam = normalizeModelFamily(modelParts[1]);
-        const patch = { modelFamily: fam };
-        if (modelParts[2]) patch.thinkingLevel = modelParts[2].toLowerCase();
-        manualTierLocks.delete(targetKey);
-        onceTierHints.delete(targetKey);
+        const prevOverrides = cfg.chatModels && typeof cfg.chatModels === "object" ? Object.keys(cfg.chatModels).length : 0;
+        const patch = {
+          modelFamily: parsed.family,
+          chatModels: {},
+        };
+        if (parsed.level) patch.thinkingLevel = parsed.level;
+        manualTierLocks.clear();
+        onceTierHints.clear();
         const updated = saveConfig({ ...cfg, ...patch });
-        await replyCommandOutput(evt, `已切换全局默认模型为: ${updated.modelFamily} (${updated.thinkingLevel}) -> ${resolveModelId(updated)}`);
+        const clearedNote = prevOverrides > 0 ? `（已清除 ${prevOverrides} 个会话单独覆盖，全部会话同步生效）` : "（全部会话同步生效）";
+        await replyCommandOutput(
+          evt,
+          `🌐 已切换全局模型为: ${updated.modelFamily} (${updated.thinkingLevel}) -> ${resolveModelId(updated)}${clearedNote}`,
+        );
         return true;
       }
-      if (modelParts[0] === "default" || modelParts[0] === "reset") {
+      if (firstLow === "default" || firstLow === "reset" || firstLow === "恢复") {
+        const subLow = String(modelParts[1] || "").toLowerCase();
+        if (subLow === "all" || subLow === "全部" || subLow === "全局") {
+          const prevOverrides = cfg.chatModels && typeof cfg.chatModels === "object" ? Object.keys(cfg.chatModels).length : 0;
+          manualTierLocks.clear();
+          onceTierHints.clear();
+          const updated = saveConfig({ ...cfg, chatModels: {} });
+          await replyCommandOutput(evt, `已清除全部 ${prevOverrides} 个会话模型覆盖，所有会话均跟随全局模型：${resolveModelId(updated)}`);
+          return true;
+        }
         const chatModels = { ...(cfg.chatModels || {}) };
         delete chatModels[targetKey];
         manualTierLocks.delete(targetKey);
@@ -679,22 +765,21 @@ export function createOwnerSlashCommandHandler(ctx) {
         await replyCommandOutput(evt, `当前会话（${targetKey}）已恢复跟随全局模型：${resolveModelId(updated)}`);
         return true;
       }
-      const [rawFam, lvl] = modelParts;
-      if (!isKnownModelFamily(rawFam)) {
-        await replyCommandOutput(evt, `未知模型家族：${rawFam}\n可用家族：${famListText}（支持别名 neon/helium/hydrogen/carbon/opus/sonnet）`);
+      const parsed = parseFamilyAndLevel(modelParts);
+      if (parsed.error) {
+        await replyCommandOutput(evt, parsed.error);
         return true;
       }
-      if (lvl && !isValidThinkingLevel(lvl)) {
-        await replyCommandOutput(evt, `未知思考档位：${lvl}\n可用档位：${lvlListText}`);
-        return true;
-      }
-      const fam = normalizeModelFamily(rawFam);
-      const resolved = resolveModelId({ ...cfg, modelFamily: fam, thinkingLevel: lvl ? lvl.toLowerCase() : cfg.thinkingLevel });
+      const resolved = resolveModelId({
+        ...cfg,
+        modelFamily: parsed.family,
+        thinkingLevel: parsed.level || cfg.thinkingLevel,
+      });
       const chatModels = { ...(cfg.chatModels || {}), [targetKey]: resolved };
       manualTierLocks.delete(targetKey);
       onceTierHints.delete(targetKey);
       saveConfig({ ...cfg, chatModels });
-      await replyCommandOutput(evt, `已为当前会话（${targetKey}）单独切换模型为: ${resolved}（不影响其他会话；发 /model default 恢复全局）`);
+      await replyCommandOutput(evt, `已为当前会话（${targetKey}）单独切换模型为: ${resolved}（不影响其他会话；切全局请用 /model 全局 <家族> [档位]）`);
       return true;
     }
     if (cmd === "/think" || cmd === "/tier" || cmd === "/low" || cmd === "/medium" || cmd === "/med" || cmd === "/high" || cmd === "/xhigh") {
@@ -895,13 +980,14 @@ export function createOwnerSlashCommandHandler(ctx) {
         "· /控制台 | /panel — 获取 Web 控制台地址",
         "· /监控 [会话|日志 词|恢复] — 全局排障监控与单点恢复 ACP",
         "· /手机 | /服务 [重启 名] — 手机电量温度体检 & 遥控外围服务",
+        "· /酒馆 [状态|启动|停止|重启|打开|日志|更新] — SillyTavern 启停/唤起/一键更新",
         "· /账号 [更新] | /清理会话 [天数] — agy 版本账号与会话瘦身",
         "· /额度 | /quota — 实时查询模型剩余额度与会话上下文（ACP）",
         "· /token | /用量 [24h|7d|30d|all|清空] | /本轮用量 | /上下文 — 用量与上下文",
         "· /停 | /reset — 中止当前回复（保留上下文）/ 重置会话",
         "· /静音 [分钟] | /解禁 — 单群临时静音与解除",
         "· /加白 | /退白 | /白名单 — 群白名单快速管理",
-        "· /model [模型] | /think [auto|off|low|med|high|xhigh] | /persona <人设> — 模型/思考路由/人设",
+        "· /model [全局] <家族> [档位] | /think [auto|off|low|med|high|xhigh] | /persona <人设> — 模型/思考路由/人设",
         "· /记忆 | /档案 [QQ/昵称|删 QQ] | /整理记忆 — 记忆与群友档案",
         "· /收图 | /偷图标签 — 表情包收藏与标签查看",
         "· /天气 [城市] — 本地零 Token 天气查询",
@@ -930,6 +1016,7 @@ export function createOwnerSlashCommandHandler(ctx) {
         } catch (err) {
           log(`restart spawn failed: ${err?.message || String(err)}`);
         }
+        try { ctx.cleanupBeforeExit?.(); } catch {}
         process.exit(0);
       }, 600);
       return true;
@@ -946,14 +1033,11 @@ export function createOwnerSlashCommandHandler(ctx) {
       return true;
     }
     if (cmd === "/整理记忆" || cmd === "/distill") {
-      const useDeepSeek = cfg.memoryDistillEnabled !== false;
-      if (useDeepSeek && !isMemoryDistillReady(cfg)) {
-        await replyCommandOutput(evt, "DeepSeek 后台记忆整理未就绪：请先在面板配置 DeepSeek 外审 API，或取消勾选改由主模型自行整理。");
+      if (typeof ctx.runDistillNow !== "function") {
+        await replyCommandOutput(evt, "后台记忆整理未就绪（需要主模型 ACP 连接）。");
         return true;
       }
-      const res = typeof ctx.runDistillNow === "function"
-        ? await ctx.runDistillNow(cfg, { force: true })
-        : await runMemoryDistillCycle(cfg, { selfId: getSelfId(), force: true, log });
+      const res = await ctx.runDistillNow(cfg, { force: true });
       if (!res.ok) {
         await replyCommandOutput(evt, `记忆整理跳过：${res.reason}`);
         return true;
@@ -965,7 +1049,7 @@ export function createOwnerSlashCommandHandler(ctx) {
       const summary = res.results
         .map((r) => `${r.chatKey}: 处理${r.processed}条 -> 新增${r.saved}条记忆 / 淘汰${r.superseded}条 / 画像${r.profiles}个`)
         .join("\n");
-      await replyCommandOutput(evt, `DeepSeek 记忆整理完成：\n${summary}`);
+      await replyCommandOutput(evt, `主模型记忆整理完成：\n${summary}`);
       return true;
     }
     if (cmd === "/reset" || cmd === "/老吴") {

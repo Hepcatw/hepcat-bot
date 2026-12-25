@@ -2,15 +2,18 @@
 // 1-2 hours before Gemini weekly quota resets, deduplicating and pruning stale memories
 // while strictly protecting permanent (tier 0) memories.
 
-import { loadConfig } from "../../../shared/config.mjs";
+import { loadConfig, resolveModelId } from "../../../shared/config.mjs";
 import {
+  estimateTokensRough,
   getAppMeta,
   listAllMemories,
+  recordTokenUsage,
   setAppMeta,
   supersedeMemory,
   updateMemoryContent,
 } from "../../../shared/memory.mjs";
-import { parseFirstJsonObject } from "../../../shared/openai-compat.mjs";
+import { isTransientUpstreamReply } from "../../../shared/memory-distiller.mjs";
+import { parseFirstJsonObject } from "../../../shared/json-extract.mjs";
 import { sendFormattedQQMessage } from "../../../shared/outbound.mjs";
 import { getCatWorkspaceDir } from "../../../shared/workspace.mjs";
 
@@ -90,11 +93,13 @@ export function createWeeklyMemoryAuditor(ctx) {
     }
 
     const acp = getAcpClient({ isOwnerPrivate: false });
-    const model = "gemini-helium-medium";
+    const primaryModel = "gemini-helium-medium";
+    const fallbackModel = resolveModelId({ ...cfg, thinkingLevel: "medium" });
+    let activeModel = primaryModel;
     const sessionId = await acp.createSession({
       cwd: getCatWorkspaceDir(),
       mcpServers: [],
-      model,
+      model: activeModel,
     });
 
     let totalSuperseded = 0;
@@ -110,7 +115,49 @@ export function createWeeklyMemoryAuditor(ctx) {
           return `#${m.id} [${m.scope}] [${tTag}] ${m.subject || ""}: ${String(m.content || "").replace(/\s+/g, " ").trim()}`;
         });
         const prompt = `${AUDIT_PROMPT_HEADER}\n\n[记忆批次 ${Math.floor(i / BATCH_SIZE) + 1}/${Math.ceil(allMems.length / BATCH_SIZE)}]\n${lines.join("\n")}`;
-        const reply = await acp.prompt(sessionId, prompt, { timeoutMs: 90000, model });
+        const startedAt = Date.now();
+        let reply = await acp.prompt(sessionId, prompt, { timeoutMs: 90000, model: activeModel });
+        if ((reply?.modelSwitchFailed || isTransientUpstreamReply(reply?.text)) && fallbackModel && activeModel !== fallbackModel) {
+          log(`[weekly-mem-audit] Model ${activeModel} unavailable, falling back to ${fallbackModel}`);
+          activeModel = fallbackModel;
+          reply = await acp.prompt(sessionId, prompt, { timeoutMs: 90000, model: activeModel });
+        }
+        try {
+          const u = reply?.usage;
+          const dur = Number(reply?.durationMs) || (Date.now() - startedAt);
+          if (u && u.totalTokens > 0) {
+            recordTokenUsage({
+              chatKey: "global",
+              model: reply?.effectiveModel || activeModel,
+              backend: "acp",
+              source: "weekly_audit",
+              isSilent: false,
+              inputTokens: u.inputTokens,
+              cachedReadTokens: u.cachedReadTokens,
+              cachedWriteTokens: u.cachedWriteTokens,
+              outputTokens: u.outputTokens,
+              thoughtTokens: u.thoughtTokens,
+              totalTokens: u.totalTokens,
+              estimated: false,
+              durationMs: dur,
+            });
+          } else {
+            const estIn = estimateTokensRough(prompt);
+            const estOut = estimateTokensRough(reply?.text || "");
+            recordTokenUsage({
+              chatKey: "global",
+              model: reply?.effectiveModel || activeModel,
+              backend: "acp",
+              source: "weekly_audit",
+              isSilent: false,
+              inputTokens: estIn,
+              outputTokens: estOut,
+              totalTokens: estIn + estOut,
+              estimated: true,
+              durationMs: dur,
+            });
+          }
+        } catch {}
         const parsed = parseFirstJsonObject(reply?.text || "");
         if (!parsed) continue;
 

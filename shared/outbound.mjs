@@ -123,18 +123,14 @@ export async function sendFormattedQQMessage({
   const { cleaned: strippedText, memories: inlineMemories } = stripInlineMemoryTags(textWithoutAffinity);
   const rawText = strippedText.trim();
   if (!cleanId) throw new Error("targetId is required");
-  if (!rawText) throw new Error("text is required");
-  if (rawText === "NO_REPLY" || /^NO_REPLY\b/.test(rawText)) {
-    return { ok: false, blocked: true, reason: "NO_REPLY marker is blocked from outbound QQ messages." };
-  }
 
   const cfg = loadConfig();
   const gate = checkTargetAllowed(cfg, cleanType, cleanId);
   if (!gate.ok) return { ok: false, blocked: true, reason: gate.reason };
 
-  // Persist inline <mem:...> tags silently (0 extra LLM tool-call roundtrip)
+  // Persist inline <mem:...> tags silently FIRST so silent / <react:...> / NO_REPLY turns never lose memories
   let savedInlineMemories = 0;
-  if (inlineMemories.length > 0) {
+  if (inlineMemories.length > 0 && !cfg.dryRun) {
     const scope = cleanType === "private" ? `private:${cleanId}` : `group:${cleanId}`;
     const resolveGroupMemAuthor = (mem) => {
       if (!Array.isArray(batchItems) || batchItems.length === 0) return { aboutQQ: "", aboutName: "" };
@@ -176,11 +172,57 @@ export async function sendFormattedQQMessage({
     }
   }
 
+  // Apply silent <affinity .../> tags (only after dryRun gate, owner protected inside nudgeAffinity)
+  let affinityChangesApplied = 0;
+  if (!cfg.dryRun && cfg.affinityEnabled !== false && affinityChanges.length > 0) {
+    const chatKey = `${cleanType}:${cleanId}`;
+    const validGroupSenders = cleanType === "group"
+      ? new Set((Array.isArray(batchItems) ? batchItems : []).map((it) => String(it?.senderId || "").trim()).filter(Boolean))
+      : null;
+    for (const ch of affinityChanges.slice(0, 3)) {
+      const targetUid = cleanType === "private"
+        ? cleanId
+        : (ch.userId && validGroupSenders?.has(ch.userId) ? ch.userId : (validGroupSenders?.size === 1 ? [...validGroupSenders][0] : ""));
+      if (!targetUid || !/^\d{5,15}$/.test(targetUid)) continue;
+      if (cfg.botQQ && targetUid === String(cfg.botQQ).trim()) continue;
+      try {
+        const affRes = nudgeAffinity(targetUid, ch.delta, ch.reason, chatKey);
+        if (affRes?.ok) affinityChangesApplied += 1;
+      } catch {}
+    }
+  }
+
+  if (!rawText || rawText === "NO_REPLY" || /^NO_REPLY\b/.test(rawText)) {
+    return {
+      ok: true,
+      dryRun: Boolean(cfg.dryRun),
+      targetType: cleanType,
+      targetId: cleanId,
+      sentCount: 0,
+      savedInlineMemories,
+      affinityChangesApplied,
+      messageIds: [],
+      results: [],
+    };
+  }
+
   const parts = cfg.splitReplies !== false
     ? rawText.split("|||").map((p) => p.trim()).filter((p) => p && p !== "NO_REPLY")
     : [rawText];
 
-  if (parts.length === 0) return { ok: false, blocked: true, reason: "Empty message after filtering." };
+  if (parts.length === 0) {
+    return {
+      ok: true,
+      dryRun: Boolean(cfg.dryRun),
+      targetType: cleanType,
+      targetId: cleanId,
+      sentCount: 0,
+      savedInlineMemories,
+      affinityChangesApplied,
+      messageIds: [],
+      results: [],
+    };
+  }
 
   const conn = resolveOneBotConnection(cfg);
   const stickerProb = Number.isFinite(Number(cfg.stickerSendProbability))
@@ -217,6 +259,17 @@ export async function sendFormattedQQMessage({
     }).trim();
 
     part = part.replace(/<\/?voice>/g, "").trim();
+    const literalAtTokens = [];
+    if (part && cleanType === "group" && part.includes("`")) {
+      // Protect `@QQ` / `[CQ:at,...]` inside code spans before mdToPlain strips backticks
+      part = part.replace(/(```[\s\S]*?```|`[^`\n]+`)/g, (span) =>
+        span.replace(/\[CQ:at,|@(?=[1-9]\d{4,14})/gi, (m) => {
+          const token = `\uE000HPAT${literalAtTokens.length}\uE001`;
+          literalAtTokens.push(m);
+          return token;
+        }),
+      );
+    }
     if (part) {
       part = mdToPlain(part);
     }
@@ -235,51 +288,52 @@ export async function sendFormattedQQMessage({
       const chunks = splitForQQ(part, 3800);
       for (let c = 0; c < chunks.length; c++) {
         const useReply = c === 0 ? bubbleReplyId : undefined;
+        const segments = buildMessageSegments({
+          text: chunks[c],
+          replyToMessageId: useReply,
+          // When replyToMessageId is present, QQ already renders the quote + notifies sender;
+          // avoid prepending a redundant/mismatched @user text prefix.
+          atUserId: !useReply && i === 0 && c === 0 && cleanType === "group" ? atUserId : undefined,
+          parseMentions: cleanType === "group",
+        });
+        if (literalAtTokens.length > 0) {
+          for (const seg of segments) {
+            if (seg.type === "text" && typeof seg.data?.text === "string" && seg.data.text.includes("\uE000HPAT")) {
+              seg.data.text = seg.data.text.replace(/\uE000HPAT(\d+)\uE001/g, (_, idx) => literalAtTokens[Number(idx)] ?? "");
+            }
+          }
+        }
         actions.push({
           kind: "text",
-          segments: buildMessageSegments({
-            text: chunks[c],
-            replyToMessageId: useReply,
-            // When replyToMessageId is present, QQ already renders the quote + notifies sender;
-            // avoid prepending a redundant/mismatched @user text prefix.
-            atUserId: !useReply && i === 0 && c === 0 && cleanType === "group" ? atUserId : undefined,
-          }),
+          segments,
         });
       }
     }
+    const isStickerOnlyBubble = !part && stickerTags.length > 0;
     for (const tag of stickerTags) {
-      if (Math.random() * 100 >= stickerProb) continue;
+      // Pure sticker reply must bypass random drop probability so the turn is never silently swallowed
+      if (!isStickerOnlyBubble && Math.random() * 100 >= stickerProb) continue;
       const picked = pickStickerByTag(tag);
       if (picked) actions.push({ kind: "sticker", url: picked.url, segments: buildImageSegment(picked.url) });
     }
   }
 
   if (actions.length === 0) {
-    return { ok: false, blocked: true, reason: "Empty actions after formatting." };
+    return {
+      ok: true,
+      dryRun: Boolean(cfg.dryRun),
+      targetType: cleanType,
+      targetId: cleanId,
+      sentCount: 0,
+      savedInlineMemories,
+      affinityChangesApplied,
+      messageIds: [],
+      results: [],
+    };
   }
 
   if (cfg.dryRun) {
     return { ok: true, dryRun: true, savedInlineMemories, affinityChangesApplied: 0, messageIds: [], wouldSend: { targetType: cleanType, targetId: cleanId, actions } };
-  }
-
-  // Apply silent <affinity .../> tags (only after dryRun gate, owner protected inside nudgeAffinity)
-  let affinityChangesApplied = 0;
-  if (cfg.affinityEnabled !== false && affinityChanges.length > 0) {
-    const chatKey = `${cleanType}:${cleanId}`;
-    const validGroupSenders = cleanType === "group"
-      ? new Set((Array.isArray(batchItems) ? batchItems : []).map((it) => String(it?.senderId || "").trim()).filter(Boolean))
-      : null;
-    for (const ch of affinityChanges.slice(0, 3)) {
-      const targetUid = cleanType === "private"
-        ? cleanId
-        : (ch.userId && validGroupSenders?.has(ch.userId) ? ch.userId : (validGroupSenders?.size === 1 ? [...validGroupSenders][0] : ""));
-      if (!targetUid || !/^\d{5,15}$/.test(targetUid)) continue;
-      if (cfg.botQQ && targetUid === String(cfg.botQQ).trim()) continue;
-      try {
-        const affRes = nudgeAffinity(targetUid, ch.delta, ch.reason, chatKey);
-        if (affRes?.ok) affinityChangesApplied += 1;
-      } catch {}
-    }
   }
 
   const results = [];

@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { getDataDir, loadConfig, resolveModelId, saveConfig, resolveOneBotConnection } from "../shared/config.mjs";
+import { DEFAULT_CHIME_KEYWORDS, getDataDir, loadConfig, resolveModelId, saveConfig, resolveOneBotConnection } from "../shared/config.mjs";
 import { syncCatWorkspace, getCatWorkspaceMountStatus } from "../shared/workspace.mjs";
 import {
   FACT_TIERS,
@@ -51,7 +53,7 @@ import {
   updateMemoryContent,
   updateRelation,
 } from "../shared/memory.mjs";
-import { isMemoryDistillReady, runMemoryDistillCycle, runMemoryMaintenanceCycle } from "../shared/memory-distiller.mjs";
+import { runMemoryMaintenanceCycle } from "../shared/memory-distiller.mjs";
 import {
   buildImageSegment,
   buildMessageSegments,
@@ -65,10 +67,11 @@ import {
   setGroupKick,
   setGroupSpecialTitle,
 } from "../shared/onebot.mjs";
+import { sendFormattedQQMessage } from "../shared/outbound.mjs";
 import { deleteUserPersona, getPersona, listPersonas, saveUserPersona, sanitizePersonaId } from "../shared/personas.mjs";
 import { autoConfigureSnowLuma, inspectSnowLuma, startSnowLuma, stopSnowLuma } from "../shared/snowluma.mjs";
 import { hasExactStickerCodeword, listStickers, pickStickerByTag, summarizeCustomStickerTags } from "../shared/stickers.mjs";
-import { blockUser, listBlockedUsers, testAuditProxyConnection, unblockUser } from "../shared/safety-guard.mjs";
+import { blockUser, listBlockedUsers, unblockUser } from "../shared/safety-guard.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(__dirname, "..", "app");
@@ -425,6 +428,7 @@ const TOOLS = [
         groupDebounceMs: { type: "integer" },
         groupChimeInProbability: { type: "integer" },
         groupFollowUpReplies: { type: "integer", description: "0-10 follow-up replies after wake-up in a group without requiring another @mention." },
+        chimeKeywords: { type: "string", description: "Comma-separated interest keywords that boost group chime-in probability (empty string disables keyword boost)." },
         firstTurnRecentContextLines: { type: "integer", description: "0-40 preceding chat lines injected as [RECENT] on the first turn of a new session." },
         maxRecentContextLines: { type: "integer", description: "0-20 preceding chat lines injected as [RECENT]." },
         maxGroupBatchItems: { type: "integer", description: "1-20 max group messages merged per batch." },
@@ -433,17 +437,11 @@ const TOOLS = [
         maxMemoriesPerTurn: { type: "integer", description: "0-10 max pre-fetched memories injected per turn." },
         groupAdminEnabled: { type: "boolean" },
         stickerSendProbability: { type: "integer", description: "0-100 probability percentage for sending stickers." },
+        customStickerPriority: { type: "integer", description: "0-100 probability percentage to prefer custom/stolen stickers over built-in stickers when both match." },
         proactiveEnabled: { type: "boolean" },
         proactiveIntervalMin: { type: "integer" },
         proactiveQuietStart: { type: "integer" },
         proactiveQuietEnd: { type: "integer" },
-        safetyAuditEnabled: { type: "boolean" },
-        safetyAuditBaseUrl: { type: "string" },
-        safetyAuditModel: { type: "string" },
-        safetyAuditApiKey: { type: "string" },
-        safetyAuditFailClosed: { type: "boolean" },
-        safetyAuditAutoStartScript: { type: "string" },
-        testAuditProxy: { type: "boolean", description: "Test DeepSeek / reverse proxy connectivity without saving config." },
         memoryDistillEnabled: { type: "boolean" },
         memoryDistillMinMessages: { type: "integer" },
         memoryDistillIntervalMin: { type: "integer" },
@@ -472,7 +470,6 @@ const TOOLS = [
         groupWelcomeEnabled: { type: "boolean" },
         welcomeCooldownSec: { type: "integer" },
         morningWeatherCity: { type: "string" },
-        smartChimeInFilter: { type: "boolean" },
         autoThinkingRouter: { type: "boolean" },
         catWorkspaceMountDismissed: { type: "boolean" },
         snowlumaConfigDir: { type: "string", description: "Custom SnowLuma root or config directory path (e.g. E:\\SnowLuma or E:\\SnowLuma\\config)." },
@@ -859,7 +856,7 @@ async function fetchGroupAvatarDataUri(gid) {
   }
 }
 
-async function buildGroupMetaMap(conn, groupIds = []) {
+async function buildGroupMetaMap(conn, groupIds = [], { includeAvatars = true } = {}) {
   const nameMap = new Map();
   try {
     const list = await callOneBotApi(conn, "get_group_list", {}, 4000);
@@ -874,6 +871,12 @@ async function buildGroupMetaMap(conn, groupIds = []) {
 
   const unique = [...new Set(groupIds.map((g) => String(g || "").trim()).filter((g) => /^\d{5,15}$/.test(g)))].slice(0, 40);
   const out = {};
+  if (!includeAvatars) {
+    for (const gid of unique) {
+      out[gid] = { name: nameMap.get(gid) || "", avatar: "" };
+    }
+    return out;
+  }
   const batchSize = 6;
   for (let i = 0; i < unique.length; i += batchSize) {
     const slice = unique.slice(i, i + batchSize);
@@ -885,7 +888,7 @@ async function buildGroupMetaMap(conn, groupIds = []) {
   return out;
 }
 
-async function collectStatusSnapshot() {
+async function collectStatusSnapshot({ includeAvatars = true, includeObsoleteMemories = false } = {}) {
   const cfg = loadConfig();
   const conn = resolveOneBotConnection(cfg);
   let login = null;
@@ -903,9 +906,9 @@ async function collectStatusSnapshot() {
   const active = getPersona(cfg.activePersona || "default");
 
   const profiles = listUserProfiles(0);
-  const memories = listAllMemories(0, true);
-  const memoryCount = memories.filter((m) => Number(m.obsolete || 0) === 0).length;
+  const memories = listAllMemories(0, Boolean(includeObsoleteMemories));
   const memoryStats = getMemoryEngineStats();
+  const memoryCount = Number(memoryStats?.active ?? memories.filter((m) => Number(m.obsolete || 0) === 0).length);
   const recallLogs = listRecallLogs(30);
   const noMemoryUsers = listNoMemoryUsers();
   const sessions = listChatSessions().slice(0, 50);
@@ -952,8 +955,8 @@ async function collectStatusSnapshot() {
     if (mg) groupSet.push(mg[1]);
   }
   const [avatars, groupMeta] = await Promise.all([
-    buildAvatarMap(qqSet),
-    buildGroupMetaMap(conn, groupSet),
+    includeAvatars ? buildAvatarMap(qqSet) : Promise.resolve({}),
+    buildGroupMetaMap(conn, groupSet, { includeAvatars }),
   ]);
 
   const accountMismatch = Boolean(
@@ -989,6 +992,8 @@ async function collectStatusSnapshot() {
       requireMentionInGroup: cfg.requireMentionInGroup,
       groupChimeInProbability: Number.isFinite(Number(cfg.groupChimeInProbability)) ? Math.max(0, Math.min(100, Number(cfg.groupChimeInProbability))) : 0,
       groupFollowUpReplies: Number.isFinite(Number(cfg.groupFollowUpReplies)) ? Math.max(0, Math.min(10, Math.round(Number(cfg.groupFollowUpReplies)))) : 0,
+      chimeKeywords: typeof cfg.chimeKeywords === "string" ? cfg.chimeKeywords : DEFAULT_CHIME_KEYWORDS,
+      defaultChimeKeywords: DEFAULT_CHIME_KEYWORDS,
       firstTurnRecentContextLines: Number.isFinite(Number(cfg.firstTurnRecentContextLines)) ? Math.max(0, Math.min(40, Math.round(Number(cfg.firstTurnRecentContextLines)))) : 20,
       maxRecentContextLines: Number.isFinite(Number(cfg.maxRecentContextLines)) ? Math.max(0, Math.min(20, Math.round(Number(cfg.maxRecentContextLines)))) : 5,
       maxGroupBatchItems: Number.isFinite(Number(cfg.maxGroupBatchItems)) ? Math.max(1, Math.min(20, Math.round(Number(cfg.maxGroupBatchItems)))) : 6,
@@ -998,16 +1003,11 @@ async function collectStatusSnapshot() {
       groupDebounceMs: cfg.groupDebounceMs,
       groupAdminEnabled: Boolean(cfg.groupAdminEnabled),
       stickerSendProbability: Number.isFinite(Number(cfg.stickerSendProbability)) ? Math.max(0, Math.min(100, Number(cfg.stickerSendProbability))) : 25,
+      customStickerPriority: Number.isFinite(Number(cfg.customStickerPriority)) ? Math.max(0, Math.min(100, Number(cfg.customStickerPriority))) : 65,
       proactiveEnabled: Boolean(cfg.proactiveEnabled),
       proactiveIntervalMin: Number(cfg.proactiveIntervalMin) || 60,
       proactiveQuietStart: Number(cfg.proactiveQuietStart ?? 23),
       proactiveQuietEnd: Number(cfg.proactiveQuietEnd ?? 8),
-      safetyAuditEnabled: Boolean(cfg.safetyAuditEnabled),
-      safetyAuditBaseUrl: cfg.safetyAuditBaseUrl || "https://api.deepseek.com",
-      safetyAuditModel: cfg.safetyAuditModel || "deepseek-chat",
-      safetyAuditHasKey: Boolean(String(cfg.safetyAuditApiKey || "").trim()),
-      safetyAuditFailClosed: Boolean(cfg.safetyAuditFailClosed),
-      safetyAuditAutoStartScript: cfg.safetyAuditAutoStartScript || "",
       memoryDistillEnabled: cfg.memoryDistillEnabled !== false,
       memoryDistillMinMessages: Number(cfg.memoryDistillMinMessages ?? 40),
       memoryDistillIntervalMin: Number(cfg.memoryDistillIntervalMin ?? 30),
@@ -1036,7 +1036,6 @@ async function collectStatusSnapshot() {
       groupWelcomeEnabled: cfg.groupWelcomeEnabled !== false,
       welcomeCooldownSec: Number(cfg.welcomeCooldownSec ?? 5),
       morningWeatherCity: cfg.morningWeatherCity || "北京",
-      smartChimeInFilter: cfg.smartChimeInFilter !== false,
       autoThinkingRouter: cfg.autoThinkingRouter !== false,
       snowlumaConfigDir: cfg.snowlumaConfigDir || "",
       onebotHttpUrl: cfg.onebotHttpUrl || "",
@@ -1048,6 +1047,7 @@ async function collectStatusSnapshot() {
     stickersCount: listStickers("", 100).length,
     profiles,
     memories,
+    obsoleteIncluded: Boolean(includeObsoleteMemories),
     memoryCount,
     memoryStats,
     recallLogs,
@@ -1064,7 +1064,10 @@ async function collectStatusSnapshot() {
 
 async function handleToolCall(name, args = {}) {
   if (name === "qq_open_panel" || name === "qq_get_status") {
-    return await collectStatusSnapshot();
+    return await collectStatusSnapshot({
+      includeAvatars: args.includeAvatars !== false,
+      includeObsoleteMemories: Boolean(args.includeObsoleteMemories),
+    });
   }
 
   if (name === "qq_persona_list") {
@@ -1314,7 +1317,7 @@ async function handleToolCall(name, args = {}) {
         qqSet.push(String(r.sender_id));
       }
     }
-    const avatars = await buildAvatarMap(qqSet);
+    const avatars = args.includeAvatars !== false ? await buildAvatarMap(qqSet) : {};
     const messages = rows.map((r) => {
       const sid = String(r.sender_id || "").trim();
       const isSelf = sid === "bot" || (Boolean(botQQ) && sid === botQQ);
@@ -1331,96 +1334,22 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "qq_send_message") {
+    const cfg = loadConfig();
     const targetType = String(args.targetType || "").trim();
     const targetId = String(args.targetId || "").trim();
-    const rawText = String(args.text || "").trim();
-    if (!targetId) throw new Error("targetId is required");
-    if (!rawText) throw new Error("text is required");
-    if (rawText === "NO_REPLY") {
-      return { ok: false, blocked: true, reason: "NO_REPLY marker is blocked from outbound QQ messages." };
-    }
-
-    const cfg = loadConfig();
-    const gate = checkTargetAllowed(cfg, targetType, targetId);
-    if (!gate.ok) return { ok: false, blocked: true, reason: gate.reason };
-
-    const parts = cfg.splitReplies !== false
-      ? rawText.split("|||").map((p) => p.trim()).filter((p) => p && p !== "NO_REPLY")
-      : [rawText];
-
-    if (parts.length === 0) return { ok: false, blocked: true, reason: "Empty message after filtering." };
-
-    const conn = resolveOneBotConnection(cfg);
-    const actions = [];
-    for (let i = 0; i < parts.length; i++) {
-      let part = parts[i];
-      const stickerTags = [...part.matchAll(/<sticker:([^>]+)>/g)].map((m) => m[1].trim());
-      part = part.replace(/<sticker:[^>]+>/g, "").trim();
-
-      // Support agy-meme :暗号: syntax (only when it matches a known sticker codeword)
-      part = part.replace(/:([^\s:：]{1,16}):/g, (full, code) => {
-        if (hasExactStickerCodeword(code)) {
-          stickerTags.push(code);
-          return "";
-        }
-        return full;
-      }).trim();
-
-      part = part.replace(/<\/?voice>/g, "").trim();
-
-      if (part) {
-        actions.push({
-          kind: "text",
-          segments: buildMessageSegments({
-            text: part,
-            replyToMessageId: i === 0 ? args.replyToMessageId : undefined,
-            atUserId: i === 0 && targetType === "group" ? args.atUserId : undefined,
-          }),
-        });
-      }
-      const stickerProb = Number.isFinite(Number(cfg.stickerSendProbability))
-        ? Math.max(0, Math.min(100, Number(cfg.stickerSendProbability)))
-        : 25;
-      for (const tag of stickerTags) {
-        if (Math.random() * 100 >= stickerProb) continue;
-        const picked = pickStickerByTag(tag);
-        if (picked) actions.push({ kind: "sticker", url: picked.url, segments: buildImageSegment(picked.url) });
-      }
-    }
-
-    if (cfg.dryRun) {
-      return { ok: true, dryRun: true, wouldSend: { targetType, targetId, actions } };
-    }
-
-    const results = [];
-    for (let i = 0; i < actions.length; i++) {
-      if (i > 0) await new Promise((r) => setTimeout(r, 420));
-      const act = actions[i];
-      results.push(await sendSegmentsToTarget(conn, targetType, targetId, act.segments));
-    }
-    return { ok: true, dryRun: false, targetType, targetId, sentCount: results.length, results };
+    const isOwner = Boolean(targetType === "private" && cfg.ownerQQ && targetId === String(cfg.ownerQQ).trim());
+    return await sendFormattedQQMessage({
+      targetType,
+      targetId,
+      text: args.text,
+      replyToMessageId: args.replyToMessageId,
+      atUserId: args.atUserId,
+      isOwner,
+    });
   }
 
   if (name === "qq_config_update") {
     const current = loadConfig();
-    if (args.testAuditProxy === true) {
-      const probeCfg = {
-        ...current,
-        safetyAuditBaseUrl: typeof args.safetyAuditBaseUrl === "string" && args.safetyAuditBaseUrl.trim()
-          ? args.safetyAuditBaseUrl.trim()
-          : current.safetyAuditBaseUrl,
-        safetyAuditModel: typeof args.safetyAuditModel === "string" && args.safetyAuditModel.trim()
-          ? args.safetyAuditModel.trim()
-          : current.safetyAuditModel,
-        safetyAuditAutoStartScript: typeof args.safetyAuditAutoStartScript === "string"
-          ? args.safetyAuditAutoStartScript.trim()
-          : current.safetyAuditAutoStartScript,
-        safetyAuditApiKey: typeof args.safetyAuditApiKey === "string" && args.safetyAuditApiKey.trim() && args.safetyAuditApiKey.trim() !== "__CLEAR__"
-          ? args.safetyAuditApiKey.trim()
-          : current.safetyAuditApiKey,
-      };
-      return await testAuditProxyConnection(probeCfg);
-    }
     if (typeof args.blockUserId === "string" && /^\d{5,15}$/.test(args.blockUserId.trim())) {
       const uid = args.blockUserId.trim();
       if (current.ownerQQ && uid === String(current.ownerQQ)) {
@@ -1437,10 +1366,10 @@ async function handleToolCall(name, args = {}) {
       return { ok: true, unblocked: ok, userId: args.unblockUserId.trim() };
     }
     const patch = {};
-    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "safetyAuditEnabled", "safetyAuditFailClosed", "memoryDistillEnabled", "memoryDistillPresentOnly", "memoryGroupImpressionEnabled", "memoryShortTermEnabled", "memoryGroupPublicEnabled", "memoryTierGrowEnabled", "assocEnabled", "crossSessionEnabled", "memoryCompressEnabled", "affinityEnabled", "groupWelcomeEnabled", "smartChimeInFilter", "autoThinkingRouter", "catWorkspaceMountDismissed"]) {
+    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "memoryDistillEnabled", "memoryDistillPresentOnly", "memoryGroupImpressionEnabled", "memoryShortTermEnabled", "memoryGroupPublicEnabled", "memoryTierGrowEnabled", "assocEnabled", "crossSessionEnabled", "memoryCompressEnabled", "affinityEnabled", "groupWelcomeEnabled", "autoThinkingRouter", "catWorkspaceMountDismissed"]) {
       if (typeof args[k] === "boolean") patch[k] = args[k];
     }
-    for (const k of ["botQQ", "ownerQQ", "botName", "modelFamily", "thinkingLevel", "activePersona", "safetyAuditBaseUrl", "safetyAuditModel", "safetyAuditAutoStartScript", "morningWeatherCity", "snowlumaConfigDir", "onebotHttpUrl", "onebotWsUrl"]) {
+    for (const k of ["botQQ", "ownerQQ", "botName", "modelFamily", "thinkingLevel", "activePersona", "chimeKeywords", "morningWeatherCity", "snowlumaConfigDir", "onebotHttpUrl", "onebotWsUrl"]) {
       if (typeof args[k] === "string") patch[k] = args[k].trim();
     }
     for (const tk of ["onebotHttpToken", "onebotWsToken"]) {
@@ -1449,11 +1378,6 @@ async function handleToolCall(name, args = {}) {
         if (trimmedTok === "__CLEAR__") patch[tk] = "";
         else if (trimmedTok) patch[tk] = trimmedTok;
       }
-    }
-    if (typeof args.safetyAuditApiKey === "string") {
-      const trimmedKey = args.safetyAuditApiKey.trim();
-      if (trimmedKey === "__CLEAR__") patch.safetyAuditApiKey = "";
-      else if (trimmedKey) patch.safetyAuditApiKey = trimmedKey;
     }
     if (Array.isArray(args.allowedGroups)) {
       patch.allowedGroups = args.allowedGroups.map((g) => String(g).trim()).filter(Boolean);
@@ -1489,6 +1413,9 @@ async function handleToolCall(name, args = {}) {
     }
     if (Number.isFinite(Number(args.stickerSendProbability))) {
       patch.stickerSendProbability = Math.max(0, Math.min(100, Math.round(Number(args.stickerSendProbability))));
+    }
+    if (Number.isFinite(Number(args.customStickerPriority))) {
+      patch.customStickerPriority = Math.max(0, Math.min(100, Math.round(Number(args.customStickerPriority))));
     }
     if (Number.isInteger(args.proactiveIntervalMin) && args.proactiveIntervalMin >= 10 && args.proactiveIntervalMin <= 1440) {
       patch.proactiveIntervalMin = args.proactiveIntervalMin;
@@ -1565,14 +1492,15 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "qq_memory_distill_now") {
-    const cfg = loadConfig();
-    if (!isMemoryDistillReady(cfg)) {
-      return { ok: false, reason: "deepseek_not_ready", message: "请先在设置中勾选「使用 DeepSeek API 后台整理长期记忆」并确认 API 可用，或在 QQ 私聊发 /整理记忆 触发主模型整理。" };
+    try {
+      return await callGatewayIpc("/distill", { force: args.force !== false }, 150000);
+    } catch (err) {
+      return {
+        ok: false,
+        reason: "gateway_ipc_unavailable",
+        message: `无法连接网关触发主模型记忆整理（${err?.message || err}），请确认 Hepcat 网关正在运行。`,
+      };
     }
-    return await runMemoryDistillCycle(cfg, {
-      selfId: String(cfg.botQQ || ""),
-      force: args.force !== false,
-    });
   }
 
   if (name === "qq_memory_relation_save") {
@@ -1628,8 +1556,12 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "qq_memory_maintain") {
-    const cfg = loadConfig();
-    return await runMemoryMaintenanceCycle(cfg, { force: Boolean(args.force) });
+    try {
+      return await callGatewayIpc("/maintain", { force: Boolean(args.force) }, 150000);
+    } catch {
+      const cfg = loadConfig();
+      return await runMemoryMaintenanceCycle(cfg, { force: Boolean(args.force) });
+    }
   }
 
   if (name === "qq_persona_wall_overview") {
@@ -1647,7 +1579,7 @@ async function handleToolCall(name, args = {}) {
       groupNames: args.groupNames || {},
     });
     if (!detail) return { ok: false, message: "没有找到这个人" };
-    const avatars = await buildAvatarMap([String(args.qq || "")]);
+    const avatars = args.includeAvatars !== false ? await buildAvatarMap([String(args.qq || "")]) : {};
     return { ok: true, ...detail, avatars };
   }
 
@@ -1680,6 +1612,43 @@ async function handleToolCall(name, args = {}) {
   }
 
   throw new Error(`Unknown tool: ${name}`);
+}
+
+function callGatewayIpc(endpointPath, body = {}, timeoutMs = 150000) {
+  return new Promise((resolve, reject) => {
+    const sockPath = path.join(os.tmpdir(), "hepcat-gateway-ipc.sock");
+    const payload = JSON.stringify(body || {});
+    const req = http.request(
+      {
+        socketPath: sockPath,
+        path: endpointPath,
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(payload),
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8").trim();
+          try {
+            resolve(text ? JSON.parse(text) : { ok: false, reason: "empty_response" });
+          } catch (err) {
+            reject(new Error(`Invalid IPC JSON (${res.statusCode}): ${text.slice(0, 120)}`));
+          }
+        });
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error("主模型整理超时，请稍后再试"));
+    });
+    req.on("error", reject);
+    req.write(payload);
+    req.end();
+  });
 }
 
 function stripHeavyFieldsForText(value) {

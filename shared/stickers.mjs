@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { getDataDir } from "./config.mjs";
+import { getDataDir, loadConfig } from "./config.mjs";
 import { sanitizeSingleLine } from "./md-to-plain.mjs";
 import { getDb } from "./memory.mjs";
 
@@ -357,17 +357,30 @@ export function pickStickerByTag(rawTag) {
     (b) => b.name.toLowerCase().includes(tagLower) || b.tags.toLowerCase().includes(tagLower),
   );
 
-  const primaryPool = [...customMatches, ...exactBuiltins, ...aliasBuiltins, ...substrBuiltins];
-  if (primaryPool.length > 0) {
+  const dedupByUrl = (arr) => {
     const seen = new Set();
-    const dedup = primaryPool.filter((item) => {
+    return arr.filter((item) => {
       if (!item?.url || seen.has(item.url)) return false;
       seen.add(item.url);
       return true;
     });
-    if (dedup.length > 0) {
-      return dedup[Math.floor(Math.random() * dedup.length)];
-    }
+  };
+  const customPool = dedupByUrl(customMatches);
+  const builtinPool = dedupByUrl([...exactBuiltins, ...aliasBuiltins, ...substrBuiltins]);
+
+  // 1. Honor customStickerPriority (0..100) when both custom & built-in pools match
+  if (customPool.length > 0 && builtinPool.length > 0) {
+    const cfg = loadConfig();
+    const rawPri = Number(cfg?.customStickerPriority);
+    const customPri = Number.isFinite(rawPri) ? Math.max(0, Math.min(100, rawPri)) : 65;
+    const chosenPool = Math.random() * 100 < customPri ? customPool : builtinPool;
+    return chosenPool[Math.floor(Math.random() * chosenPool.length)];
+  }
+  if (customPool.length > 0) {
+    return customPool[Math.floor(Math.random() * customPool.length)];
+  }
+  if (builtinPool.length > 0) {
+    return builtinPool[Math.floor(Math.random() * builtinPool.length)];
   }
 
   // 2. Fuzzy alias match (e.g. "很好奇" -> "好奇", "有点委屈" -> "委屈")

@@ -115,16 +115,84 @@ export async function setGroupKick(conn, { groupId, userId, rejectAddRequest = f
   });
 }
 
-export function buildMessageSegments({ text, replyToMessageId, atUserId }) {
+const CODE_SPAN_RE = /(```[\s\S]*?```|`[^`\n]+`)/g;
+const INLINE_MENTION_RE = /\[CQ:at,qq=([1-9]\d{4,14})(?:,[^\]]*)?\]|(?<![A-Za-z0-9._%+/\-])@([1-9]\d{4,14})(?![0-9A-Za-z_]|\.[A-Za-z0-9])/gi;
+
+function pushTextSegment(segments, text) {
+  if (!text) return;
+  const last = segments[segments.length - 1];
+  if (last && last.type === "text") {
+    last.data.text += text;
+  } else {
+    segments.push({ type: "text", data: { text } });
+  }
+}
+
+export function parseTextWithMentions(rawText) {
+  const s = String(rawText ?? "");
+  if (!s) return [];
+  const segments = [];
+  const parts = s.split(CODE_SPAN_RE);
+  for (let i = 0; i < parts.length; i++) {
+    const chunk = parts[i];
+    if (!chunk) continue;
+    if (i % 2 === 1) {
+      pushTextSegment(segments, chunk);
+      continue;
+    }
+    let lastIndex = 0;
+    INLINE_MENTION_RE.lastIndex = 0;
+    let m;
+    while ((m = INLINE_MENTION_RE.exec(chunk)) !== null) {
+      if (m.index > lastIndex) {
+        pushTextSegment(segments, chunk.slice(lastIndex, m.index));
+      }
+      const qq = m[1] || m[2];
+      segments.push({ type: "at", data: { qq } });
+      const endIdx = m.index + m[0].length;
+      const nextChar = chunk.slice(endIdx, endIdx + 1);
+      if (nextChar && !/[\s\p{P}\p{S}]/u.test(nextChar)) {
+        pushTextSegment(segments, " ");
+      }
+      lastIndex = endIdx;
+    }
+    if (lastIndex < chunk.length) {
+      pushTextSegment(segments, chunk.slice(lastIndex));
+    }
+  }
+  return segments;
+}
+
+export function buildMessageSegments({ text, replyToMessageId, atUserId, parseMentions = false }) {
   const segments = [];
   if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== "") {
     segments.push({ type: "reply", data: { id: String(replyToMessageId).trim() } });
   }
-  if (atUserId !== undefined && atUserId !== null && String(atUserId).trim() !== "") {
-    segments.push({ type: "at", data: { qq: String(atUserId).trim() } });
-    segments.push({ type: "text", data: { text: " " } });
+  const bodyText = String(text ?? "");
+  const bodySegments = parseMentions
+    ? parseTextWithMentions(bodyText)
+    : [{ type: "text", data: { text: bodyText } }];
+  const cleanAt = atUserId !== undefined && atUserId !== null ? String(atUserId).trim() : "";
+  if (cleanAt !== "") {
+    const first = bodySegments[0];
+    const alreadyLeadingAt = Boolean(first && first.type === "at" && String(first.data?.qq || "") === cleanAt);
+    if (!alreadyLeadingAt) {
+      segments.push({ type: "at", data: { qq: cleanAt } });
+      if (!first || first.type !== "text" || !/^\s/.test(first.data?.text || "")) {
+        pushTextSegment(segments, " ");
+      }
+    }
   }
-  segments.push({ type: "text", data: { text: String(text || "") } });
+  for (const seg of bodySegments) {
+    if (seg.type === "text") {
+      pushTextSegment(segments, seg.data.text);
+    } else {
+      segments.push(seg);
+    }
+  }
+  if (segments.length === 0) {
+    segments.push({ type: "text", data: { text: "" } });
+  }
   return segments;
 }
 

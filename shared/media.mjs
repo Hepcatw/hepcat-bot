@@ -74,7 +74,8 @@ async function downscaleImageIfLarge(filePath) {
     }
     try { if (fs.existsSync(outPath)) fs.unlinkSync(outPath); } catch {}
   } catch {
-    // Already small or converter unavailable -> keep original untouched
+    // Already small or converter unavailable -> clean up any partial output & keep original untouched
+    try { if (fs.existsSync(outPath)) fs.unlinkSync(outPath); } catch {}
   }
   return filePath;
 }
@@ -126,10 +127,13 @@ async function streamResponseToTempFile(res, destDir, prefix, maxBytes, ext) {
   const tmpPath = path.join(destDir, `${prefix}-${Date.now()}-${crypto.randomBytes(4).toString("hex")}.part`);
   const hash = crypto.createHash("md5");
   const ws = fs.createWriteStream(tmpPath);
+  let writeErr = null;
+  ws.on("error", (err) => { writeErr = err; });
   let total = 0;
   const reader = res.body.getReader();
   try {
     while (true) {
+      if (writeErr) throw writeErr;
       const { done, value } = await reader.read();
       if (done) break;
       if (value && value.byteLength > 0) {
@@ -141,10 +145,16 @@ async function streamResponseToTempFile(res, destDir, prefix, maxBytes, ext) {
         const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
         hash.update(buf);
         if (!ws.write(buf)) {
-          await new Promise((resolve) => ws.once("drain", resolve));
+          await new Promise((resolve, reject) => {
+            const onErr = (err) => { ws.off("drain", onDrain); reject(err); };
+            const onDrain = () => { ws.off("error", onErr); resolve(); };
+            ws.once("error", onErr);
+            ws.once("drain", onDrain);
+          });
         }
       }
     }
+    if (writeErr) throw writeErr;
     await new Promise((resolve, reject) => {
       ws.end((err) => (err ? reject(err) : resolve()));
     });
@@ -204,9 +214,11 @@ export async function downloadInboundImages(images, conn, maxCount = 3) {
     let url = String(img?.url || "").trim();
     const file = String(img?.file || "").trim();
 
-    // If local file path already exists on disk, copy it into media dir
+    // If local file path already exists on disk, copy it into media dir (respecting MAX_BYTES)
     if (!url && file && fs.existsSync(file)) {
       try {
+        const st = fs.statSync(file);
+        if (!st.isFile() || st.size === 0 || st.size > MAX_BYTES) continue;
         const ext = guessExt("", file);
         const hash = crypto.createHash("md5").update(file + Date.now()).digest("hex").slice(0, 10);
         const dest = path.join(dir, `img-${Date.now()}-${hash}${ext}`);
@@ -224,6 +236,8 @@ export async function downloadInboundImages(images, conn, maxCount = 3) {
         if (info?.url && /^https?:\/\//i.test(info.url)) {
           url = info.url;
         } else if (info?.file && fs.existsSync(info.file)) {
+          const st = fs.statSync(info.file);
+          if (!st.isFile() || st.size === 0 || st.size > MAX_BYTES) continue;
           const ext = guessExt("", info.file);
           const hash = crypto.createHash("md5").update(info.file + Date.now()).digest("hex").slice(0, 10);
           const dest = path.join(dir, `img-${Date.now()}-${hash}${ext}`);

@@ -1,9 +1,6 @@
 // Zero-main-LLM-token utilities:
 // 1. Free Open-Meteo weather forecast (no API key needed)
-// 2. DeepSeek-powered smart group chime-in filter & owner thinking-tier router
-
-import { callAuxChatCompletion, isAuxApiReady, parseFirstJsonObject } from "./openai-compat.mjs";
-import { ensureLocalAuditProxy } from "./safety-guard.mjs";
+// 2. Local rule-based owner thinking-tier router (zero external model calls)
 
 const WEATHER_CODE_ZH = {
   0: "晴朗 ☀️",
@@ -94,59 +91,6 @@ export async function fetchOpenMeteoWeather(cityName = "北京") {
     clearTimeout(timer);
   }
 }
-
-export function isDeepSeekFilterReady(cfg = {}) {
-  return isAuxApiReady(cfg);
-}
-
-const CHIME_SYSTEM_PROMPT = [
-  "你是一个 QQ 群聊插话路由器。群里没人直接 @ 机器人，请你判断机器人此时自然插一句嘴是否合适。",
-  "只在以下情况返回 chimeIn=true：有人聊到有趣话题/抛梗/提问求助/聊到科技AI游戏二次元/氛围活跃且适合接一句吐槽或捧场。",
-  "以下情况必须返回 chimeIn=false：纯表情/水群刷屏/别人在一对一聊私事或吵架/无意义短词(如哈哈、嗯、？、1)。",
-  '只输出纯 JSON：{"chimeIn": true/false, "reason": "简短理由"}',
-].join("\n");
-
-export async function shouldChimeInWithDeepSeek(messagesText, cfg = {}) {
-  if (!isDeepSeekFilterReady(cfg)) {
-    return { checked: false, chimeIn: true, reason: "deepseek_not_ready" };
-  }
-  const text = String(messagesText || "").trim();
-  if (!text) return { checked: false, chimeIn: false, error: false, reason: "empty" };
-
-  try {
-    const data = await callAuxChatCompletion({
-      cfg,
-      messages: [
-        { role: "system", content: CHIME_SYSTEM_PROMPT },
-        { role: "user", content: text.slice(0, 800) },
-      ],
-      temperature: 0.1,
-      maxTokens: 48,
-      timeoutMs: 8000,
-      source: "chime_filter",
-      ensureLocalProxy: ensureLocalAuditProxy,
-    });
-    const raw = String(data?.choices?.[0]?.message?.content || "").trim();
-    const parsed = parseFirstJsonObject(raw);
-    if (!parsed) throw new Error(`Malformed chime JSON: ${raw.slice(0, 60)}`);
-    return {
-      checked: true,
-      chimeIn: Boolean(parsed?.chimeIn),
-      error: false,
-      reason: String(parsed?.reason || ""),
-    };
-  } catch (err) {
-    return { checked: false, chimeIn: false, error: true, reason: `error: ${err?.message || err}` };
-  }
-}
-
-const THINKING_ROUTER_SYSTEM_PROMPT = [
-  "你是主人私聊AI助手的思考档位路由器。根据最近对话、引用内容和当前消息，为本轮回复选择最合适的思考档位：",
-  "- low：日常闲聊、撒娇斗嘴、开玩笑、发图吐槽、画图请求、纯情绪回应、简短寒暄、简单手机操作（如看电量/截屏）。",
-  "- medium：一般技术讨论、方案对比、总结整理、多步查资料、轻度改配置或中等复杂度分析。",
-  "- high：写/改代码、修bug、排障查日志、深度审查方案或代码漏洞、复杂架构设计、多文件改动、以及上一轮正在做高难技术任务时主人发的简短继续/执行指令（如“开搞”“改吧”“继续”“行”“试试看”）。",
-  '只输出纯 JSON：{"tier":"low"|"medium"|"high","reason":"10字内理由"}',
-].join("\n");
 
 const HARD_TECH_FILE_RE = /(?:```|\/(?:opt|root|etc|mnt|var|usr|home|tmp|data|sdcard)\/[^\s]+|\b[\w.-]+\.(?:mjs|cjs|js|ts|tsx|jsx|py|sh|json|sql|ya?ml|toml|conf|ini|go|rs|java|cpp|c|h|md|css|html|vue|svelte|log)\b)/i;
 const HARD_TECH_ACTION_RE = /(?:(?:写|改|修|重构|优化|审查|评审|排查|调试|分析|设计|实现|加个|加上|新增|删掉|移除|检查|补上|重写).{0,8}(?:代码|脚本|函数|接口|插件|网关|路由|配置|bug|报错|错误|异常|日志|逻辑|方案|功能|命令|架构|内存|sql|数据库|正则|提示词|钩子|hook|acp|api)|(?:查|看|翻).{0,6}(?:日志|报错|源码|代码|进程|端口|内存|配置|堆栈|trace)|(?:推|push|同步|发).{0,6}(?:github|release|tag|仓库|git)|(?:高档位|切(?:成|到|换)?\s*high|开(?:成|到)?\s*high|深度思考|仔细想想|认真分析)|\b(?:git\s+(?:push|pull|commit|diff|status|merge|rebase)|npm\s+|pnpm\s+|node\s+|systemctl|docker|phonectl|curl\s+-|grep\s+-|traceback|stack\s*trace|failed_precondition|econnrefused|syntaxerror|typeerror|referenceerror)\b)/i;
@@ -245,67 +189,15 @@ export async function classifyThinkingTier(
     }
   }
 
-  // 3. Ambiguous / context-dependent -> DeepSeek semantic router
-  if (!isDeepSeekFilterReady(cfg)) {
-    return { tier: fallbackTier, source: "fallback:no_deepseek", reason: "deepseek_not_ready", elapsedMs: Date.now() - startedAt };
+  // 3. Local rule-only fallback (no external model calls)
+  if (prevTier === "high" && CONTINUATION_HINT_RE.test(cleanUser)) {
+    return { tier: "high", source: "rule:high_continuation", reason: "continue_high_task", elapsedMs: Date.now() - startedAt };
   }
-
-  const model = String(cfg.safetyAuditModel || "deepseek-chat").trim() || "deepseek-chat";
-  const sections = [];
-  if (isWorkMode) sections.push("[模式] 工作模式（偏重技术与执行）");
-  if (prevTier) sections.push(`[上轮档位] ${prevTier}`);
-  if (recentContext) sections.push(`[最近对话]\n${String(recentContext).slice(0, 420)}`);
-  if (cleanQuoted) sections.push(`[引用消息]\n${cleanQuoted.slice(0, 180)}`);
-  const userDesc = cleanUser
-    ? `${cleanUser.slice(0, 320)}${hasImages ? " (附带图片)" : ""}`
-    : (hasImages ? "(仅发送图片，无文字)" : String(userText || "").slice(0, 120));
-  sections.push(`[当前消息]\n${userDesc}`);
-
-  try {
-    const data = await callAuxChatCompletion({
-      cfg,
-      messages: [
-        { role: "system", content: THINKING_ROUTER_SYSTEM_PROMPT },
-        { role: "user", content: sections.join("\n") },
-      ],
-      temperature: 0,
-      maxTokens: 48,
-      timeoutMs: 3500,
-      source: "thinking_router",
-      ensureLocalProxy: ensureLocalAuditProxy,
-    });
-    const raw = String(data?.choices?.[0]?.message?.content || "").trim();
-    let tier = "";
-    let reason = "";
-    const parsed = parseFirstJsonObject(raw);
-    if (parsed) {
-      tier = normalizeTierValue(parsed?.tier);
-      reason = String(parsed?.reason || "").trim();
-    }
-    if (!tier) {
-      const wordMatch = raw.match(/\b(high|medium|low)\b/i);
-      if (wordMatch) tier = normalizeTierValue(wordMatch[1]);
-    }
-    if (!tier) {
-      return {
-        tier: prevTier === "high" || isWorkMode ? "medium" : "low",
-        source: "fallback:parse",
-        reason: `unparsed:${raw.slice(0, 30)}`,
-        elapsedMs: Date.now() - startedAt,
-      };
-    }
-    return {
-      tier,
-      source: `deepseek:${model}`,
-      reason: reason || "classified",
-      elapsedMs: Date.now() - startedAt,
-    };
-  } catch (err) {
-    return {
-      tier: prevTier === "high" || isWorkMode ? "medium" : "low",
-      source: "fallback:error",
-      reason: String(err?.message || err).slice(0, 40),
-      elapsedMs: Date.now() - startedAt,
-    };
-  }
+  const defaultTier = prevTier === "high" || isWorkMode ? "medium" : fallbackTier;
+  return {
+    tier: defaultTier,
+    source: "rule:default",
+    reason: isWorkMode ? "work_default" : (prevTier === "high" ? "post_high_medium" : "chat_default"),
+    elapsedMs: Date.now() - startedAt,
+  };
 }

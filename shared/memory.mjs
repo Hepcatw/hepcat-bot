@@ -236,24 +236,12 @@ export function getDb() {
     CREATE INDEX IF NOT EXISTS idx_token_usage_chat_ts ON token_usage(chat_key, ts DESC);
     CREATE INDEX IF NOT EXISTS idx_chat_log_key_time ON chat_log(chat_key, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_chat_log_key_id ON chat_log(chat_key, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_chat_log_sender_key ON chat_log(sender_id, chat_key, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_memories_scope_obs_access ON memories(scope, obsolete, last_accessed_at DESC);
-    CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
-      subject,
-      content,
-      content='memories',
-      content_rowid='id',
-      tokenize='unicode61'
-    );
-    CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
-      INSERT INTO memories_fts(rowid, subject, content) VALUES (new.id, new.subject, new.content);
-    END;
-    CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
-      INSERT INTO memories_fts(memories_fts, rowid, subject, content) VALUES('delete', old.id, old.subject, old.content);
-    END;
-    CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
-      INSERT INTO memories_fts(memories_fts, rowid, subject, content) VALUES('delete', old.id, old.subject, old.content);
-      INSERT INTO memories_fts(rowid, subject, content) VALUES (new.id, new.subject, new.content);
-    END;
+    DROP TRIGGER IF EXISTS memories_ai;
+    DROP TRIGGER IF EXISTS memories_ad;
+    DROP TRIGGER IF EXISTS memories_au;
+    DROP TABLE IF EXISTS memories_fts;
   `);
 
   ensureColumn(db, "chat_sessions", "turn_count", "INTEGER NOT NULL DEFAULT 0");
@@ -1651,10 +1639,14 @@ export function updateMemoryContent(id, content) {
   const row = db.prepare("SELECT id, content, history_json FROM memories WHERE id = ?").get(numId);
   if (!row) return { ok: false, id: numId, error: `Memory not found: ${numId}` };
   const now = Date.now();
-  const prevBase = stripLeadingMemoryTs(row.content || "");
+  const prevRaw = String(row.content || "");
+  const prevBase = stripLeadingMemoryTs(prevRaw);
+  const leadingTsMatch = prevRaw.match(/^(\[\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?\]\s*)/);
+  const nextHasTs = /^\[\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2})?\]\s*/.test(cleanContent);
+  const finalContent = (!nextHasTs && leadingTsMatch) ? `${leadingTsMatch[1]}${cleanContent}` : cleanContent;
   const hist = [...parseHistoryArr(row.history_json), ...(prevBase ? [{ at: now, content: prevBase }] : [])].slice(-10);
   db.prepare("UPDATE memories SET content = ?, embedding = NULL, last_accessed_at = ?, history_json = ? WHERE id = ?")
-    .run(cleanContent, now, JSON.stringify(hist), numId);
+    .run(finalContent, now, JSON.stringify(hist), numId);
   queueMicrotask(() => {
     embedMemoryRowById(numId).catch(() => {});
   });
@@ -1798,7 +1790,7 @@ export function listMemories({ scope = "", limit = 30, offset = 0, includeObsole
   return { total: totalRow?.cnt || 0, memories: rows.map((r) => enrichMemoryRow(r)) };
 }
 
-const BG_TOKEN_SOURCES = new Set(["memory_distill", "safety_audit", "chime_filter", "thinking_router", "diary", "morning_brief"]);
+const BG_TOKEN_SOURCES = new Set(["memory_distill", "memory_maintain", "weekly_audit", "safety_audit", "chime_filter", "thinking_router", "diary", "morning_brief"]);
 
 export function estimateTokensRough(text) {
   const s = String(text || "");
@@ -2951,7 +2943,7 @@ export function getMemoryEngineStats() {
   const recallLogs = db.prepare("SELECT COUNT(*) AS c FROM memory_recall_log").get()?.c || 0;
   let lastDistillAt = 0;
   try {
-    lastDistillAt = Number(db.prepare("SELECT MAX(last_run_at) AS m FROM distill_cursors").get()?.m) || 0;
+    lastDistillAt = Number(db.prepare("SELECT MAX(last_run_at) AS m FROM memory_distill_cursors").get()?.m) || 0;
   } catch {}
   let assocAt = 0;
   try { assocAt = Number(getAppMeta("assoc_rebuilt_at")) || 0; } catch {}
@@ -3240,23 +3232,146 @@ export function getPersonaNotes(qq, { limit = 20, offset = 0 } = {}) {
 export function getPersonaPerson(qq, { notesLimit = 20, notesOffset = 0, ownerQQ = undefined, groupNames = {} } = {}) {
   const id = String(qq || "").trim();
   if (!/^\d{5,15}$/.test(id)) return null;
-  const overview = getPersonaOverview({ ownerQQ, groupNames });
-  const person = overview.find((p) => p.qq === id);
-  if (!person) return null;
   const db = getDb();
+  const now = Date.now();
+  const cfg = loadConfig();
+  const resolvedOwner = ownerQQ !== undefined ? String(ownerQQ || "").trim() : String(cfg?.ownerQQ || "").trim();
+  const botQQ = String(cfg?.botQQ || "").trim();
+  if (botQQ && id === botQQ) return null;
+  const gNames = groupNames && typeof groupNames === "object" ? groupNames : {};
+  const noMemSet = getNoMemoryUserSet();
+
+  const profRow = db.prepare("SELECT * FROM user_profiles WHERE user_id = ?").get(id);
+  const memSummary = db.prepare(`
+    SELECT MAX(about_name) AS last_name,
+           SUM(CASE WHEN obsolete = 0 THEN 1 ELSE 0 END) AS live_cnt,
+           SUM(CASE WHEN obsolete = 1 THEN 1 ELSE 0 END) AS old_cnt,
+           COUNT(*) AS total_cnt,
+           MAX(COALESCE(NULLIF(said_at, 0), created_at)) AS last_at
+    FROM memories
+    WHERE about_qq = ? AND source != 'diary'
+  `).get(id);
+  const chatRows = db.prepare(`
+    SELECT chat_key,
+           COUNT(*) AS cnt,
+           MAX(created_at) AS last_at,
+           MAX(CASE WHEN sender_name != '' AND sender_name != sender_id THEN sender_name ELSE '' END) AS last_name
+    FROM chat_log
+    WHERE sender_id = ?
+    GROUP BY chat_key
+  `).all(id);
+
+  const hasMem = Number(memSummary?.total_cnt) > 0;
+  const hasChat = chatRows.length > 0;
+  const hasNoMem = noMemSet.has(id);
+
+  const directRelRows = db.prepare(
+    "SELECT * FROM memory_relations WHERE obsolete = 0 AND (subj_qq = ? OR obj_qq = ?) ORDER BY id DESC LIMIT 300",
+  ).all(id, id);
+
+  if (!profRow && !hasMem && !hasChat && !hasNoMem && directRelRows.length === 0) {
+    return null;
+  }
+
+  const enriched = profRow ? enrichProfileRow(profRow, now, resolvedOwner) : null;
+  const groupSet = new Set();
+  const addGroup = (gid) => {
+    const cleanGid = String(gid || "").trim();
+    if (/^\d{5,15}$/.test(cleanGid)) groupSet.add(cleanGid);
+  };
+
+  let interactions = 0;
+  let lastInteraction = 0;
+  let lastActive = Number(profRow?.updated_at) || 0;
+  let nickname = String(profRow?.nickname || "");
+  if (!nickname && memSummary?.last_name) nickname = String(memSummary.last_name);
+  lastActive = Math.max(lastActive, Number(memSummary?.last_at) || 0);
+
+  for (const r of chatRows) {
+    const cnt = Number(r.cnt) || 0;
+    const la = Number(r.last_at) || 0;
+    interactions += cnt;
+    lastInteraction = Math.max(lastInteraction, la);
+    lastActive = Math.max(lastActive, la);
+    if (!nickname && r.last_name) nickname = String(r.last_name);
+    const ck = String(r.chat_key || "");
+    if (ck.startsWith("group:")) addGroup(ck.slice(6));
+  }
+
+  const memScopeRows = db.prepare(
+    "SELECT DISTINCT scope FROM memories WHERE about_qq = ? AND scope LIKE 'group:%'",
+  ).all(id);
+  for (const r of memScopeRows) {
+    addGroup(String(r.scope || "").slice(6));
+  }
+  for (const r of directRelRows) {
+    if (!nickname) {
+      if (String(r.subj_qq || "") === id && r.subj_name) nickname = String(r.subj_name);
+      else if (String(r.obj_qq || "") === id && r.obj_name) nickname = String(r.obj_name);
+    }
+    if (String(r.chat_key || "").startsWith("group:")) addGroup(String(r.chat_key).slice(6));
+  }
+
+  const notes = Number(memSummary?.live_cnt) || 0;
+  const ageDays = lastInteraction ? Math.max(0, (now - lastInteraction) / 86400_000) : 999;
+  const closeness = Math.round((
+    Math.log2(1 + interactions) * 4 +
+    (lastInteraction ? 2 / (1 + ageDays / 7) : 0) +
+    Math.min(6, notes * 0.25)
+  ) * 100) / 100;
+
+  const person = {
+    user_id: id,
+    qq: id,
+    nickname,
+    name: nickname,
+    alias: String(profRow?.alias || ""),
+    style: String(profRow?.style || ""),
+    persona: String(profRow?.persona || ""),
+    handle: String(profRow?.handle || ""),
+    relationship: String(profRow?.relationship || ""),
+    impression: String(profRow?.impression || ""),
+    text: String(profRow?.impression || ""),
+    birthday: enriched?.birthday || "",
+    birthdayToday: Boolean(enriched?.birthdayToday),
+    like_status: String(profRow?.like_status || ""),
+    tags: enriched?.tags || [],
+    ownerFields: enriched?.ownerFields || [],
+    is_automated: Number(profRow?.is_automated) ? 1 : 0,
+    affinity: enriched ? enriched.affinity : DEFAULT_AFFINITY,
+    affinityLabel: enriched ? enriched.affinityLabel : affinityLabel(DEFAULT_AFFINITY),
+    affinityEvents: enriched ? enriched.affinityEvents : [],
+    notes,
+    notesTotal: Number(memSummary?.total_cnt) || 0,
+    notesOld: Number(memSummary?.old_cnt) || 0,
+    interactions,
+    lastActive,
+    lastInteraction,
+    closeness,
+    updated_at: Number(profRow?.updated_at) || 0,
+    hasRelations: directRelRows.length > 0,
+    noMemory: hasNoMem,
+    isOwner: Boolean(resolvedOwner && id === resolvedOwner),
+    groups: [...groupSet].map((gid) => ({ id: gid, name: String(gNames[gid] || gid) })),
+  };
+
   const notesPage = getPersonaNotes(id, { limit: notesLimit, offset: notesOffset });
   const names = [person.nickname, person.alias].filter(Boolean);
-  const allRels = db.prepare("SELECT * FROM memory_relations WHERE obsolete = 0 ORDER BY id DESC LIMIT 300").all();
-  const relations = allRels
-    .filter((r) =>
-      String(r.subj_qq || "") === id ||
-      String(r.obj_qq || "") === id ||
-      (names.length > 0 && (names.includes(r.subj_name) || names.includes(r.obj_name))),
-    )
+  const relMap = new Map(directRelRows.map((r) => [r.id, r]));
+  if (names.length > 0) {
+    const ph = names.map(() => "?").join(", ");
+    const nameRelRows = db.prepare(
+      `SELECT * FROM memory_relations WHERE obsolete = 0 AND (subj_name IN (${ph}) OR obj_name IN (${ph})) ORDER BY id DESC LIMIT 100`,
+    ).all(...names, ...names);
+    for (const r of nameRelRows) relMap.set(r.id, r);
+  }
+  const relations = [...relMap.values()]
+    .sort((a, b) => Number(b.id || 0) - Number(a.id || 0))
     .map((r) => ({
       ...r,
       text: `${r.subj_name} ${r.pred} ${r.obj_name}`,
     }));
+  if (relations.length > 0) person.hasRelations = true;
   const privateImpression = getChatImpression(`private:${id}`);
   const privateSession = getChatSession(`private:${id}`);
   return {

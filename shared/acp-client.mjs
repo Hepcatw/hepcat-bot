@@ -530,7 +530,9 @@ export class AcpClient {
   }
 
   async closeSession(sessionId) {
-    if (!sessionId || !this.initialized) return;
+    if (!sessionId) return;
+    this.sessionModels.delete(sessionId);
+    if (!this.initialized) return;
     try {
       await this._sendRequest("session/close", { sessionId }, 5000);
     } catch {}

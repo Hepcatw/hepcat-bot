@@ -8,6 +8,7 @@ import http from "node:http";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
+import { getDataDir } from "../shared/config.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, "..");
@@ -64,14 +65,25 @@ function isAuthorizedRequest(req) {
 }
 
 const WEB_APP_SHIM = `
+window.__HEPCAT_WEB_MODE__ = true;
+const __NO_INLINE_AVATAR_TOOLS__ = new Set([
+  "qq_get_status",
+  "qq_open_panel",
+  "qq_persona_wall_overview",
+  "qq_persona_wall_person",
+  "qq_chat_history",
+]);
 class App {
   constructor() { this.onhostcontextchanged = null; }
   async connect() { return true; }
   async callServerTool({ name, arguments: args = {} }) {
+    const finalArgs = __NO_INLINE_AVATAR_TOOLS__.has(name) && args.includeAvatars === undefined
+      ? { ...args, includeAvatars: false }
+      : args;
     const resp = await fetch("/api/tool", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, arguments: args }),
+      body: JSON.stringify({ name, arguments: finalArgs }),
     });
     if (!resp.ok) {
       throw new Error("HTTP " + resp.status);
@@ -163,7 +175,8 @@ class McpBridge {
 
   async callTool(name, args = {}) {
     await this.ensureStarted();
-    return this.request("tools/call", { name, arguments: args }, 30000);
+    const timeoutMs = (name === "qq_memory_distill_now" || name === "qq_memory_maintain") ? 180000 : 30000;
+    return this.request("tools/call", { name, arguments: args }, timeoutMs);
   }
 }
 
@@ -193,6 +206,70 @@ function readJsonBody(req) {
   });
 }
 
+const AVATAR_TTL_MS = 24 * 3600 * 1000;
+
+async function serveCachedAvatar(res, kind, rawId) {
+  const id = String(rawId || "").trim();
+  if (!/^\d{5,15}$/.test(id)) {
+    res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Invalid ID");
+    return;
+  }
+  const dir = path.join(getDataDir(), "avatars");
+  const filePath = path.join(dir, kind === "group" ? `group_${id}.jpg` : `${id}.jpg`);
+  const now = Date.now();
+  try {
+    if (fs.existsSync(filePath)) {
+      const st = fs.statSync(filePath);
+      if (st.size > 100 && now - st.mtimeMs < AVATAR_TTL_MS) {
+        const buf = fs.readFileSync(filePath);
+        res.writeHead(200, {
+          "Content-Type": "image/jpeg",
+          "Cache-Control": "public, max-age=86400",
+        });
+        res.end(buf);
+        return;
+      }
+    }
+  } catch {}
+
+  const remoteUrl = kind === "group"
+    ? `https://p.qlogo.cn/gh/${id}/${id}/100/`
+    : `https://q1.qlogo.cn/g?b=qq&nk=${id}&s=100`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 3500);
+  try {
+    const upstream = await fetch(remoteUrl, { signal: ctrl.signal });
+    if (!upstream.ok) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    const arrBuf = await upstream.arrayBuffer();
+    if (arrBuf.byteLength < 100 || arrBuf.byteLength > 200 * 1024) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    const buf = Buffer.from(arrBuf);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(filePath, buf);
+    } catch {}
+    const ct = (upstream.headers.get("content-type") || "image/jpeg").split(";")[0].trim();
+    res.writeHead(200, {
+      "Content-Type": ct,
+      "Cache-Control": "public, max-age=86400",
+    });
+    res.end(buf);
+  } catch {
+    res.writeHead(404);
+    res.end();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", `http://${HOST}:${PORT}`);
   if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
@@ -207,6 +284,29 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === "GET") {
+    const userAvatarMatch = url.pathname.match(/^\/api\/avatar\/user\/(\d{5,15})$/);
+    if (userAvatarMatch) {
+      if (!isSameOriginRequest(req) || !isAuthorizedRequest(req)) {
+        res.writeHead(403);
+        res.end();
+        return;
+      }
+      await serveCachedAvatar(res, "user", userAvatarMatch[1]);
+      return;
+    }
+    const groupAvatarMatch = url.pathname.match(/^\/api\/avatar\/group\/(\d{5,15})$/);
+    if (groupAvatarMatch) {
+      if (!isSameOriginRequest(req) || !isAuthorizedRequest(req)) {
+        res.writeHead(403);
+        res.end();
+        return;
+      }
+      await serveCachedAvatar(res, "group", groupAvatarMatch[1]);
+      return;
+    }
+  }
+
   if (req.method === "POST" && url.pathname === "/api/tool") {
     if (!isSameOriginRequest(req) || !isAuthorizedRequest(req)) {
       res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
@@ -216,8 +316,12 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       const result = await bridge.callTool(String(body?.name || ""), body?.arguments || {});
+      // Avoid sending duplicate JSON string in `content` when `structuredContent` is already present (cuts HTTP payload by ~50%)
+      const wireResult = result && !result.isError && result.structuredContent && typeof result.structuredContent === "object"
+        ? { structuredContent: result.structuredContent }
+        : result;
       res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify(result));
+      res.end(JSON.stringify(wireResult));
     } catch (err) {
       res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
       res.end(JSON.stringify({ isError: true, content: [{ type: "text", text: err?.message || String(err) }] }));

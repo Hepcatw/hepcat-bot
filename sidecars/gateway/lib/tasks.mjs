@@ -1,21 +1,28 @@
 // Periodic background tasks (proactive chat, memory distill, weekly cleanup).
-import { loadConfig } from "../../../shared/config.mjs";
+import os from "node:os";
+import { loadConfig, resolveModelId } from "../../../shared/config.mjs";
 import {
   DISTILL_SYSTEM_PROMPT,
   extractDistillJson,
-  isMemoryDistillReady,
+  isTransientUpstreamReply,
   runMemoryDistillCycle,
   runMemoryMaintenanceCycle,
 } from "../../../shared/memory-distiller.mjs";
 import { getCatWorkspaceDir } from "../../../shared/workspace.mjs";
 import {
   buildMemoryAssoc,
+  estimateTokensRough,
+  getAppMeta,
+  recordTokenUsage,
   runWeeklyChatLogClearIfDue,
+  setAppMeta,
   syncPendingMemoryEmbeddings,
 } from "../../../shared/memory.mjs";
 
 export function createScheduledTasks(ctx) {
   const {
+    execFileAsync,
+    resolveAgyBinary,
     getSelfId,
     getNextProactiveAt,
     setNextProactiveAt,
@@ -129,31 +136,107 @@ export function createScheduledTasks(ctx) {
   }
 
 
-  async function runDistillNow(cfg, { force = false } = {}) {
-    if (cfg.memoryDistillEnabled !== false) {
-      if (!isMemoryDistillReady(cfg)) {
-        return { ok: false, reason: "deepseek_not_ready", results: [] };
+  function resolveBgModels(cfg, tier = "low") {
+    const primary = `gemini-helium-${tier}`;
+    const fallback = resolveModelId({ ...cfg, thinkingLevel: tier });
+    return { primary, fallback: fallback && fallback !== primary ? fallback : "" };
+  }
+
+  function recordBgUsage(reply, { chatKey = "global", model = "", source = "memory_distill", promptText = "", startedAt = Date.now() }) {
+    try {
+      const u = reply?.usage;
+      const dur = Number(reply?.durationMs) || (Date.now() - startedAt);
+      const recordedModel = reply?.effectiveModel || model || "unknown";
+      if (u && u.totalTokens > 0) {
+        recordTokenUsage({
+          chatKey,
+          model: recordedModel,
+          backend: "acp",
+          source,
+          isSilent: false,
+          inputTokens: u.inputTokens,
+          cachedReadTokens: u.cachedReadTokens,
+          cachedWriteTokens: u.cachedWriteTokens,
+          outputTokens: u.outputTokens,
+          thoughtTokens: u.thoughtTokens,
+          totalTokens: u.totalTokens,
+          estimated: false,
+          durationMs: dur,
+        });
+      } else {
+        const estIn = estimateTokensRough(promptText);
+        const estOut = estimateTokensRough(reply?.text || "");
+        recordTokenUsage({
+          chatKey,
+          model: recordedModel,
+          backend: "acp",
+          source,
+          isSilent: false,
+          inputTokens: estIn,
+          outputTokens: estOut,
+          totalTokens: estIn + estOut,
+          estimated: true,
+          durationMs: dur,
+        });
       }
-      return await runMemoryDistillCycle(cfg, { selfId: getSelfId(), force, log });
+    } catch {}
+  }
+
+  async function runDistillNow(cfg, { force = false } = {}) {
+    if (!force && cfg.memoryDistillEnabled === false) {
+      return { ok: false, reason: "disabled", results: [] };
     }
 
-    // Unchecked DeepSeek => distill via main model in an isolated temporary ACP session (low tier)
+    // Distill strictly via the main ACP model in an isolated temporary low-tier session
     if (!isAcpBackend?.(cfg) || !getAcpClient) {
       return { ok: false, reason: "acp_not_ready", results: [] };
     }
     let tempSessionId = "";
     const acp = getAcpClient({ isOwnerPrivate: false });
-    const model = "gemini-helium-low";
-    const customDistillFn = async (userPrompt, _chatKey, sysPrompt) => {
+    const { primary, fallback } = resolveBgModels(cfg, "low");
+    let activeModel = primary;
+    const ensureSession = async (modelToUse) => {
       if (!tempSessionId) {
         tempSessionId = await acp.createSession({
           cwd: getCatWorkspaceDir(),
           mcpServers: [],
-          model,
+          model: modelToUse,
         });
       }
+      return tempSessionId;
+    };
+    const customDistillFn = async (userPrompt, chatKey, sysPrompt) => {
       const prompt = `${sysPrompt || DISTILL_SYSTEM_PROMPT}\n\n${userPrompt}`;
-      const reply = await acp.prompt(tempSessionId, prompt, { timeoutMs: 90000, model });
+      const startedAt = Date.now();
+      let reply;
+      try {
+        const sid = await ensureSession(activeModel);
+        reply = await acp.prompt(sid, prompt, { timeoutMs: 90000, model: activeModel });
+        if ((reply?.modelSwitchFailed || isTransientUpstreamReply(reply?.text)) && fallback && activeModel !== fallback) {
+          log(`Self-distill model ${activeModel} unavailable/switched-failed, falling back to ${fallback}`);
+          activeModel = fallback;
+          reply = await acp.prompt(sid, prompt, { timeoutMs: 90000, model: activeModel });
+        }
+      } catch (err) {
+        if (fallback && activeModel !== fallback) {
+          log(`Self-distill failed on ${activeModel} (${err?.message || err}), retrying on ${fallback}`);
+          activeModel = fallback;
+          if (tempSessionId && cleanupOldConversation) {
+            cleanupOldConversation(tempSessionId).catch(() => {});
+            tempSessionId = "";
+          }
+          const sid = await ensureSession(activeModel);
+          reply = await acp.prompt(sid, prompt, { timeoutMs: 90000, model: activeModel });
+        } else {
+          throw err;
+        }
+      }
+      recordBgUsage(reply, { chatKey: chatKey || "global", model: activeModel, source: "memory_distill", promptText: prompt, startedAt });
+      if (reply?.timedOut) {
+        const err = new Error("Self-distill ACP turn timed out");
+        err.code = "DISTILL_QUOTA_OR_TRANSIENT";
+        throw err;
+      }
       return extractDistillJson(reply?.text || "");
     };
     try {
@@ -164,6 +247,45 @@ export function createScheduledTasks(ctx) {
         customDistillFn,
         sourceLabel: "self-distill",
       });
+    } finally {
+      if (tempSessionId && cleanupOldConversation) {
+        cleanupOldConversation(tempSessionId).catch(() => {});
+      }
+    }
+  }
+
+  async function runMaintenanceNow(cfg, { force = false } = {}) {
+    let tempSessionId = "";
+    let customAbstractFn = null;
+    if (isAcpBackend?.(cfg) && getAcpClient) {
+      const acp = getAcpClient({ isOwnerPrivate: false });
+      const { primary, fallback } = resolveBgModels(cfg, "low");
+      let activeModel = primary;
+      customAbstractFn = async (userPrompt, sysPrompt) => {
+        const fullPrompt = `${sysPrompt}\n\n${userPrompt}`;
+        const startedAt = Date.now();
+        if (!tempSessionId) {
+          tempSessionId = await acp.createSession({
+            cwd: getCatWorkspaceDir(),
+            mcpServers: [],
+            model: activeModel,
+          });
+        }
+        let reply = await acp.prompt(tempSessionId, fullPrompt, { timeoutMs: 60000, model: activeModel });
+        if ((reply?.modelSwitchFailed || isTransientUpstreamReply(reply?.text)) && fallback && activeModel !== fallback) {
+          activeModel = fallback;
+          reply = await acp.prompt(tempSessionId, fullPrompt, { timeoutMs: 60000, model: activeModel });
+        }
+        recordBgUsage(reply, { chatKey: "global", model: activeModel, source: "memory_maintain", promptText: fullPrompt, startedAt });
+        const txt = String(reply?.text || "").trim();
+        if (reply?.timedOut || isTransientUpstreamReply(txt)) {
+          throw new Error(`Transient ACP error during memory maintenance: ${txt.slice(0, 120) || "timeout"}`);
+        }
+        return txt;
+      };
+    }
+    try {
+      return await runMemoryMaintenanceCycle(cfg, { force, log, customAbstractFn });
     } finally {
       if (tempSessionId && cleanupOldConversation) {
         cleanupOldConversation(tempSessionId).catch(() => {});
@@ -198,7 +320,7 @@ export function createScheduledTasks(ctx) {
       await runDistillNow(cfg, { force: false });
       if (cfg.memoryCompressEnabled) {
         try {
-          const maint = await runMemoryMaintenanceCycle(cfg, { force: false, log });
+          const maint = await runMaintenanceNow(cfg, { force: false });
           if (maint?.ran && (maint.crystallized > 0 || maint.compressed > 0 || maint.merged > 0)) {
             log(`Memory maintenance: crystallized=${maint.crystallized}, compressed=${maint.compressed}, merged=${maint.merged}`);
           }
@@ -214,6 +336,32 @@ export function createScheduledTasks(ctx) {
   }
 
 
+  let agyCleanRunning = false;
+
+  async function checkWeeklyAgyConversationClean() {
+    if (agyCleanRunning || typeof execFileAsync !== "function" || typeof resolveAgyBinary !== "function") return;
+    const now = new Date();
+    // Run at most once every 7 days
+    const lastCleanAt = Number(getAppMeta("last_agy_conv_clean_at")) || 0;
+    if (lastCleanAt && Date.now() - lastCleanAt < 7 * 86400_000) return;
+    agyCleanRunning = true;
+    try {
+      const env = { ...process.env, HOME: os.homedir(), PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin" };
+      const { stdout, stderr } = await execFileAsync(
+        resolveAgyBinary(),
+        ["conversations", "clean", "--older-than", "7d", "--keep-recent", "20", "--yes"],
+        { timeout: 60000, env },
+      );
+      setAppMeta("last_agy_conv_clean_at", String(Date.now()));
+      const summary = String(stdout || stderr || "").replace(/\s+/g, " ").trim().slice(0, 160);
+      log(`Weekly agy conversation cleanup done: ${summary || "ok"}`);
+    } catch (err) {
+      log("Weekly agy conversation cleanup error:", err?.message || String(err));
+    } finally {
+      agyCleanRunning = false;
+    }
+  }
+
   function checkWeeklyChatLogClearTick() {
     try {
       const cfg = loadConfig();
@@ -224,6 +372,7 @@ export function createScheduledTasks(ctx) {
     } catch (err) {
       log("Weekly chat log clear error:", err?.message || String(err));
     }
+    checkWeeklyAgyConversationClean().catch(() => {});
   }
 
   function startScheduledTasks() {
@@ -240,6 +389,7 @@ export function createScheduledTasks(ctx) {
   return {
     isQuietHour,
     runDistillNow,
+    runMaintenanceNow,
     checkProactiveTick,
     checkMemoryDistillTick,
     checkWeeklyChatLogClearTick,

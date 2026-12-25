@@ -25,11 +25,12 @@
   - **群聊降噪**：未 @ 机器人时自动剥离图片占位符，减少无关视觉与上下文干扰。
 - **主人私聊工作/聊天双模式、分会话模型与自动思考档位路由**：
   - **`/切换`（`/switch`）**：在主人私聊中一键切换 **日常聊天模式** 与 **独立工作模式**（独立会话与队列，并行互不阻塞，工作模式回复自动带 `[工作]` 前缀，`/reset` 仅重置当前模式）；支持 `/tasks` 实时查看运行状态。
-  - **分会话模型切换与简写别名**：支持 `/model helium`、`/model neon`、`/model hydrogen`、`/model carbon`、`/model opus`、`/model sonnet` 等简写为**当前会话单独指定模型**，支持 `/model default` 恢复全局、`/model global <模型>` 修改全局默认。
-  - **思考档位自动路由 & 当轮点名切档**：启用 `autoThinkingRouter` 后，主人私聊会先走零延迟规则快通道，模糊消息再调用可选的 DeepSeek / OpenAI 兼容接口自动选 `low` / `medium` / `high`；消息里直接点名（如“用 xhigh 档位检查一下”）可直接切到 `low` / `medium` / `high` / `xhigh`。
-- **SQLite FTS5 长期记忆 v2、后台蒸馏器 & 周额度重置前自动整理**：
-  - 使用 Node.js 内置 `node:sqlite` + FTS5 进行长期记忆与群友档案存储检索（仓库默认不内置 ONNX 依赖与向量模型，如需本地语义检索可自行放置 `onnxruntime-node` 与 `bge-small-zh-v1.5` 模型文件至 `HEPCAT_DATA_DIR/models` 后自动启用）。
-  - **记忆蒸馏器 v2（[shared/memory-distiller.mjs](./shared/memory-distiller.mjs) & [shared/memory-v2-helpers.mjs](./shared/memory-v2-helpers.mjs)）**：支持对机器人实际在场的对话进行低成本后台提炼、去重合并与分级留存（保护永久记忆 T0），并与上下文注入（`context-prompt.mjs`）联动。
+  - **分会话模型切换与简写别名**：支持 `/model helium`、`/model neon`、`/model hydrogen`、`/model carbon`、`/model opus`、`/model sonnet` 等简写为**当前会话单独指定模型**，支持 `/model default` 恢复全局、`/model global <模型>`（或 `/model 全局 <模型>`）修改全局默认。
+  - **思考档位自动路由 & 当轮点名切档**：启用 `autoThinkingRouter` 后，主人私聊全量走本地零延迟规则引擎（已彻底移除外包 DeepSeek / OpenAI 兼容模型依赖）自动选 `low` / `medium` / `high`；消息里直接点名（如“用 xhigh 档位检查一下”）可直接切到 `low` / `medium` / `high` / `xhigh`。
+  - **本地智能群聊插话引擎（[sidecars/gateway/lib/chime-engine.mjs](./sidecars/gateway/lib/chime-engine.mjs)）**：零额外模型调用，结合对话跟进窗口、自定义插话关键词（支持在控制台实时编辑）、群热度评分与随机概率控制插话频率，防刷屏且不会在冷启动时死锁。
+- **SQLite 长期记忆 v2、后台蒸馏器 & 周额度重置前自动整理**：
+  - 使用 Node.js 内置 `node:sqlite`（JS BM25 + 可选本地 ONNX 向量检索，已移除冗余 FTS5 写放大触发器并优化群友档案复合索引）进行长期记忆与群友档案存储检索（仓库默认不内置 ONNX 依赖与向量模型，如需本地语义检索可自行放置 `onnxruntime-node` 与 `bge-small-zh-v1.5` 模型文件至 `HEPCAT_DATA_DIR/models` 后自动启用）。
+  - **记忆蒸馏器 v2（[shared/memory-distiller.mjs](./shared/memory-distiller.mjs) & [shared/memory-v2-helpers.mjs](./shared/memory-v2-helpers.mjs)）**：通过网关本地 Unix Socket IPC 复用常驻 ACP 进程（不再依赖外部模型 API），支持控制台一键触发「现在整理一次」与「运行老化维护」，低成本后台提炼、去重合并与分级留存（保护永久记忆 T0）。
   - **周额度重置前自动整理（[sidecars/gateway/lib/weekly-audit.mjs](./sidecars/gateway/lib/weekly-audit.mjs)）**：在 Gemini 周额度重置前 2 小时内自动开启独立临时 ACP 会话（`gemini-helium-medium`），去重合并低价值与过期记忆，并保护永久记忆（T0）。
 - **实用斜杠指令、B 站工具与 Web 控制面板（`http://127.0.0.1:8091`）**：
   - 主人常用指令：`/help`、`/status`、`/tasks`、`/切换`、`/model`、`/think`、`/额度`（自动中文化并转换北京时间重置提示）、`/token`（群聊仅统计本群）、`/上下文`、`/收图`（二步确认收表情包）、`/天气`、`/记忆`、`/档案`、`/加白`、`/退白`、`/监控`、`/重启` 等。
@@ -180,7 +181,7 @@ node sidecars/gateway/gateway.mjs
    - **网关与账号**：OneBot HTTP / WS 地址与 Token（或直接填写 SnowLuma 配置目录自动识别）、机器人 QQ、主人 QQ
    - **群聊与权限**：加入白名单群号（默认关闭“允许所有群”）
    - **人设卡片**：新增或选择启用的人设卡
-   - **模型与回复**：默认模型、是否开启 `autoThinkingRouter` 与可选的 DeepSeek / OpenAI 兼容 API
+   - **模型与回复**：默认模型、是否开启 `autoThinkingRouter`、群聊插话关键词与表情包优先概率
 3. 确认消息与日志正常后，关闭试运行（`Dry Run`）即可正式开聊。
 
 ### 四、跨平台注意事项

@@ -311,7 +311,40 @@ async function findSnowLumaPids(rootDir) {
       return [];
     }
   }
-  return [];
+  // Linux / Android chroot: inspect /proc directly (matches both `node /opt/snowluma/index.mjs` and `cd /opt/snowluma && node ./index.mjs`)
+  const pids = [];
+  const normRoot = rootDir ? path.resolve(rootDir).replace(/\/+$/, "").toLowerCase() : "";
+  try {
+    for (const ent of fs.readdirSync("/proc")) {
+      if (!/^\d+$/.test(ent)) continue;
+      const pid = Number(ent);
+      if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) continue;
+      try {
+        const rawCmd = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8");
+        if (!rawCmd) continue;
+        const args = rawCmd.split("\0").filter(Boolean);
+        if (args.length === 0) continue;
+        const bin = path.basename(args[0]).toLowerCase();
+        if (!bin.startsWith("node")) continue;
+        const cmdJoined = args.join(" ").toLowerCase();
+        const directHit = cmdJoined.includes("snowluma/index.mjs")
+          || (normRoot && cmdJoined.includes(`${normRoot}/index.mjs`));
+        if (directHit) {
+          pids.push(pid);
+          continue;
+        }
+        const hasIndexArg = args.some((a) => /(?:^|\/)index\.mjs$/i.test(a));
+        if (hasIndexArg) {
+          let cwd = "";
+          try { cwd = fs.readlinkSync(`/proc/${pid}/cwd`).replace(/\/+$/, "").toLowerCase(); } catch {}
+          if ((normRoot && cwd === normRoot) || cwd.endsWith("/snowluma")) {
+            pids.push(pid);
+          }
+        }
+      } catch {}
+    }
+  } catch {}
+  return pids;
 }
 
 export async function startSnowLuma(cfg = {}) {

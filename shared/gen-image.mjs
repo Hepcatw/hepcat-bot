@@ -4,11 +4,11 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
+import { loadConfig, resolveOneBotConnection } from "./config.mjs";
 
 dns.setDefaultResultOrder("ipv4first");
 
 const CONFIG_PATH = "/root/.hepcat-bot/data/image-gen.json";
-const BOT_CONFIG_PATH = "/root/.hepcat-bot/data/bot-config.json";
 const OUT_DIR = "/tmp/hepcat-media";
 
 export function loadImageGenConfig() {
@@ -88,9 +88,9 @@ export async function generateImage(prompt, opts = {}) {
 }
 
 export async function sendImageToQQ(filePath, { userId, groupId } = {}) {
-  const botCfg = JSON.parse(fs.readFileSync(BOT_CONFIG_PATH, "utf8"));
-  const baseUrl = String(botCfg.onebotHttpUrl || "http://127.0.0.1:3002").replace(/\/+$/, "");
-  const token = String(botCfg.onebotHttpToken || "");
+  const conn = resolveOneBotConnection(loadConfig());
+  const baseUrl = String(conn.httpUrl || "http://127.0.0.1:3002").replace(/\/+$/, "");
+  const token = String(conn.httpToken || "");
   const b64 = fs.readFileSync(filePath).toString("base64");
   const endpoint = groupId ? `${baseUrl}/send_group_msg` : `${baseUrl}/send_private_msg`;
   const payload = groupId
@@ -104,6 +104,7 @@ export async function sendImageToQQ(filePath, { userId, groupId } = {}) {
     method: "POST",
     headers,
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(30000),
   });
   const json = await res.json();
   if (!res.ok || json.status !== "ok") {
@@ -113,9 +114,9 @@ export async function sendImageToQQ(filePath, { userId, groupId } = {}) {
 }
 
 export async function sendTextToQQ(text, { userId, groupId } = {}) {
-  const botCfg = JSON.parse(fs.readFileSync(BOT_CONFIG_PATH, "utf8"));
-  const baseUrl = String(botCfg.onebotHttpUrl || "http://127.0.0.1:3002").replace(/\/+$/, "");
-  const token = String(botCfg.onebotHttpToken || "");
+  const conn = resolveOneBotConnection(loadConfig());
+  const baseUrl = String(conn.httpUrl || "http://127.0.0.1:3002").replace(/\/+$/, "");
+  const token = String(conn.httpToken || "");
   const endpoint = groupId ? `${baseUrl}/send_group_msg` : `${baseUrl}/send_private_msg`;
   const payload = groupId
     ? { group_id: Number(groupId), message: [{ type: "text", data: { text: String(text) } }] }

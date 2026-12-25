@@ -101,7 +101,7 @@ export function sameFact(a, b) {
   return similarity(a, b) >= 0.6 && !conflicting(a, b);
 }
 
-const SENSITIVE_SECRET_RE = /密码|口令|验证码|token|api.?key|secret|身份证|银行卡/i;
+const SENSITIVE_SECRET_RE = /密码|口令|验证码|api.?key|secret|(?:access|refresh|auth|bot|api|bearer)[_\s-]*token|\btoken\s*[:=]\s*\S+|\bsk-[a-zA-Z0-9_-]{16,}|\bghp_[a-zA-Z0-9]{20,}|身份证|银行卡/i;
 
 export function hasSensitiveSecret(text) {
   return SENSITIVE_SECRET_RE.test(String(text || ""));
@@ -189,17 +189,20 @@ export function parsePeriod(text, now = Date.now()) {
     .map((s) => s.trim())
     .filter(Boolean);
   if (!parts.length || parts.length > 2) return null;
-  const bareMonth = (s) => /^(去年|今年|上个月|上月|本月|这个月|\d{4}-\d{1,2})(?:\d{1,2}月)?$/.test(s);
+  const bareYear = (s) => /^(?:去年|今年|\d{4})$/.test(s);
+  const bareMonth = (s) => /^(?:上个月|上月|本月|这个月|\d{4}-\d{1,2}|(?:去年|今年)\d{1,2}月)$/.test(s);
   const dayEnd = (ms) => new Date(new Date(ms).getFullYear(), new Date(ms).getMonth(), new Date(ms).getDate() + 1).getTime() - 1;
   const monthEnd = (ms) => new Date(new Date(ms).getFullYear(), new Date(ms).getMonth() + 1, 1).getTime() - 1;
+  const yearEnd = (ms) => new Date(new Date(ms).getFullYear() + 1, 0, 1).getTime() - 1;
+  const resolveEnd = (raw, ms) => (bareYear(raw) ? yearEnd(ms) : (bareMonth(raw) ? monthEnd(ms) : dayEnd(ms)));
   const start = parseValidityDateToMs(parts[0], now, false);
   if (!start) return null;
   if (parts.length === 1) {
-    return { start, end: bareMonth(parts[0]) ? monthEnd(start) : dayEnd(start) };
+    return { start, end: resolveEnd(parts[0], start) };
   }
   const end = parseValidityDateToMs(parts[1], now, true);
   if (!end || end < start) return null;
-  return { start, end: bareMonth(parts[1]) ? monthEnd(end) : dayEnd(end) };
+  return { start, end: resolveEnd(parts[1], end) };
 }
 
 export function pastWindow(query, now = Date.now()) {

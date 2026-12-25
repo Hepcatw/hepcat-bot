@@ -1,0 +1,371 @@
+// Pure local 0-token group chime-in & follow-up gating engine.
+// Replaces external-model chime filters with cooldowns, message-spacing,
+// filler/repeat/automated-bot vetoes, reply-to-bot tracking, and topic interest scoring.
+
+import { DEFAULT_CHIME_KEYWORDS } from "../../../shared/config.mjs";
+
+export const FOLLOW_UP_WINDOW_MS = 3 * 60 * 1000;
+export const CHIME_COOLDOWN_MS = 20 * 60 * 1000;
+export const CHIME_AFTER_BOT_SPOKE_MS = 5 * 60 * 1000;
+export const CHIME_NO_REPLY_BACKOFF_MS = 6 * 60 * 1000;
+export const CHIME_WINDOW_MS = 2 * 60 * 60 * 1000;
+export const CHIME_MAX_PER_WINDOW = 2;
+export const CHIME_MIN_HUMAN_MSGS_SINCE_BOT = 5;
+const LIVELY_WINDOW_MS = 3 * 60 * 1000;
+const LIVELY_MIN_RECENT_MSGS = 6;
+const MAX_TRACKED_MSG_IDS = 120;
+
+// Compile & cache dynamic keyword regex from user-editable comma/space-separated string.
+// Short ASCII words (<=4 chars like AI/GPT/bug/GPU/CPU/iOS/LOL/cos) get word boundaries.
+let cachedKeywordsRaw = null;
+let cachedKeywordsRe = null;
+
+function escapeRegexLiteral(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function compileChimeKeywordsRegex(rawKeywords) {
+  const raw = rawKeywords === undefined || rawKeywords === null
+    ? DEFAULT_CHIME_KEYWORDS
+    : String(rawKeywords);
+  if (raw === cachedKeywordsRaw) return cachedKeywordsRe;
+
+  const tokens = [...new Set(
+    raw
+      .split(/[,，、;\n\r\t]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0 && s.length <= 40),
+  )];
+
+  if (tokens.length === 0) {
+    cachedKeywordsRaw = raw;
+    cachedKeywordsRe = null;
+    return null;
+  }
+
+  const parts = tokens.map((tok) => {
+    const esc = escapeRegexLiteral(tok);
+    return /^[a-z0-9]{1,4}$/i.test(tok) ? `\\b${esc}\\b` : esc;
+  });
+
+  try {
+    cachedKeywordsRe = new RegExp(`(?:${parts.join("|")})`, "i");
+  } catch {
+    cachedKeywordsRe = null;
+  }
+  cachedKeywordsRaw = raw;
+  return cachedKeywordsRe;
+}
+
+// Question, debate, or banter cues
+const QUESTION_BANTER_RE = /[?？]|怎么(?:办|回事|弄|搞|样|了)|为(?:什|啥)么|为啥|谁懂|有没有|求推荐|推荐一下|咋回事|离谱|笑死|绷不住|逆天|抽象|居然|竟然|真的假的|卧槽|我靠|绝了|太难了|救命|破防|锐评|评价一下|怎么看|是不是/i;
+
+// Pure short filler / low-value water messages
+const LOW_VALUE_FILLER_RE = /^(?:哈+|呵+|嘿+|嘻+|嗯+|哦+|噢+|喔+|啊+|呀+|唉+|哎+|诶+|好|好的|好哒|好耶|行|可以|收到|明白|了解|知道了|ok|okay|yes|no|nice|good|cool|wow|草|艹|典|孝|急|乐|麻|赢|寄|润|6+|233+|88+|1|0|\+1|确实|的确|同意|附议|有道理|牛|牛逼|nb|强|厉害|绝|真假|真的吗|是吗|对|对的|不对|没有|没|有|在|在吗|在的|来了|走了|睡了|早|早安|晚安|拜拜|再见|谢了|谢谢|辛苦了|加油|冲|笑死|无语|服了|行吧|算了|随便|不知道|不清楚|等等|稍等)$/i;
+
+// Dead-end acknowledgments for follow-up (keeps conversational continuations like "真的吗?" / "然后呢" / "为什么")
+const FOLLOW_UP_DEAD_END_RE = /^(?:哈+|呵+|嘿+|嘻+|嗯+|哦+|噢+|喔+|啊+|好|好的|好哒|好耶|行|行吧|可以|收到|明白|了解|知道了|ok|okay|nice|good|草|艹|6+|233+|88+|1|\+1|确实|的确|同意|牛|牛逼|nb|强|厉害|谢了|谢谢|辛苦了|拜拜|再见|睡了|早|早安|晚安|算了|随便)$/i;
+
+function stripForQualityCheck(raw) {
+  return String(raw || "")
+    .replace(/\[(?:图片|视频|语音|文件|表情|商城表情|动画表情|合并转发)(?::[^\]]*)?\]/g, " ")
+    .replace(/@\d{5,15}\b/g, " ")
+    .replace(/[\s~～!！?？.。…·,，、'"“”‘’()（）\[\]【】<>《》\-—_]+/g, "")
+    .trim();
+}
+
+export function isLowValueFillerText(text) {
+  const clean = stripForQualityCheck(text);
+  if (!clean) return true;
+  return LOW_VALUE_FILLER_RE.test(clean);
+}
+
+export function isFollowUpDeadEndText(text) {
+  const raw = String(text || "").trim();
+  if (/[?？]/.test(raw)) return false;
+  const clean = stripForQualityCheck(raw);
+  if (!clean) return true;
+  return FOLLOW_UP_DEAD_END_RE.test(clean);
+}
+
+function getShanghaiHour(ms = Date.now()) {
+  const h = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    hour: "2-digit",
+    hour12: false,
+  }).format(new Date(ms));
+  const n = Number(h);
+  return Number.isFinite(n) ? (n % 24) : new Date(ms).getHours();
+}
+
+function isOnlyMentioningOthers(items, selfId) {
+  const selfStr = String(selfId || "").trim();
+  return items.every((m) => {
+    const t = String(m.text || "");
+    const mentions = [...t.matchAll(/@(\d{5,15})\b/g)].map((x) => x[1]);
+    return mentions.length > 0 && (!selfStr || !mentions.includes(selfStr));
+  });
+}
+
+function isRepeatPlusOneChain(items) {
+  if (items.length < 2) return false;
+  const nonEmpty = items
+    .map((m) => ({ senderId: String(m.senderId || ""), text: String(m.text || "").trim() }))
+    .filter((m) => m.text);
+  if (nonEmpty.length < 2) return false;
+  const lastText = nonEmpty[nonEmpty.length - 1].text;
+  if (lastText.length > 40) return false;
+  const tailSenders = new Set();
+  let tailCount = 0;
+  for (let i = nonEmpty.length - 1; i >= 0; i--) {
+    if (nonEmpty[i].text !== lastText) break;
+    tailCount += 1;
+    if (nonEmpty[i].senderId) tailSenders.add(nonEmpty[i].senderId);
+  }
+  return tailCount >= 2 && tailSenders.size >= 2;
+}
+
+function addBoundedId(map, groupId, msgId) {
+  const gid = String(groupId || "").trim();
+  const mid = String(msgId || "").trim();
+  if (!gid || !mid) return;
+  let set = map.get(gid);
+  if (!set) {
+    set = new Set();
+    map.set(gid, set);
+  }
+  set.add(mid);
+  if (set.size > MAX_TRACKED_MSG_IDS) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+}
+
+export function createGroupChimeEngine({
+  getSelfId = () => "",
+  getUserProfile = () => null,
+  isNoiseOnlyMessage = () => false,
+  nowFn = () => Date.now(),
+  randomFn = () => Math.random(),
+} = {}) {
+  const groupState = new Map(); // groupId -> activity/cooldown state
+  const recentBotMsgIds = new Map(); // groupId -> Set<messageId>
+  const recentHumanMsgIds = new Map(); // groupId -> Set<messageId>
+
+  function ensureState(groupId) {
+    const gid = String(groupId || "");
+    let s = groupState.get(gid);
+    if (!s) {
+      // Cold-start friendly: start with 3 so a lively group only needs 2 more messages post-restart,
+      // without needing a prior @mention to unlock chime-in.
+      s = {
+        humanMsgsSinceBot: Math.max(0, CHIME_MIN_HUMAN_MSGS_SINCE_BOT - 2),
+        recentMsgTimestamps: [],
+        lastBotSpokeAt: 0,
+        lastChimeSuccessAt: 0,
+        lastChimeAttemptAt: 0,
+        chimeSuccessTimestamps: [],
+      };
+      groupState.set(gid, s);
+    }
+    return s;
+  }
+
+  function recordBotMessageIds(groupId, messageIds = []) {
+    for (const id of messageIds || []) {
+      addBoundedId(recentBotMsgIds, groupId, id);
+    }
+  }
+
+  function recordInboundGroupMessage(groupId, { messageId = "", senderId = "", isAutomated = false } = {}) {
+    const gid = String(groupId || "");
+    if (!gid) return;
+    if (messageId) addBoundedId(recentHumanMsgIds, gid, messageId);
+    if (isAutomated) return;
+    const s = ensureState(gid);
+    const now = nowFn();
+    s.humanMsgsSinceBot += 1;
+    s.recentMsgTimestamps.push(now);
+    const cutoff = now - LIVELY_WINDOW_MS;
+    while (s.recentMsgTimestamps.length > 0 && s.recentMsgTimestamps[0] < cutoff) {
+      s.recentMsgTimestamps.shift();
+    }
+    if (s.recentMsgTimestamps.length > 60) {
+      s.recentMsgTimestamps.splice(0, s.recentMsgTimestamps.length - 60);
+    }
+  }
+
+  function isReplyToBot(groupId, replyToId) {
+    const mid = String(replyToId || "").trim();
+    if (!mid) return false;
+    return Boolean(recentBotMsgIds.get(String(groupId || ""))?.has(mid));
+  }
+
+  function isReplyToOtherHuman(groupId, replyToId) {
+    const mid = String(replyToId || "").trim();
+    if (!mid) return false;
+    if (isReplyToBot(groupId, mid)) return false;
+    return Boolean(recentHumanMsgIds.get(String(groupId || ""))?.has(mid));
+  }
+
+  function recordChimeAttempt(groupId) {
+    const s = ensureState(groupId);
+    s.lastChimeAttemptAt = nowFn();
+  }
+
+  function recordBotGroupSpoke(groupId, { isChimeIn = false, messageIds = [] } = {}) {
+    const s = ensureState(groupId);
+    const now = nowFn();
+    s.humanMsgsSinceBot = 0;
+    s.lastBotSpokeAt = now;
+    if (isChimeIn) {
+      s.lastChimeSuccessAt = now;
+      s.chimeSuccessTimestamps.push(now);
+      const cutoff = now - CHIME_WINDOW_MS;
+      s.chimeSuccessTimestamps = s.chimeSuccessTimestamps.filter((ts) => ts >= cutoff);
+    }
+    if (messageIds.length > 0) {
+      recordBotMessageIds(groupId, messageIds);
+    }
+  }
+
+  function resetGroup(groupId) {
+    groupState.delete(String(groupId || ""));
+  }
+
+  function isAllAutomatedSenders(items) {
+    if (!items.length) return true;
+    return items.every((m) => {
+      try {
+        return Boolean(getUserProfile(m.senderId)?.is_automated);
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  function evaluateFollowUp(groupId, items) {
+    if (!items || items.length === 0) return { allow: false, reason: "empty" };
+    if (isAllAutomatedSenders(items)) return { allow: false, reason: "automated_bot" };
+    if (isOnlyMentioningOthers(items, getSelfId())) return { allow: false, reason: "mentioning_others" };
+    if (items.every((m) => m.replyToId && isReplyToOtherHuman(groupId, m.replyToId))) {
+      return { allow: false, reason: "replying_to_other_human" };
+    }
+    if (items.every((m) => isNoiseOnlyMessage(m.text) || isFollowUpDeadEndText(m.text))) {
+      return { allow: false, reason: "dead_end_filler" };
+    }
+    return { allow: true, reason: "ok" };
+  }
+
+  function evaluateChimeIn(groupId, items, cfg = {}) {
+    const baseProb = Math.max(0, Math.min(100, Number(cfg.groupChimeInProbability) || 0));
+    if (baseProb <= 0) return { allow: false, reason: "prob_zero" };
+    if (!items || items.length === 0) return { allow: false, reason: "empty" };
+
+    const s = ensureState(groupId);
+    const now = nowFn();
+    if (s.lastBotSpokeAt && now - s.lastBotSpokeAt < CHIME_AFTER_BOT_SPOKE_MS) {
+      return { allow: false, reason: "recent_bot_spoke" };
+    }
+    if (s.lastChimeSuccessAt && now - s.lastChimeSuccessAt < CHIME_COOLDOWN_MS) {
+      return { allow: false, reason: "chime_cooldown" };
+    }
+    if (s.lastChimeAttemptAt && now - s.lastChimeAttemptAt < CHIME_NO_REPLY_BACKOFF_MS) {
+      return { allow: false, reason: "no_reply_backoff" };
+    }
+    s.chimeSuccessTimestamps = s.chimeSuccessTimestamps.filter((ts) => now - ts < CHIME_WINDOW_MS);
+    if (s.chimeSuccessTimestamps.length >= CHIME_MAX_PER_WINDOW) {
+      return { allow: false, reason: "window_cap" };
+    }
+    if (s.humanMsgsSinceBot < CHIME_MIN_HUMAN_MSGS_SINCE_BOT) {
+      return { allow: false, reason: `too_few_msgs(${s.humanMsgsSinceBot}/${CHIME_MIN_HUMAN_MSGS_SINCE_BOT})` };
+    }
+
+    // Quality vetoes
+    if (isAllAutomatedSenders(items)) return { allow: false, reason: "automated_bot" };
+    if (isOnlyMentioningOthers(items, getSelfId())) return { allow: false, reason: "mentioning_others" };
+    if (isRepeatPlusOneChain(items)) return { allow: false, reason: "repeat_chain" };
+    if (items.every((m) => isNoiseOnlyMessage(m.text) || isLowValueFillerText(m.text))) {
+      return { allow: false, reason: "low_value_filler" };
+    }
+
+    const distinctSpeakers = new Set(items.map((m) => String(m.senderId || "")).filter(Boolean));
+    // Avoid barging into a single-speaker direct quote-reply to another human
+    if (distinctSpeakers.size === 1 && items.every((m) => m.replyToId && isReplyToOtherHuman(groupId, m.replyToId))) {
+      return { allow: false, reason: "private_quote_exchange" };
+    }
+
+    const combinedText = items.map((m) => String(m.text || "")).join("\n");
+    const cleanLen = stripForQualityCheck(combinedText).length;
+    const ownerQQ = String(cfg.ownerQQ || "").trim();
+
+    const interestRe = compileChimeKeywordsRegex(cfg.chimeKeywords);
+    const hitInterest = Boolean(interestRe && interestRe.test(combinedText));
+    const hitOwner = Boolean(
+      (ownerQQ && (items.some((m) => String(m.senderId) === ownerQQ) || combinedText.includes(`@${ownerQQ}`)))
+      || /老大/.test(combinedText),
+    );
+    const hitQuestionOrBanter = QUESTION_BANTER_RE.test(combinedText);
+
+    const recentCutoff = now - LIVELY_WINDOW_MS;
+    const recentCount = s.recentMsgTimestamps.filter((ts) => ts >= recentCutoff).length;
+    const hitLively = distinctSpeakers.size >= 2 || recentCount >= LIVELY_MIN_RECENT_MSGS;
+
+    if (cleanLen < 8 && !hitInterest && !hitOwner && !hitQuestionOrBanter) {
+      return { allow: false, reason: "too_short" };
+    }
+
+    let multiplier = 1.0;
+    const hints = [];
+    if (hitInterest) {
+      multiplier *= 3.0;
+      hints.push("聊到你擅长的AI/科技或感兴趣的话题");
+    }
+    if (hitOwner) {
+      multiplier *= 2.0;
+      hints.push("老大在群里说话/被提到");
+    }
+    if (hitQuestionOrBanter) {
+      multiplier *= 1.8;
+      hints.push("群友在提问或抛梗吐槽");
+    }
+    if (hitLively) {
+      multiplier *= 1.5;
+      hints.push("群里正在热闹讨论");
+    }
+    if (hints.length === 0) {
+      multiplier *= 0.5;
+    }
+
+    const shHour = getShanghaiHour(now);
+    if (shHour >= 2 && shHour < 7) {
+      multiplier *= 0.5;
+    }
+
+    const effectiveProb = Math.min(85, Number((baseProb * multiplier).toFixed(2)));
+    const roll = randomFn() * 100;
+    if (roll >= effectiveProb) {
+      return { allow: false, reason: `roll_miss(${roll.toFixed(1)}>=${effectiveProb})`, effectiveProb, multiplier };
+    }
+
+    return {
+      allow: true,
+      reason: "hit",
+      effectiveProb,
+      multiplier,
+      chimeHint: hints.slice(0, 2).join("；") || "群里正在闲聊，挑个有趣切入点简短插一句",
+    };
+  }
+
+  return {
+    recordBotMessageIds,
+    recordInboundGroupMessage,
+    isReplyToBot,
+    isReplyToOtherHuman,
+    recordChimeAttempt,
+    recordBotGroupSpoke,
+    resetGroup,
+    evaluateFollowUp,
+    evaluateChimeIn,
+  };
+}
