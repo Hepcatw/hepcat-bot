@@ -85,6 +85,7 @@ export function buildDistillSystemPrompt(cfg = {}, {
     '仅输出合法纯JSON：{"facts":[{"op":"add","text":"小明爱吃辣","about":"小明","speaker":"12345","about_qq":"12345","status":"fact","importance":0.6,"tier":2,"said":"2026-12-20 21:15","quote":"原话"}],"people":[{"qq":"12345","style":{"text":"简短","speaker":"12345","quote":"原话"}}],"relations":[{"subj":"A","subj_qq":"","pred":"是","obj":"B","obj_qq":"","speaker":"12345","quote":"原话"}],"chat":{"vibe":"","topics":"","impression":""}}',
     "tier:0永久/3重要60d/2一般30d/5小事15d/1琐碎7d/4短暂1d，每批≤12条，importance 0.1~1.0。",
     "people 仅本批发言人(alias/style/persona/handle/like[喜欢|讨厌]，均须 text+speaker+quote，本人或主人说为据；生日勿入facts)；relations 写明确人际关系(非玩笑)。",
+    "群内其他AI机器人只允许记录归属关系（如“某bot主人是谁/谁养的”进relations或1条简短关系fact），严禁记录其他bot的日常发言、观点、吐槽、性格或画像。",
   );
   if (isGroupChat && allowGroupImpression) {
     lines.push('chat 仅群聊有稳定新认识时更新(vibe/topics/impression)；确认多日固定播报机器人则在 people 加 "automated":true。');
@@ -341,6 +342,29 @@ export function isDistillNoiseEntry(entry) {
   return false;
 }
 
+const OTHER_BOT_OWNERSHIP_RE = /(?:主人|养的|养了|养着|部署|开发|作者|归属|属于|谁家|所有者|的\s*(?:bot|机器人|AI|猫娘|小号)|(?:bot|机器人)\s*(?:是|叫))/i;
+const OTHER_BOT_REL_PRED_RE = /(?:主人|属于|归属|养|开发|部署|作者|机器人|bot|AI|创建|维护)/i;
+
+function isProfileMarkedAsOtherBot(profile) {
+  if (!profile) return false;
+  if (profile.is_automated) return true;
+  const rel = String(profile.relationship || "");
+  return /(?:^|\s|[,，/])(?:ai)?(?:机器人|bot)(?:$|\s|[,，/])/i.test(rel);
+}
+
+function isOtherBotTarget(qq, otherBotIds) {
+  const id = String(qq || "").trim();
+  if (!id || !/^\d{5,15}$/.test(id)) return false;
+  if (otherBotIds && otherBotIds.has(id)) return true;
+  try {
+    if (isProfileMarkedAsOtherBot(getUserProfile(id))) {
+      otherBotIds?.add(id);
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
 export function filterEntriesForDistill(entries = [], { isGroupChat = false, automatedIds = null } = {}) {
   if (!Array.isArray(entries) || entries.length === 0) return [];
   const autoSet = automatedIds instanceof Set ? automatedIds : new Set();
@@ -472,12 +496,28 @@ export async function distillChatKey(
     }
   }
 
-  // 0-token local noise filtering (drops water words, media-only, +1 echoes, known automated bots)
+  // 0-token local noise filtering (drops water words, media-only, +1 echoes, known automated/ignored bots)
   const automatedIds = new Set();
+  const otherBotIds = new Set();
+  if (Array.isArray(cfg?.ignoredBotIds)) {
+    for (const rawId of cfg.ignoredBotIds) {
+      const id = String(rawId || "").trim();
+      if (/^\d{5,15}$/.test(id)) {
+        automatedIds.add(id);
+        otherBotIds.add(id);
+      }
+    }
+  }
   for (const e of allHumanEntries) {
     if (/^\d{5,15}$/.test(e.sid)) {
       try {
-        if (getUserProfile(e.sid)?.is_automated) automatedIds.add(e.sid);
+        const prof = getUserProfile(e.sid);
+        if (prof?.is_automated) {
+          automatedIds.add(e.sid);
+          otherBotIds.add(e.sid);
+        } else if (isProfileMarkedAsOtherBot(prof)) {
+          otherBotIds.add(e.sid);
+        }
       } catch {}
     }
   }
@@ -687,6 +727,10 @@ export async function distillChatKey(
 
     if (!isOwnerPrivate && aboutQQ && ownerQQ && aboutQQ === ownerQQ) continue;
     if (aboutQQ && (isNoMemoryUser(aboutQQ) || isBlockedUser(aboutQQ))) continue;
+    if (isOtherBotTarget(aboutQQ, otherBotIds)) {
+      // Only allow short ownership/master relation facts for other AI bots; drop chatter/opinions
+      if (!OTHER_BOT_OWNERSHIP_RE.test(content) || content.length > 65) continue;
+    }
     if (isSelfMemoryCandidate({ scope: chatKey, subject: aboutName, content, aboutQQ, aboutName }, { selfId, cfg })) continue;
 
     const status = ["fact", "hearsay", "guess"].includes(String(x?.status || "")) ? String(x.status) : "fact";
@@ -811,6 +855,7 @@ export async function distillChatKey(
     if ((selfId && uid === String(selfId)) || (cfg?.botQQ && uid === String(cfg.botQQ).trim())) continue;
     if (!isOwnerPrivate && ownerQQ && uid === ownerQQ) continue;
     if (isNoMemoryUser(uid) || isBlockedUser(uid)) continue;
+    if (isOtherBotTarget(uid, otherBotIds)) continue;
     if (!participantIds.has(uid)) continue;
 
     const patch = { userId: uid };
@@ -850,6 +895,7 @@ export async function distillChatKey(
     if ((selfId && uid === String(selfId)) || (cfg?.botQQ && uid === String(cfg.botQQ).trim())) continue;
     if (!isOwnerPrivate && ownerQQ && uid === ownerQQ) continue;
     if (isNoMemoryUser(uid) || isBlockedUser(uid)) continue;
+    if (isOtherBotTarget(uid, otherBotIds)) continue;
     const impression = String(p?.impression || "").trim().slice(0, 80);
     const relationship = String(p?.relationship || "").trim().slice(0, 24);
     if (!impression && !relationship) continue;
@@ -875,6 +921,11 @@ export async function distillChatKey(
     const sQQ = String(rel?.subj_qq || "").trim();
     const oQQ = String(rel?.obj_qq || "").trim();
     if (!isOwnerPrivate && ownerQQ && (sQQ === ownerQQ || oQQ === ownerQQ)) continue;
+    if (isOtherBotTarget(sQQ, otherBotIds) || isOtherBotTarget(oQQ, otherBotIds)) {
+      if (!OTHER_BOT_REL_PRED_RE.test(pred) && !OTHER_BOT_OWNERSHIP_RE.test(`${subjName}${pred}${objName}`)) {
+        continue;
+      }
+    }
     if (looksLikeRuleMemory(`${subjName}${pred}${objName}`) && !isOwnerPrivate) continue;
     try {
       const saved = saveRelation({
