@@ -120,7 +120,7 @@ export function createScheduledTasks(ctx) {
           const mm = String(bjNow.getUTCMinutes()).padStart(2, "0");
           const hNum = bjNow.getUTCHours();
           const period = hNum < 6 ? "凌晨" : hNum < 9 ? "早上" : hNum < 12 ? "上午" : hNum < 14 ? "中午" : hNum < 18 ? "下午" : hNum < 20 ? "傍晚" : hNum < 23 ? "晚上" : "深夜";
-          lines.push(`- [PROACTIVE] 北京时间 ${hh}:${mm}（${period}）· 距老大上次发言 ${idleMin} 分钟`);
+          lines.push(`- [PROACTIVE] 北京时间 ${hh}:${mm}（${period}）· 距老大上次发言 ${idleMin} 分钟（结合时段/未完话题或记忆随口分享小事或轻量关心 1~2 句，禁机械早安晚安打卡；不宜打扰回 NO_REPLY）`);
           return { text: lines.join("\n"), seenLogIds };
         },
         {

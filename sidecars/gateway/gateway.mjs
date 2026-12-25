@@ -240,12 +240,15 @@ function triggerBackgroundDraw(drawSpec, targetType, targetId) {
     useRef = true;
     prompt = prompt.replace(/^ref\|/i, "").trim();
   }
-  if (!prompt) return;
+  if (!prompt || /^(?:英文画面描述|\.\.\.)$/.test(prompt)) return;
   const cliArgs = ["--bg", prompt];
   if (useRef) cliArgs.push("--ref", DEFAULT_DRAW_REF);
   cliArgs.push(targetType === "group" ? "--send-group" : "--send-private", String(targetId));
   try {
-    const child = spawn("/usr/local/bin/gen-image", cliArgs, { detached: true, stdio: "ignore" });
+    const child = spawn(process.execPath, ["/opt/hepcat-bot/shared/gen-image.mjs", ...cliArgs], { detached: true, stdio: "ignore" });
+    child.on("error", (err) => {
+      log("Background gen-image error:", err?.message || String(err));
+    });
     child.unref();
     log(`Triggered background draw (${targetType}:${targetId}, ref=${useRef}): ${prompt.slice(0, 80)}`);
   } catch (err) {
