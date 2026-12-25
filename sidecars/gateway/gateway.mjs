@@ -1591,10 +1591,15 @@ async function flushGroupBuffer(groupId) {
 
   const existingGroupSess = getChatSession(chatKey);
   const existingGroupCtx = existingGroupSess?.conversationId ? getTrackedChatContextTokens(chatKey) : 0;
-  // Isolate chime-in into an ephemeral session once main session grows >= 12k or >= 8 turns
-  // so NO_REPLY turns never pollute the main group history.
+  const existingGroupIdleMs = existingGroupSess?.lastActiveAt ? Math.max(0, Date.now() - existingGroupSess.lastActiveAt) : 0;
+  // Isolate chime-in into an ephemeral session ONLY when mathematically cheaper than riding the main KV cache:
+  // 1) Hot cache but very large context (>=45k): avoids ~5k+ cache-read tax & protects fat history from NO_REPLY.
+  // 2) Cold cache (>=45m idle, past Neon KV tail) with >=10k unrotated context: avoids full-price cold recompute.
   const isolateChimeIn = Boolean(
-    isChimeInTurn && existingGroupSess?.conversationId && (existingGroupCtx >= 12_000 || (existingGroupSess.turnCount || 0) >= 8),
+    isChimeInTurn && existingGroupSess?.conversationId && (
+      existingGroupCtx >= 45_000
+      || (existingGroupIdleMs >= 45 * 60 * 1000 && existingGroupCtx >= 10_000)
+    ),
   );
 
   activeGroupDispatches.add(groupId);

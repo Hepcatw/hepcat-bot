@@ -1,28 +1,29 @@
 // KV-cache-TTL-aware session rotation policy for group, owner casual private, and owner work chats.
+// Aligned with measured Gemini Neon KV cache retention (~15m solid hot, 30-45m long tail, 60m+ fully cold).
 
 // Owner casual private chat (non-work)
-export const PRIVATE_SOFT_MAX_TURNS = 30;
-export const PRIVATE_SOFT_TURN_IDLE_MS = 5 * 60 * 1000;
+export const PRIVATE_SOFT_MAX_TURNS = 80;
+export const PRIVATE_SOFT_TURN_IDLE_MS = 30 * 60 * 1000;
 export const PRIVATE_HARD_MAX_TURNS = 120;
-export const PRIVATE_CHAT_COLD_IDLE_MS = 15 * 60 * 1000;
-export const PRIVATE_CHAT_COLD_CTX_TOKENS = 30_000;
-export const PRIVATE_CHAT_COLD_MIN_TURNS = 12;
-export const PRIVATE_MAX_IDLE_MS = 2 * 3600 * 1000;
+export const PRIVATE_CHAT_COLD_IDLE_MS = 45 * 60 * 1000;
+export const PRIVATE_CHAT_COLD_CTX_TOKENS = 60_000;
+export const PRIVATE_CHAT_COLD_MIN_TURNS = 40;
+export const PRIVATE_MAX_IDLE_MS = 3 * 3600 * 1000;
 
 // Owner work mode (:work) — generous 256k threshold so deep coding tasks keep full global context
 export const PRIVATE_FAT_CTX_TOKENS = 256_000;
-export const PRIVATE_WORK_FAT_IDLE_MS = 15 * 60 * 1000;
+export const PRIVATE_WORK_FAT_IDLE_MS = 30 * 60 * 1000;
 
-// Group chat — aligned with measured ~10-15m KV cache TTL to eliminate O(N^2) trapezoid blowup
-export const GROUP_KV_COLD_IDLE_MS = 10 * 60 * 1000;
-export const GROUP_KV_COLD_MIN_TURNS = 4;
-export const GROUP_KV_COLD_CTX_TOKENS = 8_000;
-export const GROUP_SOFT_MAX_TURNS = 12;
-export const GROUP_SOFT_CTX_TOKENS = 15_000;
-export const GROUP_SOFT_IDLE_MS = 3 * 60 * 1000;
-export const GROUP_HARD_MAX_TURNS = 20;
-export const GROUP_HARD_CTX_TOKENS = 25_000;
-export const GROUP_MAX_IDLE_MS = 30 * 60 * 1000;
+// Group chat — protects hot Neon KV cache & conversational continuity while capping cold/fat blowup
+export const GROUP_KV_COLD_IDLE_MS = 45 * 60 * 1000;
+export const GROUP_KV_COLD_MIN_TURNS = 20;
+export const GROUP_KV_COLD_CTX_TOKENS = 30_000;
+export const GROUP_SOFT_MAX_TURNS = 50;
+export const GROUP_SOFT_CTX_TOKENS = 60_000;
+export const GROUP_SOFT_IDLE_MS = 30 * 60 * 1000;
+export const GROUP_HARD_MAX_TURNS = 100;
+export const GROUP_HARD_CTX_TOKENS = 100_000;
+export const GROUP_MAX_IDLE_MS = 90 * 60 * 1000;
 
 export function evaluateSessionRotation({
   chatKey = "",
@@ -44,7 +45,7 @@ export function evaluateSessionRotation({
 
   if (isOwnerPrivate) {
     const isWorkMode = String(chatKey || "").endsWith(":work");
-    if (idle > PRIVATE_MAX_IDLE_MS) return { shouldRotate: true, reason: "private_idle_2h" };
+    if (idle > PRIVATE_MAX_IDLE_MS) return { shouldRotate: true, reason: "private_idle_3h" };
     if (isWorkMode) {
       if (ctx >= PRIVATE_FAT_CTX_TOKENS && idle >= PRIVATE_WORK_FAT_IDLE_MS) {
         return { shouldRotate: true, reason: "private_work_fat_256k_idle" };
@@ -61,7 +62,7 @@ export function evaluateSessionRotation({
   }
 
   // Group / non-owner private
-  if (idle > GROUP_MAX_IDLE_MS) return { shouldRotate: true, reason: "group_idle_30m" };
+  if (idle > GROUP_MAX_IDLE_MS) return { shouldRotate: true, reason: "group_idle_90m" };
   if (idle >= GROUP_KV_COLD_IDLE_MS && (turns >= GROUP_KV_COLD_MIN_TURNS || ctx >= GROUP_KV_COLD_CTX_TOKENS)) {
     return { shouldRotate: true, reason: "group_kv_cold_idle" };
   }

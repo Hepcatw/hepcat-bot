@@ -17,7 +17,7 @@
     - **`hepcat-owner`**（仅限主人私聊工作/编程模式）：开放完整读写文件、执行命令等编程与运维工具，可通过 `HEPCAT_ACP_ADD_DIRS` 控制挂载目录，直接在 QQ 私聊里写代码、改配置、查日志；内置编码切片读取/并发纪律与 `256k` 检查点交接提示。
     - **`hepcat-chat`**（群聊、非主人私聊及**主人私聊日常闲聊模式**）：零额外内存解耦，仅开放 `read_file`（看图）与 `search_web`（搜网），彻底裁掉闲聊用不到的文件/终端工具 schema（单轮直省 ~3.5k token），与工作/运维权限物理隔离。
 - **Token 治理、KV 缓存优先轮换与一次性视觉旁路**：
-  - **按实测 10 分钟 KV 缓存 TTL 驱动的会话轮换（[sidecars/gateway/lib/session-rotation.mjs](./sidecars/gateway/lib/session-rotation.mjs)）**：根据实测 ~10m 缓存存活窗口精准控制轮转时机——热缓存期尽量“搭顺风车”，超过 10m 冷缓存后按上下文水位干净轮转，避免高缓存失效重算与上下文无限雪崩；主人工作模式满高水位时提供 `256k` 检查点交接而非粗暴断片。
+  - **按实测 KV 缓存 TTL 驱动的会话轮换（[sidecars/gateway/lib/session-rotation.mjs](./sidecars/gateway/lib/session-rotation.mjs)）**：对齐实测 Gemini Neon KV 缓存存活周期（15m 满血热缓存、30~45m 长尾、60m+ 彻底冷失效），热缓存期尽量“搭顺风车”保连贯与 90%+ 缓存折扣，仅在 45m+ 冷缓存大历史或高水位时干净轮转；主人工作模式保留 `256k` 检查点交接不粗暴断片。
   - **多模态原视频一次性视觉旁路（[sidecars/gateway/lib/media-bypass.mjs](./sidecars/gateway/lib/media-bypass.mjs)）**：视频原画+原声先送入一次性独立旁路会话完整看完并提炼摘要塞回主会话，100% 保留音画细节且彻底杜绝多模态附件永久寄生污染后续每轮上下文（群聊默认忽略视频以省流量与 Token）。
   - **队列长任务去重 & 切档抢占（[sidecars/gateway/lib/task-dedup.mjs](./sidecars/gateway/lib/task-dedup.mjs)）**：过滤重复触发/陈旧长任务并在切换思考档位时自动抢占，防止同一任务双跑烧额度。
   - **默认关闭 ACP MCP 挂载**：网关每轮已自动注入 `[RECENT]`、`[PROFILES]`、`[MEMORIES]`，默认不再挂载只读 MCP（省去调度工具 schema 与常驻 `mcp/server.mjs` 子进程；如需按需启用可设 `HEPCAT_ACP_ENABLE_MCP=1`）。
