@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_CHIME_KEYWORDS, getDataDir, loadConfig, resolveModelId, saveConfig, resolveOneBotConnection } from "../shared/config.mjs";
+import { DEFAULT_CHIME_KEYWORDS, getDataDir, loadConfig, normalizeGroupChimeOverrides, resolveModelId, saveConfig, resolveOneBotConnection } from "../shared/config.mjs";
 import { syncCatWorkspace, getCatWorkspaceMountStatus } from "../shared/workspace.mjs";
 import {
   FACT_TIERS,
@@ -427,6 +427,9 @@ const TOOLS = [
         requireMentionInGroup: { type: "boolean" },
         groupDebounceMs: { type: "integer" },
         groupChimeInProbability: { type: "integer" },
+        groupChimeCooldownMin: { type: "integer", description: "Default per-group chime-in cooldown in minutes (0-120, 0=no cooldown)." },
+        groupChimeMaxPerHour: { type: "integer", description: "Default per-group max chime-ins per hour (0-60, 0=unlimited)." },
+        groupChimeOverrides: { type: "object", description: "Per-group chime-in overrides keyed by groupId: { [groupId]: { maxPerHour?, cooldownMin?, probability? } }." },
         groupFollowUpReplies: { type: "integer", description: "0-10 follow-up replies after wake-up in a group without requiring another @mention." },
         chimeKeywords: { type: "string", description: "Comma-separated interest keywords that boost group chime-in probability (empty string disables keyword boost)." },
         firstTurnRecentContextLines: { type: "integer", description: "0-40 preceding chat lines injected as [RECENT] on the first turn of a new session." },
@@ -991,6 +994,9 @@ async function collectStatusSnapshot({ includeAvatars = true, includeObsoleteMem
       allowPrivateNonOwner: cfg.allowPrivateNonOwner,
       requireMentionInGroup: cfg.requireMentionInGroup,
       groupChimeInProbability: Number.isFinite(Number(cfg.groupChimeInProbability)) ? Math.max(0, Math.min(100, Number(cfg.groupChimeInProbability))) : 0,
+      groupChimeCooldownMin: Number.isFinite(Number(cfg.groupChimeCooldownMin)) ? Math.max(0, Math.min(120, Math.round(Number(cfg.groupChimeCooldownMin)))) : 10,
+      groupChimeMaxPerHour: Number.isFinite(Number(cfg.groupChimeMaxPerHour)) ? Math.max(0, Math.min(60, Math.round(Number(cfg.groupChimeMaxPerHour)))) : 4,
+      groupChimeOverrides: normalizeGroupChimeOverrides(cfg.groupChimeOverrides),
       groupFollowUpReplies: Number.isFinite(Number(cfg.groupFollowUpReplies)) ? Math.max(0, Math.min(10, Math.round(Number(cfg.groupFollowUpReplies)))) : 0,
       chimeKeywords: typeof cfg.chimeKeywords === "string" ? cfg.chimeKeywords : DEFAULT_CHIME_KEYWORDS,
       defaultChimeKeywords: DEFAULT_CHIME_KEYWORDS,
@@ -1389,6 +1395,15 @@ async function handleToolCall(name, args = {}) {
     }
     if (Number.isFinite(Number(args.groupChimeInProbability))) {
       patch.groupChimeInProbability = Math.max(0, Math.min(100, Math.round(Number(args.groupChimeInProbability))));
+    }
+    if (Number.isFinite(Number(args.groupChimeCooldownMin))) {
+      patch.groupChimeCooldownMin = Math.max(0, Math.min(120, Math.round(Number(args.groupChimeCooldownMin))));
+    }
+    if (Number.isFinite(Number(args.groupChimeMaxPerHour))) {
+      patch.groupChimeMaxPerHour = Math.max(0, Math.min(60, Math.round(Number(args.groupChimeMaxPerHour))));
+    }
+    if (args.groupChimeOverrides && typeof args.groupChimeOverrides === "object" && !Array.isArray(args.groupChimeOverrides)) {
+      patch.groupChimeOverrides = normalizeGroupChimeOverrides(args.groupChimeOverrides);
     }
     if (Number.isFinite(Number(args.groupFollowUpReplies))) {
       patch.groupFollowUpReplies = Math.max(0, Math.min(10, Math.round(Number(args.groupFollowUpReplies))));

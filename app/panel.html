@@ -2226,6 +2226,14 @@
             <label class="field">唤醒后继续回复次数 (0~10)<input id="groupFollowUpReplies" type="number" min="0" max="10" step="1" /></label>
             <div class="muted" style="font-size:11.5px">被 @、叫名字或引用回复唤醒后，接下来几轮未 @ 消息也会自动跟进回复（0=关闭，3 分钟内有效，自动跳过水词与引用他人）。</div>
           </div>
+          <div class="chime-box" style="background:rgba(255,255,255,0.02);border-color:var(--border)">
+            <label class="field">默认插话冷却 (分钟, 0=无冷却)<input id="groupChimeCooldownMin" type="number" min="0" max="120" step="1" /></label>
+            <div class="muted" style="font-size:11.5px">同一群成功插话后的冷却分钟数（各群可在下方单独覆盖，推荐 5~15 分钟）。</div>
+          </div>
+          <div class="chime-box" style="background:rgba(255,255,255,0.02);border-color:var(--border)">
+            <label class="field">默认每小时插话上限 (次, 0=不限)<input id="groupChimeMaxPerHour" type="number" min="0" max="60" step="1" /></label>
+            <div class="muted" style="font-size:11.5px">单个群每小时最多主动插话几次（0=不限制，各群可在下方单独调整）。</div>
+          </div>
         </div>
 
         <div class="chime-box" style="margin-top:10px;background:rgba(255,255,255,0.02);border-color:var(--border)">
@@ -2235,6 +2243,14 @@
           </div>
           <textarea id="chimeKeywords" rows="3" style="width:100%;font-size:12.5px;line-height:1.5;resize:vertical;" placeholder="用逗号或换行分隔，例如：Gemini, 谷歌, AI, bug, 猫猫, 游戏"></textarea>
           <div class="muted" style="font-size:11.5px;margin-top:4px">用逗号 / 顿号 / 换行分隔；改完点右上角「保存群聊设置」实时生效（清空则关闭关键词加权，点「恢复默认」一键还原）。</div>
+        </div>
+
+        <div class="chime-box" style="margin-top:10px;background:rgba(255,255,255,0.02);border-color:var(--border)">
+          <div class="between" style="margin-bottom:6px;gap:8px;flex-wrap:wrap">
+            <span style="font-weight:700;font-size:13px">🎛️ 各群单独插话上限 / 冷却 / 概率</span>
+            <span class="muted" style="font-size:11.5px">留空即继承全局默认；上限填 0=不限，概率填 0=本群禁插，改完点右上角「保存群聊设置」</span>
+          </div>
+          <div id="groupChimeOverridesBox" class="stack" style="gap:6px"></div>
         </div>
       </div>
 
@@ -3899,6 +3915,12 @@
         const desc = chimeVal === 0 ? '关闭' : (chimeVal <= 15 ? '偶尔冒泡' : (chimeVal <= 40 ? '比较活跃' : '话痨模式'));
         $('chimeInProbLabel').textContent = `${chimeVal}% · ${desc}`;
       }
+      if ($('groupChimeCooldownMin')) $('groupChimeCooldownMin').value = cfg.groupChimeCooldownMin ?? 10;
+      if ($('groupChimeMaxPerHour')) $('groupChimeMaxPerHour').value = cfg.groupChimeMaxPerHour ?? 4;
+      groupChimeOverridesDraft = Object.fromEntries(
+        Object.entries(cfg.groupChimeOverrides || {}).map(([k, v]) => [String(k), { ...(v || {}) }])
+      );
+      renderGroupChimeOverrides();
       $('splitReplies').checked = cfg.splitReplies !== false;
       $('groupAdminEnabled').checked = Boolean(cfg.groupAdminEnabled);
       $('proactiveEnabled').checked = Boolean(cfg.proactiveEnabled);
@@ -4447,6 +4469,9 @@
         proactiveQuietStart: Number($('quietStart').value) || 23,
         proactiveQuietEnd: Number($('quietEnd').value) || 8,
         groupFollowUpReplies: Math.max(0, Math.min(10, Number($('groupFollowUpReplies')?.value ?? 0))),
+        groupChimeCooldownMin: Math.max(0, Math.min(120, Number($('groupChimeCooldownMin')?.value ?? 10))),
+        groupChimeMaxPerHour: Math.max(0, Math.min(60, Number($('groupChimeMaxPerHour')?.value ?? 4))),
+        groupChimeOverrides: collectGroupChimeOverrides(),
         chimeKeywords: $('chimeKeywords') ? $('chimeKeywords').value.trim() : undefined,
         firstTurnRecentContextLines: Math.max(0, Math.min(40, Number($('firstTurnRecentContextLines')?.value ?? 20))),
         maxRecentContextLines: Math.max(0, Math.min(20, Number($('maxRecentContextLines')?.value ?? 5))),
@@ -4685,6 +4710,91 @@
     // Joined groups & whitelist manager
     let cachedGroups = [];
     let selectedWhitelist = new Set();
+    let groupChimeOverridesDraft = {};
+
+    function getGroupLabelForId(gid) {
+      const g = cachedGroups.find((x) => String(x.group_id) === String(gid));
+      if (g?.group_name) return g.group_name;
+      const gn = state?.groupNames?.[String(gid)];
+      if (gn) return gn;
+      const sess = (state?.sessions || []).find((s) => String(s?.chat_key || '') === `group:${gid}` && s?.title);
+      if (sess?.title) return sess.title;
+      return '';
+    }
+
+    function collectGroupChimeOverrides() {
+      const out = {};
+      for (const [gid, ov] of Object.entries(groupChimeOverridesDraft || {})) {
+        if (!/^\d{5,15}$/.test(gid) || !ov || typeof ov !== 'object') continue;
+        const clean = {};
+        if (ov.maxPerHour !== '' && ov.maxPerHour !== undefined && ov.maxPerHour !== null && Number.isFinite(Number(ov.maxPerHour))) {
+          clean.maxPerHour = Math.max(0, Math.min(60, Math.round(Number(ov.maxPerHour))));
+        }
+        if (ov.cooldownMin !== '' && ov.cooldownMin !== undefined && ov.cooldownMin !== null && Number.isFinite(Number(ov.cooldownMin))) {
+          clean.cooldownMin = Math.max(0, Math.min(120, Math.round(Number(ov.cooldownMin))));
+        }
+        if (ov.probability !== '' && ov.probability !== undefined && ov.probability !== null && Number.isFinite(Number(ov.probability))) {
+          clean.probability = Math.max(0, Math.min(100, Math.round(Number(ov.probability))));
+        }
+        if (Object.keys(clean).length > 0) out[gid] = clean;
+      }
+      return out;
+    }
+
+    function renderGroupChimeOverrides() {
+      const box = $('groupChimeOverridesBox');
+      if (!box) return;
+      const rawGroups = ($('allowedGroups')?.value || '').split(/[,，\s]+/).map((s) => s.trim()).filter((s) => /^\d{5,15}$/.test(s));
+      const allIds = [...new Set([...rawGroups, ...Object.keys(groupChimeOverridesDraft || {})])];
+      if (!allIds.length) {
+        box.innerHTML = '<div class="muted" style="font-size:12px">暂无白名单群聊，勾选白名单群后即可在此为每个群单独设置上限、冷却和概率。</div>';
+        return;
+      }
+      const defMax = Number($('groupChimeMaxPerHour')?.value ?? state?.config?.groupChimeMaxPerHour ?? 4);
+      const defCd = Number($('groupChimeCooldownMin')?.value ?? state?.config?.groupChimeCooldownMin ?? 10);
+      const defProb = Number($('chimeInProb')?.value ?? state?.config?.groupChimeInProbability ?? 0);
+      box.innerHTML = '';
+      for (const gid of allIds) {
+        const ov = groupChimeOverridesDraft[gid] || {};
+        const name = getGroupLabelForId(gid);
+        const hasCustom = ov.maxPerHour !== undefined || ov.cooldownMin !== undefined || ov.probability !== undefined;
+        const row = document.createElement('div');
+        row.style.cssText = 'display:grid;grid-template-columns:minmax(130px,1.4fr) repeat(3,minmax(82px,1fr)) auto;gap:6px;align-items:center;padding:7px 9px;border-radius:10px;border:1px solid var(--border);background:rgba(255,255,255,0.02);';
+        row.innerHTML = `
+          <div style="min-width:0">
+            <div style="font-weight:700;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${name ? escapeTokHtml(name) : '群 ' + escapeTokHtml(gid)}</div>
+            <div class="mono muted" style="font-size:11px">${escapeTokHtml(gid)}${hasCustom ? ' · <span style="color:var(--accent)">已单独设置</span>' : ' · 默认'}</div>
+          </div>
+          <label style="display:flex;flex-direction:column;gap:2px;font-size:11px;color:var(--muted)">每小时上限
+            <input data-ov-gid="${escapeTokHtml(gid)}" data-ov-key="maxPerHour" type="number" min="0" max="60" step="1" class="input sm" placeholder="默认(${defMax})" value="${ov.maxPerHour ?? ''}" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:2px;font-size:11px;color:var(--muted)">冷却(分)
+            <input data-ov-gid="${escapeTokHtml(gid)}" data-ov-key="cooldownMin" type="number" min="0" max="120" step="1" class="input sm" placeholder="默认(${defCd})" value="${ov.cooldownMin ?? ''}" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:2px;font-size:11px;color:var(--muted)">概率(%)
+            <input data-ov-gid="${escapeTokHtml(gid)}" data-ov-key="probability" type="number" min="0" max="100" step="1" class="input sm" placeholder="默认(${defProb}%)" value="${ov.probability ?? ''}" />
+          </label>
+          <button type="button" class="btn sm" data-ov-reset="${escapeTokHtml(gid)}" style="align-self:end" ${hasCustom ? '' : 'disabled'}>重置</button>
+        `;
+        row.querySelectorAll('input[data-ov-gid]').forEach((inp) => {
+          inp.addEventListener('input', () => {
+            const k = inp.dataset.ovKey;
+            const v = inp.value.trim();
+            if (!groupChimeOverridesDraft[gid]) groupChimeOverridesDraft[gid] = {};
+            if (v === '') delete groupChimeOverridesDraft[gid][k];
+            else groupChimeOverridesDraft[gid][k] = Number(v);
+            if (Object.keys(groupChimeOverridesDraft[gid]).length === 0) delete groupChimeOverridesDraft[gid];
+            const resetBtn = row.querySelector('button[data-ov-reset]');
+            if (resetBtn) resetBtn.disabled = !groupChimeOverridesDraft[gid];
+          });
+        });
+        row.querySelector('button[data-ov-reset]')?.addEventListener('click', () => {
+          delete groupChimeOverridesDraft[gid];
+          renderGroupChimeOverrides();
+        });
+        box.appendChild(row);
+      }
+    }
 
     function renderGroupList() {
       const box = $('groupListBox');
@@ -4724,6 +4834,7 @@
           }
           if ($('allowedGroups')) $('allowedGroups').value = Array.from(selectedWhitelist).join(', ');
           $('groupListMeta').textContent = `共拉取到 ${cachedGroups.length} 个已加群聊，当前白名单已选 ${selectedWhitelist.size} 个。`;
+          renderGroupChimeOverrides();
         });
         box.appendChild(row);
       }
@@ -4740,8 +4851,12 @@
       if ($('allowedGroups')) $('allowedGroups').value = Array.from(selectedWhitelist).join(', ');
       $('groupListMeta').textContent = `共拉取到 ${cachedGroups.length} 个已加群聊，当前白名单已选 ${selectedWhitelist.size} 个。`;
       renderGroupList();
+      renderGroupChimeOverrides();
       toast(`已刷新 ${cachedGroups.length} 个群聊`);
     });
+    $('allowedGroups')?.addEventListener('change', renderGroupChimeOverrides);
+    $('groupChimeCooldownMin')?.addEventListener('input', renderGroupChimeOverrides);
+    $('groupChimeMaxPerHour')?.addEventListener('input', renderGroupChimeOverrides);
     $('groupSearchInput')?.addEventListener('input', renderGroupList);
     $('selectAllGroupsBtn')?.addEventListener('click', () => {
       for (const g of cachedGroups) selectedWhitelist.add(g.group_id);
@@ -4757,6 +4872,7 @@
       const v = Number(e.target.value) || 0;
       const desc = v === 0 ? '关闭' : (v <= 15 ? '偶尔冒泡' : (v <= 40 ? '比较活跃' : '话痨模式'));
       if ($('chimeInProbLabel')) $('chimeInProbLabel').textContent = `${v}% · ${desc}`;
+      renderGroupChimeOverrides();
     });
     $('resetChimeKeywordsBtn')?.addEventListener('click', () => {
       const el = $('chimeKeywords');
@@ -4772,6 +4888,9 @@
         groupDebounceMs: Number($('debounceMs')?.value) || 3000,
         requireMentionInGroup: Boolean($('requireMention')?.checked),
         groupChimeInProbability: Math.max(0, Math.min(100, Number($('chimeInProb')?.value) || 0)),
+        groupChimeCooldownMin: Math.max(0, Math.min(120, Number($('groupChimeCooldownMin')?.value ?? 10))),
+        groupChimeMaxPerHour: Math.max(0, Math.min(60, Number($('groupChimeMaxPerHour')?.value ?? 4))),
+        groupChimeOverrides: collectGroupChimeOverrides(),
         groupFollowUpReplies: Math.max(0, Math.min(10, Number($('groupFollowUpReplies')?.value ?? 0))),
         chimeKeywords: $('chimeKeywords') ? $('chimeKeywords').value.trim() : undefined,
         allowAllGroups: Boolean($('allowAllGroups')?.checked),

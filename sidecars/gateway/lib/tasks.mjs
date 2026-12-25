@@ -115,7 +115,12 @@ export function createScheduledTasks(ctx) {
               lines.push("[RECENT]", ...recentRes.lines);
             }
           }
-          lines.push(`- [PROACTIVE] 距老大上次发言已过去 ${idleMin} 分钟，结合最近聊天时间与记忆自然发一条问候或分享小事（若刚睡下不久或不宜打扰则回复 NO_REPLY）。`);
+          const bjNow = new Date(now + 8 * 3600 * 1000);
+          const hh = String(bjNow.getUTCHours()).padStart(2, "0");
+          const mm = String(bjNow.getUTCMinutes()).padStart(2, "0");
+          const hNum = bjNow.getUTCHours();
+          const period = hNum < 6 ? "凌晨" : hNum < 9 ? "早上" : hNum < 12 ? "上午" : hNum < 14 ? "中午" : hNum < 18 ? "下午" : hNum < 20 ? "傍晚" : hNum < 23 ? "晚上" : "深夜";
+          lines.push(`- [PROACTIVE] 北京时间 ${hh}:${mm}（${period}）· 距老大上次发言 ${idleMin} 分钟`);
           return { text: lines.join("\n"), seenLogIds };
         },
         {

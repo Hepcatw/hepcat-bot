@@ -5,11 +5,11 @@
 import { DEFAULT_CHIME_KEYWORDS } from "../../../shared/config.mjs";
 
 export const FOLLOW_UP_WINDOW_MS = 3 * 60 * 1000;
-export const CHIME_COOLDOWN_MS = 20 * 60 * 1000;
-export const CHIME_AFTER_BOT_SPOKE_MS = 5 * 60 * 1000;
-export const CHIME_NO_REPLY_BACKOFF_MS = 6 * 60 * 1000;
-export const CHIME_WINDOW_MS = 2 * 60 * 60 * 1000;
-export const CHIME_MAX_PER_WINDOW = 2;
+export const CHIME_COOLDOWN_MS = 10 * 60 * 1000;
+export const CHIME_AFTER_BOT_SPOKE_MS = 3 * 60 * 1000;
+export const CHIME_NO_REPLY_BACKOFF_MS = 5 * 60 * 1000;
+export const CHIME_WINDOW_MS = 60 * 60 * 1000;
+export const CHIME_MAX_PER_WINDOW = 4;
 export const CHIME_MIN_HUMAN_MSGS_SINCE_BOT = 5;
 const LIVELY_WINDOW_MS = 3 * 60 * 1000;
 const LIVELY_MIN_RECENT_MSGS = 6;
@@ -57,6 +57,9 @@ export function compileChimeKeywordsRegex(rawKeywords) {
   return cachedKeywordsRe;
 }
 
+// Profanity, gaming trash-talk, insults, or crude/vulgar banter — never barge into these on chime-in
+const PROFANITY_CONFLICT_RE = /(?:你妈|尼玛|你玛|妈的|他妈|她妈|特么|操你|草泥马|艹你|日你|狗日|日烂|肏|傻逼|煞笔|沙比|傻比|妈逼|马逼|麻痹|死全家|死妈|司马|杂种|畜生|贱人|婊子|滚蛋|滚粗|给我滚|去死吧|脑残|智障|鸡巴|jb|逼养|操逼|骚逼|母狗|做爱|性交|口交|约炮|自慰|黄片|\b(?:sb|cnm|nmsl|tmd|mmp|fuck|fucking|bitch|motherfucker|shithead)\b)/i;
+
 // Question, debate, or banter cues
 const QUESTION_BANTER_RE = /[?？]|怎么(?:办|回事|弄|搞|样|了)|为(?:什|啥)么|为啥|谁懂|有没有|求推荐|推荐一下|咋回事|离谱|笑死|绷不住|逆天|抽象|居然|竟然|真的假的|卧槽|我靠|绝了|太难了|救命|破防|锐评|评价一下|怎么看|是不是/i;
 
@@ -98,12 +101,16 @@ function getShanghaiHour(ms = Date.now()) {
   return Number.isFinite(n) ? (n % 24) : new Date(ms).getHours();
 }
 
-function isOnlyMentioningOthers(items, selfId) {
+function isOnlyMentioningOthers(items, selfId, ownerQQ = "") {
   const selfStr = String(selfId || "").trim();
+  const ownerStr = String(ownerQQ || "").trim();
   return items.every((m) => {
     const t = String(m.text || "");
     const mentions = [...t.matchAll(/@(\d{5,15})\b/g)].map((x) => x[1]);
-    return mentions.length > 0 && (!selfStr || !mentions.includes(selfStr));
+    if (mentions.length === 0) return false;
+    if (selfStr && mentions.includes(selfStr)) return false;
+    if (ownerStr && mentions.includes(ownerStr)) return false;
+    return true;
   });
 }
 
@@ -258,32 +265,51 @@ export function createGroupChimeEngine({
   }
 
   function evaluateChimeIn(groupId, items, cfg = {}) {
-    const baseProb = Math.max(0, Math.min(100, Number(cfg.groupChimeInProbability) || 0));
-    if (baseProb <= 0) return { allow: false, reason: "prob_zero" };
     if (!items || items.length === 0) return { allow: false, reason: "empty" };
+    const gid = String(groupId || "").trim();
+    const ov = (cfg.groupChimeOverrides && typeof cfg.groupChimeOverrides === "object" && cfg.groupChimeOverrides[gid]) || {};
+    const rawProb = (ov.probability !== undefined && ov.probability !== null && ov.probability !== "")
+      ? Number(ov.probability)
+      : Number(cfg.groupChimeInProbability || 0);
+    const baseProb = Math.max(0, Math.min(100, Number.isFinite(rawProb) ? rawProb : 0));
+    if (baseProb <= 0) return { allow: false, reason: "prob_zero" };
+
+    const rawCooldownMin = (ov.cooldownMin !== undefined && ov.cooldownMin !== null && ov.cooldownMin !== "")
+      ? Number(ov.cooldownMin)
+      : (cfg.groupChimeCooldownMin !== undefined && cfg.groupChimeCooldownMin !== null ? Number(cfg.groupChimeCooldownMin) : Math.round(CHIME_COOLDOWN_MS / 60000));
+    const cooldownMs = Math.max(0, Math.min(120, Number.isFinite(rawCooldownMin) ? rawCooldownMin : Math.round(CHIME_COOLDOWN_MS / 60000))) * 60 * 1000;
+
+    const rawMaxPerHour = (ov.maxPerHour !== undefined && ov.maxPerHour !== null && ov.maxPerHour !== "")
+      ? Number(ov.maxPerHour)
+      : (cfg.groupChimeMaxPerHour !== undefined && cfg.groupChimeMaxPerHour !== null ? Number(cfg.groupChimeMaxPerHour) : CHIME_MAX_PER_WINDOW);
+    const maxPerHour = Math.max(0, Math.min(60, Number.isFinite(rawMaxPerHour) ? Math.round(rawMaxPerHour) : CHIME_MAX_PER_WINDOW));
 
     const s = ensureState(groupId);
     const now = nowFn();
-    if (s.lastBotSpokeAt && now - s.lastBotSpokeAt < CHIME_AFTER_BOT_SPOKE_MS) {
+    const afterBotSpokeMs = Math.min(CHIME_AFTER_BOT_SPOKE_MS, cooldownMs);
+    if (afterBotSpokeMs > 0 && s.lastBotSpokeAt && now - s.lastBotSpokeAt < afterBotSpokeMs) {
       return { allow: false, reason: "recent_bot_spoke" };
     }
-    if (s.lastChimeSuccessAt && now - s.lastChimeSuccessAt < CHIME_COOLDOWN_MS) {
+    if (cooldownMs > 0 && s.lastChimeSuccessAt && now - s.lastChimeSuccessAt < cooldownMs) {
       return { allow: false, reason: "chime_cooldown" };
     }
-    if (s.lastChimeAttemptAt && now - s.lastChimeAttemptAt < CHIME_NO_REPLY_BACKOFF_MS) {
+    const backoffMs = cooldownMs > 0 ? Math.min(CHIME_NO_REPLY_BACKOFF_MS, cooldownMs) : 0;
+    if (backoffMs > 0 && s.lastChimeAttemptAt && now - s.lastChimeAttemptAt < backoffMs) {
       return { allow: false, reason: "no_reply_backoff" };
     }
     s.chimeSuccessTimestamps = s.chimeSuccessTimestamps.filter((ts) => now - ts < CHIME_WINDOW_MS);
-    if (s.chimeSuccessTimestamps.length >= CHIME_MAX_PER_WINDOW) {
-      return { allow: false, reason: "window_cap" };
+    if (maxPerHour > 0 && s.chimeSuccessTimestamps.length >= maxPerHour) {
+      return { allow: false, reason: `window_cap(${s.chimeSuccessTimestamps.length}/${maxPerHour})` };
     }
     if (s.humanMsgsSinceBot < CHIME_MIN_HUMAN_MSGS_SINCE_BOT) {
       return { allow: false, reason: `too_few_msgs(${s.humanMsgsSinceBot}/${CHIME_MIN_HUMAN_MSGS_SINCE_BOT})` };
     }
 
+    const ownerQQ = String(cfg.ownerQQ || "").trim();
+
     // Quality vetoes
     if (isAllAutomatedSenders(items)) return { allow: false, reason: "automated_bot" };
-    if (isOnlyMentioningOthers(items, getSelfId())) return { allow: false, reason: "mentioning_others" };
+    if (isOnlyMentioningOthers(items, getSelfId(), ownerQQ)) return { allow: false, reason: "mentioning_others" };
     if (isRepeatPlusOneChain(items)) return { allow: false, reason: "repeat_chain" };
     if (items.every((m) => isNoiseOnlyMessage(m.text) || isLowValueFillerText(m.text))) {
       return { allow: false, reason: "low_value_filler" };
@@ -296,8 +322,10 @@ export function createGroupChimeEngine({
     }
 
     const combinedText = items.map((m) => String(m.text || "")).join("\n");
+    if (PROFANITY_CONFLICT_RE.test(combinedText)) {
+      return { allow: false, reason: "profanity_or_conflict" };
+    }
     const cleanLen = stripForQualityCheck(combinedText).length;
-    const ownerQQ = String(cfg.ownerQQ || "").trim();
 
     const interestRe = compileChimeKeywordsRegex(cfg.chimeKeywords);
     const hitInterest = Boolean(interestRe && interestRe.test(combinedText));

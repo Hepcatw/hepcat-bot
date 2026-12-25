@@ -30,6 +30,9 @@ export const DEFAULT_CONFIG = {
   groupDebounceMs: 3000,
   requireMentionInGroup: true,
   groupChimeInProbability: 0,
+  groupChimeCooldownMin: 10,
+  groupChimeMaxPerHour: 4,
+  groupChimeOverrides: {},
   groupFollowUpReplies: 0,
   chimeKeywords: DEFAULT_CHIME_KEYWORDS,
   firstTurnRecentContextLines: 20,
@@ -101,12 +104,39 @@ export function getDataDir() {
   return fallback;
 }
 
+export function normalizeGroupChimeOverrides(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const gid = String(k || "").trim();
+    if (!/^\d{5,15}$/.test(gid) || !v || typeof v !== "object" || Array.isArray(v)) continue;
+    const entry = {};
+    if (v.maxPerHour !== undefined && v.maxPerHour !== null && v.maxPerHour !== "") {
+      const n = Number(v.maxPerHour);
+      if (Number.isFinite(n)) entry.maxPerHour = Math.max(0, Math.min(60, Math.round(n)));
+    }
+    if (v.cooldownMin !== undefined && v.cooldownMin !== null && v.cooldownMin !== "") {
+      const n = Number(v.cooldownMin);
+      if (Number.isFinite(n)) entry.cooldownMin = Math.max(0, Math.min(120, Math.round(n)));
+    }
+    if (v.probability !== undefined && v.probability !== null && v.probability !== "") {
+      const n = Number(v.probability);
+      if (Number.isFinite(n)) entry.probability = Math.max(0, Math.min(100, Math.round(n)));
+    }
+    if (Object.keys(entry).length > 0) out[gid] = entry;
+  }
+  return out;
+}
+
 export const ACCOUNT_SCOPED_KEYS = [
   "allowedGroups",
   "allowAllGroups",
   "allowPrivateNonOwner",
   "requireMentionInGroup",
   "groupChimeInProbability",
+  "groupChimeCooldownMin",
+  "groupChimeMaxPerHour",
+  "groupChimeOverrides",
   "groupFollowUpReplies",
   "groupAdminEnabled",
   "groupDebounceMs",
@@ -117,6 +147,8 @@ function pickAccountScoped(obj = {}) {
   for (const k of ACCOUNT_SCOPED_KEYS) {
     if (k === "allowedGroups") {
       out[k] = Array.isArray(obj?.[k]) ? obj[k].map((g) => String(g).trim()).filter(Boolean) : [];
+    } else if (k === "groupChimeOverrides") {
+      out[k] = normalizeGroupChimeOverrides(obj?.[k]);
     } else if (obj && Object.prototype.hasOwnProperty.call(obj, k)) {
       out[k] = obj[k];
     } else {
@@ -195,6 +227,7 @@ export function loadConfig() {
   merged.allowedGroups = Array.isArray(merged.allowedGroups)
     ? merged.allowedGroups.map((g) => String(g).trim()).filter(Boolean)
     : [];
+  merged.groupChimeOverrides = normalizeGroupChimeOverrides(merged.groupChimeOverrides);
   try {
     mtimeMs = fs.existsSync(cfgPath) ? fs.statSync(cfgPath).mtimeMs : -1;
   } catch {}
@@ -239,6 +272,7 @@ export function saveConfig(nextCfg) {
     allowedGroups: Array.isArray(effectiveNext.allowedGroups)
       ? effectiveNext.allowedGroups.map((g) => String(g).trim()).filter(Boolean)
       : [],
+    groupChimeOverrides: normalizeGroupChimeOverrides(effectiveNext.groupChimeOverrides),
   };
   const tmpPath = `${cfgPath}.tmp.${process.pid}`;
   fs.writeFileSync(tmpPath, `${JSON.stringify(merged, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
