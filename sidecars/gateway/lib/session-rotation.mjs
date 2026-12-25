@@ -10,9 +10,10 @@ export const PRIVATE_CHAT_COLD_CTX_TOKENS = 60_000;
 export const PRIVATE_CHAT_COLD_MIN_TURNS = 40;
 export const PRIVATE_MAX_IDLE_MS = 3 * 3600 * 1000;
 
-// Owner work mode (:work) — generous 256k threshold so deep coding tasks keep full global context
+// Owner work mode (:work) — generous 256k threshold while active, 30m idle cap so finished coding sessions reset cleanly
 export const PRIVATE_FAT_CTX_TOKENS = 256_000;
-export const PRIVATE_WORK_FAT_IDLE_MS = 30 * 60 * 1000;
+export const PRIVATE_WORK_FAT_IDLE_MS = 15 * 60 * 1000;
+export const PRIVATE_WORK_MAX_IDLE_MS = 30 * 60 * 1000;
 
 // Group chat — protects hot Neon KV cache & conversational continuity while capping cold/fat blowup
 export const GROUP_KV_COLD_IDLE_MS = 45 * 60 * 1000;
@@ -45,13 +46,14 @@ export function evaluateSessionRotation({
 
   if (isOwnerPrivate) {
     const isWorkMode = String(chatKey || "").endsWith(":work");
-    if (idle > PRIVATE_MAX_IDLE_MS) return { shouldRotate: true, reason: "private_idle_3h" };
     if (isWorkMode) {
+      if (idle > PRIVATE_WORK_MAX_IDLE_MS) return { shouldRotate: true, reason: "private_work_idle_30m" };
       if (ctx >= PRIVATE_FAT_CTX_TOKENS && idle >= PRIVATE_WORK_FAT_IDLE_MS) {
         return { shouldRotate: true, reason: "private_work_fat_256k_idle" };
       }
       return { shouldRotate: false, reason: "" };
     }
+    if (idle > PRIVATE_MAX_IDLE_MS) return { shouldRotate: true, reason: "private_idle_3h" };
     if (idle >= PRIVATE_CHAT_COLD_IDLE_MS && (ctx >= PRIVATE_CHAT_COLD_CTX_TOKENS || turns >= PRIVATE_CHAT_COLD_MIN_TURNS)) {
       return { shouldRotate: true, reason: "private_chat_kv_cold_idle" };
     }
