@@ -547,8 +547,138 @@ function pruneTimedMap(map, maxAgeMs, maxSize = 500) {
   }
 }
 
+const recalledMessageIds = new Map(); // messageId -> recalledAtMs
+const RECALLED_MSG_TTL_MS = 10 * 60 * 1000;
+
+function markMessageRecalled(messageId) {
+  const id = String(messageId || "").trim();
+  if (!id) return;
+  recalledMessageIds.set(id, Date.now());
+  pruneTimedMap(recalledMessageIds, RECALLED_MSG_TTL_MS, 500);
+}
+
+function isMessageRecalled(messageId) {
+  const id = String(messageId || "").trim();
+  return Boolean(id && recalledMessageIds.has(id));
+}
+
+function extractTriggerMessageIds(batchItems, { isGroup = false } = {}) {
+  const ids = new Set();
+  if (!Array.isArray(batchItems) || batchItems.length === 0) return ids;
+  const targetItems = isGroup
+    ? (() => {
+        const explicit = batchItems.filter((m) => m && (m.mentionedSelf || m.repliedToBot));
+        return explicit.length > 0 ? explicit : batchItems;
+      })()
+    : batchItems;
+  for (const m of targetItems) {
+    const id = String(m?.messageId || "").trim();
+    if (id) ids.add(id);
+  }
+  return ids;
+}
+
+function cancelActiveChatTurn(chatKey, reason = "recall") {
+  const runningInfo = activeChatRuns.get(chatKey);
+  if (!runningInfo) return false;
+  runningInfo.aborted = true;
+  recentCompletedPrivateTasks.delete(chatKey);
+  const cancelIds = new Set([runningInfo.convId, getChatSession(chatKey)?.conversationId].filter(Boolean));
+  for (const cid of cancelIds) {
+    ownerAcpClient?.cancelTurn?.(cid);
+    chatAcpClient?.cancelTurn?.(cid);
+  }
+  log(`Cancelled in-flight turn for ${chatKey} (${reason})`);
+  return true;
+}
+
+function handleInboundMessageRecall({ targetType, targetId, messageId }) {
+  const tid = String(targetId || "").trim();
+  const msgId = String(messageId || "").trim();
+  if (!tid || !msgId) return;
+  markMessageRecalled(msgId);
+
+  if (targetType === "private") {
+    const buf = privateBuffers.get(tid);
+    if (Array.isArray(buf) && buf.length > 0) {
+      const remaining = buf.filter((it) => String(it?.messageId || "").trim() !== msgId);
+      if (remaining.length !== buf.length) {
+        if (remaining.length === 0) {
+          privateBuffers.delete(tid);
+          if (privateTimers.has(tid)) {
+            clearTimeout(privateTimers.get(tid));
+            privateTimers.delete(tid);
+          }
+          privateFirstAt.delete(tid);
+          privateDebounceSeq.set(tid, (privateDebounceSeq.get(tid) || 0) + 1);
+          log(`Private recall cleared buffered turn for private:${tid} msg=${msgId}`);
+        } else {
+          privateBuffers.set(tid, remaining);
+          log(`Private recall removed buffered msg=${msgId} for private:${tid} (remaining=${remaining.length})`);
+        }
+      }
+    }
+    const candidateKeys = [`private:${tid}`, `private:${tid}:work`];
+    for (const ck of candidateKeys) {
+      try {
+        const purged = purgeChatLogMessages(ck, [msgId]);
+        if (purged > 0) {
+          log(`Private recall purged log ${ck} msg=${msgId} (logs=${purged})`);
+        }
+      } catch {}
+      const runInfo = activeChatRuns.get(ck);
+      if (runInfo?.triggerMsgIds?.has(msgId)) {
+        runInfo.triggerMsgIds.delete(msgId);
+        if (runInfo.triggerMsgIds.size === 0) {
+          cancelActiveChatTurn(ck, `friend_recall msg=${msgId}`);
+        }
+      }
+    }
+    return;
+  }
+
+  if (targetType === "group") {
+    const buf = groupBuffers.get(tid);
+    if (Array.isArray(buf) && buf.length > 0) {
+      const remaining = buf.filter((it) => String(it?.messageId || "").trim() !== msgId);
+      if (remaining.length !== buf.length) {
+        if (remaining.length === 0) {
+          groupBuffers.delete(tid);
+          if (groupTimers.has(tid)) {
+            clearTimeout(groupTimers.get(tid));
+            groupTimers.delete(tid);
+          }
+          groupFirstAt.delete(tid);
+          groupDebounceSeq.set(tid, (groupDebounceSeq.get(tid) || 0) + 1);
+          log(`Group recall cleared buffered turn for group:${tid} msg=${msgId}`);
+        } else {
+          groupBuffers.set(tid, remaining);
+          log(`Group recall removed buffered msg=${msgId} for group:${tid} (remaining=${remaining.length})`);
+        }
+      }
+    }
+    const rKey = `group:${tid}`;
+    try {
+      const inv = invalidateBotGroupReply(rKey, msgId);
+      const purged = purgeChatLogMessages(rKey, [msgId]);
+      if (inv > 0 || purged > 0) {
+        log(`Group recall invalidated ${rKey} msg=${msgId} (replies=${inv}, logs=${purged})`);
+      }
+    } catch {}
+    const runInfo = activeChatRuns.get(rKey);
+    if (runInfo?.triggerMsgIds?.has(msgId)) {
+      runInfo.triggerMsgIds.delete(msgId);
+      if (runInfo.triggerMsgIds.size === 0) {
+        cancelActiveChatTurn(rKey, `group_recall msg=${msgId}`);
+      }
+    }
+  }
+}
+
 function abortChatInFlight(chatKey) {
   chatAbortGen.set(chatKey, getChatGen(chatKey) + 1);
+  const runningInfo = activeChatRuns.get(chatKey);
+  if (runningInfo) runningInfo.aborted = true;
   recentCompletedPrivateTasks.delete(chatKey);
 }
 
@@ -801,7 +931,22 @@ const {
 async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null, { isRestricted = false, isOwner = false, source = "chat", imagePaths = [], videoPaths = [], audioPaths = [], routeHint = null, taskFingerprint = "", ephemeral = false, modelOverride = "", useOwnerCodingAgent = null } = {}) {
   const myGen = getChatGen(chatKey);
   return enqueueChat(chatKey, async () => {
-    if (getChatGen(chatKey) !== myGen) return { replied: false };
+    const currentRunInfo = activeChatRuns.get(chatKey);
+    const isTurnAborted = () => getChatGen(chatKey) !== myGen || Boolean(currentRunInfo?.aborted);
+    if (isTurnAborted()) return { replied: false, aborted: true };
+    const triggerMsgIds = extractTriggerMessageIds(relayTarget?.batchItems, {
+      isGroup: relayTarget?.targetType === "group",
+    });
+    if (triggerMsgIds.size > 0) {
+      for (const id of [...triggerMsgIds]) {
+        if (isMessageRecalled(id)) triggerMsgIds.delete(id);
+      }
+      if (triggerMsgIds.size === 0) {
+        log(`Skipped queued turn for ${chatKey} (all trigger messages recalled)`);
+        return { replied: false, aborted: true };
+      }
+      if (currentRunInfo) currentRunInfo.triggerMsgIds = triggerMsgIds;
+    }
     const turnStartedAt = Date.now();
     const cfg = loadConfig();
     const isOwnerPrivate = Boolean(isOwner && !isRestricted && String(chatKey || "").startsWith("private:"));
@@ -925,7 +1070,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     };
     if (relayTarget?.targetType === "private") {
       thinkingTimer = setTimeout(() => {
-        if (getChatGen(chatKey) !== myGen) return;
+        if (isTurnAborted()) return;
         sendFormattedQQMessage({
           targetType: "private",
           targetId: relayTarget.targetId,
@@ -969,6 +1114,11 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         effectiveVideoPaths = [];
         effectiveAudioPaths = [];
       }
+      if (isTurnAborted()) {
+        if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = null; }
+        log(`Aborted turn after media bypass for ${chatKey}`);
+        return { replied: false, aborted: true };
+      }
     }
 
     try {
@@ -1002,7 +1152,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
           try {
             directReply = await acp.prompt(existing.conversationId, promptText, {
               timeoutMs: turnTimeoutMs,
-              isAborted: () => getChatGen(chatKey) !== myGen,
+              isAborted: isTurnAborted,
               model,
               images: effectiveImagePaths,
               videos: effectiveVideoPaths,
@@ -1018,7 +1168,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
             });
             directReply = await acp.prompt(existing.conversationId, promptText, {
               timeoutMs: turnTimeoutMs,
-              isAborted: () => getChatGen(chatKey) !== myGen,
+              isAborted: isTurnAborted,
               model,
               images: effectiveImagePaths,
               videos: effectiveVideoPaths,
@@ -1078,7 +1228,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
           try {
             directReply = await acp.prompt(convId, promptText, {
               timeoutMs: turnTimeoutMs,
-              isAborted: () => getChatGen(chatKey) !== myGen,
+              isAborted: isTurnAborted,
               model,
               images: effectiveImagePaths,
               videos: effectiveVideoPaths,
@@ -1095,7 +1245,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
             });
             directReply = await acp.prompt(convId, promptText, {
               timeoutMs: turnTimeoutMs,
-              isAborted: () => getChatGen(chatKey) !== myGen,
+              isAborted: isTurnAborted,
               model,
               images: effectiveImagePaths,
               videos: effectiveVideoPaths,
@@ -1129,11 +1279,11 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       return { replied: false };
     }
 
-    const reply = directReply || await waitForAssistantReply(convId, prevMaxStep, turnTimeoutMs, () => getChatGen(chatKey) !== myGen);
+    const reply = directReply || await waitForAssistantReply(convId, prevMaxStep, turnTimeoutMs, isTurnAborted);
     if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = null; }
     const cleanReplyCandidate = String(reply?.text || "").trim();
     const isSilentReply = !reply?.alreadySentViaTool && (!cleanReplyCandidate || cleanReplyCandidate === "NO_REPLY" || /^NO_REPLY\b/.test(cleanReplyCandidate));
-    if (!reply?.aborted && !reply?.timedOut) {
+    if (!reply?.aborted && !reply?.timedOut && !isTurnAborted()) {
       commitSeenAndSession();
       if (isOwnerPrivate && taskFingerprint) {
         const recordedModelForDedup = reply?.effectiveModel || model;
@@ -1195,9 +1345,9 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         });
       }
     }
-    if (reply.aborted) {
+    if (reply.aborted || isTurnAborted()) {
       log(`Aborted in-flight wait for ${chatKey} (${convId})`);
-      return { replied: false };
+      return { replied: false, aborted: true };
     }
     if (reply.timedOut) {
       log(`Reply timeout for ${chatKey} (${convId})`);
@@ -1528,7 +1678,7 @@ async function flushGroupBuffer(groupId) {
 
   const seenMsgIds = getProcessedMsgSet(groupId);
   const items = rawItems
-    .filter((m) => !m.messageId || !seenMsgIds.has(String(m.messageId)))
+    .filter((m) => !m.messageId || (!seenMsgIds.has(String(m.messageId)) && !isMessageRecalled(m.messageId)))
     .map((m) => ({
       ...m,
       repliedToBot: Boolean(m.repliedToBot || (m.replyToId && chimeEngine.isReplyToBot(groupId, m.replyToId))),
@@ -1626,6 +1776,12 @@ async function flushGroupBuffer(groupId) {
   // Prefer explicit @mention or quote-reply to bot as fallback quote target
   const directTarget = [...trimmedItems].reverse().find((m) => m.mentionedSelf || m.repliedToBot);
   const { extraContext, quotedText, imagePaths, videoPaths, audioPaths } = await resolveExtraContext(trimmedItems, cfg, { isGroup: true, isOwnerPrivate: false });
+
+  const remainingGroupTriggers = extractTriggerMessageIds(trimmedItems, { isGroup: true });
+  if (remainingGroupTriggers.size > 0 && [...remainingGroupTriggers].every((id) => isMessageRecalled(id))) {
+    log(`Group ${groupId} skipped after context resolve (trigger messages recalled)`);
+    return;
+  }
 
   for (const m of trimmedItems) {
     if (m.messageId) seenMsgIds.add(String(m.messageId));
@@ -1756,9 +1912,10 @@ function enqueuePrivateBufferedItem(senderId, item, cfg) {
     privateTimers.delete(senderId);
     privateFirstAt.delete(senderId);
     privateDebounceSeq.set(senderId, (privateDebounceSeq.get(senderId) || 0) + 1);
-    const items = privateBuffers.get(senderId);
+    const rawItems = privateBuffers.get(senderId);
     privateBuffers.delete(senderId);
-    if (!items || !items.length) return;
+    const items = Array.isArray(rawItems) ? rawItems.filter((it) => !isMessageRecalled(it?.messageId)) : [];
+    if (!items.length) return;
     const latestCfg = loadConfig();
     const latestIsOwner = Boolean(latestCfg.ownerQQ && String(senderId) === String(latestCfg.ownerQQ));
     if (!latestIsOwner && !latestCfg.allowPrivateNonOwner) return;
@@ -1768,7 +1925,12 @@ function enqueuePrivateBufferedItem(senderId, item, cfg) {
       const { extraContext, quotedText, imagePaths, videoPaths, audioPaths } = allPokes
         ? { extraContext: "", quotedText: "", imagePaths: [], videoPaths: [], audioPaths: [] }
         : await resolveExtraContext(items, latestCfg, { isGroup: false, isOwnerPrivate: latestIsOwner });
-      const routeItems = allPokes ? items : items.filter((it) => !it.isPoke);
+      const activeItems = items.filter((it) => !isMessageRecalled(it?.messageId));
+      if (!activeItems.length) {
+        log(`Private ${senderId} skipped after context resolve (all messages recalled)`);
+        return;
+      }
+      const routeItems = allPokes ? activeItems : activeItems.filter((it) => !it.isPoke);
       const userTextJoined = routeItems.map((it) => it.text).filter(Boolean).join("\n");
       const hasMedia = imagePaths.length > 0 || videoPaths.length > 0 || audioPaths.length > 0;
       const taskFingerprint = latestIsOwner
@@ -1844,7 +2006,7 @@ function enqueuePrivateBufferedItem(senderId, item, cfg) {
             isOwner: latestIsOwner,
             ownerQQ: latestCfg.ownerQQ,
             botName: latestCfg.botName,
-            items,
+            items: activeItems,
             includePersona,
             persona,
             personaUpdated,
@@ -1854,7 +2016,7 @@ function enqueuePrivateBufferedItem(senderId, item, cfg) {
         {
           targetType: "private",
           targetId: senderId,
-          batchItems: items,
+          batchItems: activeItems,
         },
         {
           isRestricted: !latestIsOwner,
@@ -1939,14 +2101,16 @@ async function handleOneBotEvent(evt) {
     const groupId = String(evt.group_id || "");
     const recalledMsgId = String(evt.message_id || "");
     if (groupId && recalledMsgId) {
-      const rKey = `group:${groupId}`;
-      try {
-        const inv = invalidateBotGroupReply(rKey, recalledMsgId);
-        const purged = purgeChatLogMessages(rKey, [recalledMsgId]);
-        if (inv > 0 || purged > 0) {
-          log(`Group recall invalidated ${rKey} msg=${recalledMsgId} (replies=${inv}, logs=${purged})`);
-        }
-      } catch {}
+      handleInboundMessageRecall({ targetType: "group", targetId: groupId, messageId: recalledMsgId });
+    }
+    return;
+  }
+
+  if (evt.post_type === "notice" && evt.notice_type === "friend_recall") {
+    const userId = String(evt.user_id || "");
+    const recalledMsgId = String(evt.message_id || "");
+    if (userId && recalledMsgId) {
+      handleInboundMessageRecall({ targetType: "private", targetId: userId, messageId: recalledMsgId });
     }
     return;
   }

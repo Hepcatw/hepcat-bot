@@ -144,7 +144,7 @@ export function createContextPromptBuilder(ctx) {
         const sid = String(r.sender_id || "");
         const isBot = sid === "bot" || (getSelfId() && sid === String(getSelfId()));
         const isBoss = ownerQQ && sid === String(ownerQQ);
-        const roleTag = isBot ? "[我] " : (isBoss ? "[老大] " : "");
+        const roleTag = isBot ? "[我] " : (isBoss ? "[主人] " : "");
         const timeTag = formatRecentTimestamp(r.created_at, nowMs);
         const mid = !isBot && idx >= tailStartIdx && r.message_id ? `[msg=${r.message_id}] ` : "";
         return `  · ${timeTag}${mid}${roleTag}${r.sender_name || r.sender_id}: ${safeTruncate(r._cleanText, 120)}`;
@@ -498,7 +498,7 @@ export function createContextPromptBuilder(ctx) {
       const meta = [
         item.messageId ? `msg=${item.messageId}` : "",
         item.mentionedSelf ? "@" : "",
-        ownerQQ && String(item.senderId) === String(ownerQQ) ? "老大" : "",
+        ownerQQ && String(item.senderId) === String(ownerQQ) ? "主人" : "",
       ].filter(Boolean).join(" ");
       const tag = meta ? `[${meta}] ` : "";
       const isDirectItem = targetType === "private"

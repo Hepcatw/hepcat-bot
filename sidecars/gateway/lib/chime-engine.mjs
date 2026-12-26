@@ -12,7 +12,7 @@ const OTHER_BOT_LEARN_TTL_MS = 24 * 3600 * 1000;
 
 // Unmistakable other-bot command/menu/automated reply signatures (0-token auto-detection)
 const OTHER_BOT_OUTPUT_RE = /^(?:当前会话模型[:：]|已重置当前会话上下文|不认识模型「|可选模型[:：]|思考深度[:：]|模型剩余额度|今日运势|签到成功|抽卡结果|本群龙王|词云已生成|网关已重启就绪|已切换(?:全局)?模型)/;
-const FOLLOW_UP_DIRECT_CUE_RE = /(?:你|您|猫猫|猫娘|大小姐|哈基米|刚才|刚刚|上面|楼上|真的吗|为啥|为什么|然后呢|继续|展开说说|啥意思|什么意思|怎么说)/i;
+const FOLLOW_UP_DIRECT_CUE_RE = /(?:你|您|刚才|刚刚|上面|楼上|真的吗|为啥|为什么|然后呢|继续|展开说说|啥意思|什么意思|怎么说)/i;
 const SLASH_CMD_RE = /^(?:@\d{5,15}\s+)*\/[^\s]+/;
 export const CHIME_COOLDOWN_MS = 10 * 60 * 1000;
 export const CHIME_AFTER_BOT_SPOKE_MS = 3 * 60 * 1000;
@@ -473,8 +473,7 @@ export function createGroupChimeEngine({
     const interestRe = compileChimeKeywordsRegex(cfg.chimeKeywords);
     const hitInterest = Boolean(interestRe && interestRe.test(combinedText));
     const hitOwner = Boolean(
-      (ownerQQ && (items.some((m) => String(m.senderId) === ownerQQ) || combinedText.includes(`@${ownerQQ}`)))
-      || /老大/.test(combinedText),
+      ownerQQ && (items.some((m) => String(m.senderId) === ownerQQ) || combinedText.includes(`@${ownerQQ}`)),
     );
     const hitQuestionOrBanter = QUESTION_BANTER_RE.test(combinedText);
 
@@ -490,11 +489,11 @@ export function createGroupChimeEngine({
     const hints = [];
     if (hitInterest) {
       multiplier *= 3.0;
-      hints.push("聊到你擅长的AI/科技或感兴趣的话题");
+      hints.push("群友在提问求助或需要查证解答");
     }
     if (hitOwner) {
       multiplier *= 2.0;
-      hints.push("老大在群里说话/被提到");
+      hints.push("主人在群里说话/被提到");
     }
     if (hitQuestionOrBanter) {
       multiplier *= 1.8;
