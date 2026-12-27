@@ -1540,8 +1540,8 @@
               </div>
               <div class="mem-pref-row">
                 <div class="mem-pref-info">
-                  <div class="mem-pref-label">后台整理触发阈值（新消息条数）</div>
-                  <div class="mem-pref-hint">同一会话新增有效发言达到该条数才触发一批整理（10~500）。</div>
+                  <div class="mem-pref-label">后台整理触发阈值（过滤后精华条数）</div>
+                  <div class="mem-pref-hint">滤掉水聊与 AI 机器人后，累计达到该条数立刻整理一批（默认 200，10~500）。</div>
                 </div>
                 <div class="mem-pref-ctrl">
                   <input id="memoryDistillMinMessages" type="number" min="10" max="500" />
@@ -1549,8 +1549,8 @@
               </div>
               <div class="mem-pref-row">
                 <div class="mem-pref-info">
-                  <div class="mem-pref-label">后台整理冷却间隔（分钟）</div>
-                  <div class="mem-pref-hint">定时扫描新聊天的间隔（5~1440 分钟）。</div>
+                  <div class="mem-pref-label">后台整理时间兜底（分钟）</div>
+                  <div class="mem-pref-hint">未攒满精华条数时，距上次整理满该时长自动整理一次（默认 120 分钟）。</div>
                 </div>
                 <div class="mem-pref-ctrl">
                   <input id="memoryDistillIntervalMin" type="number" min="5" max="1440" />
@@ -1871,9 +1871,10 @@
         <!-- Sub-tab: 联想/日志 -->
         <div id="memSubAssoc" class="stack hidden" style="gap:10px;">
           <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;">
-            <span id="memAssocStats" class="chip">节点 0 · 边 0 · 向量 0</span>
+            <span id="memAssocStats" class="chip">账本 0 · Wiki页 0 · 节点 0 · 边 0 · 向量 0</span>
             <button id="assocRebuildBtn" class="btn sm">重建联想图</button>
             <button id="memMaintainNowBtn" class="btn sm">运行老化维护</button>
+            <button id="memCompileWikiBtn" class="btn sm">📚 合成人物 Wiki</button>
           </div>
           <div class="row" style="width:100%;gap:6px;flex-wrap:wrap;">
             <input id="assocQuery" type="text" placeholder="输入关键词预览 1~2 跳混合召回与联想扩散..." style="flex:1;min-width:180px;" />
@@ -2648,7 +2649,7 @@
       const recalls = data.recallLogs || [];
       if ($('memAssocCnt')) $('memAssocCnt').textContent = String(stats.assocEdges ?? recalls.length ?? 0);
       if ($('memAssocStats')) {
-        $('memAssocStats').textContent = `节点 ${stats.assocNodes || 0} · 边 ${stats.assocEdges || 0} · 向量 ${stats.embeddings || 0} · 概括 ${stats.compressed || 0} · 过时 ${stats.obsolete || 0}`;
+        $('memAssocStats').textContent = `账本 ${stats.ledgerCount || 0} · Wiki页 ${stats.wikiCardCount || 0} · 节点 ${stats.assocNodes || 0} · 边 ${stats.assocEdges || 0} · 向量 ${stats.embeddings || 0} · 过时 ${stats.obsolete || 0}`;
       }
 
       // Aurabot-style top stats tiles
@@ -3028,7 +3029,7 @@
             if (m.status && m.status !== 'fact') {
               const stSpan = document.createElement('span');
               stSpan.className = 'chip';
-              stSpan.textContent = m.status === 'hearsay' ? '听说' : '猜测';
+              stSpan.textContent = m.status === 'hearsay' ? '听说' : (m.status === 'joke' ? '玩梗' : '猜测');
               topLine.appendChild(stSpan);
             }
             if (m.memory_scope === 'group') {
@@ -3508,11 +3509,10 @@
             r.className = 'muted profile-desc';
             r.style.cssText = 'flex:1 1 auto; min-width:0; line-height:1.45; word-break:break-word;';
             const affScore = Number.isFinite(Number(p.affinity)) ? Number(p.affinity) : 60;
-            const affLbl = p.affinityLabel || '';
             const affEvents = Array.isArray(p.affinityEvents) ? p.affinityEvents : [];
             r.textContent = [
               p.is_automated ? '[自动播报]' : '',
-              `好感:${affScore}${affLbl ? `·${affLbl}` : ''}`,
+              `好感:${affScore}`,
               p.relationship,
               p.alias ? `别称:${p.alias}` : '',
               p.birthday ? `🎂${p.birthday}${p.birthdayToday ? '(今天)' : ''}` : '',
@@ -3640,7 +3640,7 @@
               ev.stopPropagation();
               const res = await callTool('qq_memory_affinity', { userId: String(p.user_id), delta: -5, reason: '面板快捷调整' });
               if (res?.ok === false) toast(res.reason === 'owner_protected' ? '主人好感度受保护，不会降低' : (res.reason || '调整失败'), true);
-              else toast(`好感已调至 ${res.score} (${res.label})`);
+              else toast(`好感已调至 ${res.score} 分`);
               await refreshStatus();
             });
             const plusBtn = document.createElement('button');
@@ -3651,7 +3651,7 @@
               ev.stopPropagation();
               const res = await callTool('qq_memory_affinity', { userId: String(p.user_id), delta: 5, reason: '面板快捷调整' });
               if (res?.ok === false) toast(res.reason || '调整失败', true);
-              else toast(`好感已调至 ${res.score} (${res.label})`);
+              else toast(`好感已调至 ${res.score} 分`);
               await refreshStatus();
             });
             const histBtn = document.createElement('button');
@@ -3956,9 +3956,9 @@
       $('quietStart').value = cfg.proactiveQuietStart ?? 23;
       $('quietEnd').value = cfg.proactiveQuietEnd ?? 8;
       if ($('memoryDistillEnabled')) $('memoryDistillEnabled').checked = cfg.memoryDistillEnabled !== false;
-      if ($('memoryDistillMinMessages')) $('memoryDistillMinMessages').value = cfg.memoryDistillMinMessages ?? 40;
-      if ($('memoryDistillIntervalMin')) $('memoryDistillIntervalMin').value = cfg.memoryDistillIntervalMin ?? 30;
-      if ($('memoryDistillDailyBatches')) $('memoryDistillDailyBatches').value = cfg.memoryDistillDailyBatches ?? 24;
+      if ($('memoryDistillMinMessages')) $('memoryDistillMinMessages').value = cfg.memoryDistillMinMessages ?? 200;
+      if ($('memoryDistillIntervalMin')) $('memoryDistillIntervalMin').value = cfg.memoryDistillIntervalMin ?? 120;
+      if ($('memoryDistillDailyBatches')) $('memoryDistillDailyBatches').value = cfg.memoryDistillDailyBatches ?? 30;
       if ($('memoryDistillPresentOnly')) $('memoryDistillPresentOnly').checked = Boolean(cfg.memoryDistillPresentOnly);
       if ($('memoryGroupImpressionEnabled')) $('memoryGroupImpressionEnabled').checked = cfg.memoryGroupImpressionEnabled !== false;
       if ($('memoryShortTermEnabled')) $('memoryShortTermEnabled').checked = cfg.memoryShortTermEnabled !== false;
@@ -4249,9 +4249,9 @@
         memoryDistillEnabled: $('memoryDistillEnabled') ? $('memoryDistillEnabled').checked : true,
         memoryDistillPresentOnly: Boolean($('memoryDistillPresentOnly')?.checked),
         memoryGroupPublicEnabled: $('memoryGroupPublicEnabled') ? $('memoryGroupPublicEnabled').checked : true,
-        memoryDistillMinMessages: Math.max(10, Math.min(500, Number($('memoryDistillMinMessages')?.value) || 40)),
-        memoryDistillIntervalMin: Math.max(5, Math.min(1440, Number($('memoryDistillIntervalMin')?.value) || 30)),
-        memoryDistillDailyBatches: Math.max(1, Math.min(200, Number($('memoryDistillDailyBatches')?.value) || 24)),
+        memoryDistillMinMessages: Math.max(10, Math.min(500, Number($('memoryDistillMinMessages')?.value) || 200)),
+        memoryDistillIntervalMin: Math.max(5, Math.min(1440, Number($('memoryDistillIntervalMin')?.value) || 120)),
+        memoryDistillDailyBatches: Math.max(1, Math.min(200, Number($('memoryDistillDailyBatches')?.value) || 30)),
         maxMemoriesPerTurn: Math.max(0, Math.min(10, Number($('maxMemoriesPerTurn')?.value ?? 3))),
         assocExtraSlots: Math.max(0, Math.min(4, Number($('assocExtraSlots')?.value ?? 2))),
         memoryShortTermEnabled: $('memoryShortTermEnabled') ? $('memoryShortTermEnabled').checked : true,
@@ -4315,12 +4315,26 @@
       if (btn) { btn.disabled = true; btn.textContent = '维护中...'; }
       try {
         const res = await callTool('qq_memory_maintain', { force: true });
-        toast(`维护完成：结晶 ${res?.crystallized || 0} · 压缩 ${res?.compressed || 0} · 合并 ${res?.merged || 0}`);
+        toast(`维护完成：结晶 ${res?.crystallized || 0} · 压缩 ${res?.compressed || 0} · 合并 ${res?.merged || 0}${res?.wikiCompiled ? ` · Wiki ${res.wikiCompiled}份` : ''}`);
         await refreshStatus();
       } catch (err) {
         toast(err?.message || '维护失败', true);
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = '运行老化维护'; }
+      }
+    });
+    $('memCompileWikiBtn')?.addEventListener('click', async () => {
+      const btn = $('memCompileWikiBtn');
+      if (btn) { btn.disabled = true; btn.textContent = '合成中...'; }
+      try {
+        const res = await callTool('qq_memory_compile_wiki', { force: false, maxPeople: 12 });
+        if (!res?.ok) toast(res?.reason || '合成失败', true);
+        else toast(res.compiled > 0 ? `已合成 ${res.compiled} 份人物客观事实 Wiki 页` : '所有活跃人物 Wiki 页均已是最新');
+        await refreshStatus();
+      } catch (err) {
+        toast(err?.message || '合成失败', true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '📚 合成人物 Wiki'; }
       }
     });
     $('recallRefreshBtn')?.addEventListener('click', async () => {
@@ -4970,11 +4984,21 @@
         return { kind: 'group', id: gid, title: name || `群聊 ${gid}`, subId: `group:${gid}` };
       }
       if (cleanKey.startsWith('private:')) {
-        const qq = cleanKey.slice(8);
+        const isWork = cleanKey.endsWith(':work');
+        const qq = isWork ? cleanKey.slice(8, -5) : cleanKey.slice(8);
         const prof = (state?.profiles || []).find((p) => String(p.user_id) === qq);
         const isOwner = state?.config?.ownerQQ && String(state.config.ownerQQ) === qq;
         const nick = prof?.nickname || sessObj?.last_sender_name || (isOwner ? '老大' : '');
-        return { kind: 'private', id: qq, title: nick || `私聊 ${qq}`, subId: `private:${qq}` };
+        const baseTitle = nick || `私聊 ${qq}`;
+        return {
+          kind: 'private',
+          id: qq,
+          title: isWork ? `💼 ${baseTitle} · 工作模式` : baseTitle,
+          subId: cleanKey,
+        };
+      }
+      if (cleanKey === 'mc:main' || cleanKey.startsWith('mc:')) {
+        return { kind: 'other', id: cleanKey, title: `⛏️ Minecraft · ${cleanKey}`, subId: cleanKey };
       }
       return { kind: 'other', id: cleanKey, title: cleanKey, subId: cleanKey };
     }
@@ -5286,8 +5310,11 @@
             const rShare = c.totalTokens > 0 ? Math.round((c.replyTokens / c.totalTokens) * 100) : 0;
             const sShare = c.totalTokens > 0 ? Math.round((c.silentTokens / c.totalTokens) * 100) : 0;
             const bShare = Math.max(0, 100 - rShare - sShare);
-            const isGroup = String(c.chatKey || '').startsWith('group:');
-            const tag = isGroup ? '群聊' : (String(c.chatKey || '').startsWith('private:') ? '私聊' : '系统');
+            const ckStr = String(c.chatKey || '');
+            const isGroup = ckStr.startsWith('group:');
+            const tag = isGroup
+              ? '群聊'
+              : (ckStr.endsWith(':work') ? '工作' : (ckStr.startsWith('mc:') ? 'MC' : (ckStr.startsWith('private:') ? '私聊' : '系统')));
             return `<div class="tok-chat-row">
               <div style="flex:1;min-width:180px">
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -5589,7 +5616,7 @@
         const affScore = Number.isFinite(Number(p.affinity)) ? Number(p.affinity) : 60;
         const aff = document.createElement('span');
         aff.className = 'pw-aff-pill' + (affScore < 0 ? ' neg' : affScore >= 75 ? ' high' : '');
-        aff.textContent = `${affScore} · ${p.affinityLabel || '友善'}`;
+        aff.textContent = `好感 ${affScore}`;
         nmRow.appendChild(aff);
         who.appendChild(nmRow);
 
@@ -5710,10 +5737,15 @@
         auto.className = 'pw-tag';
         auto.textContent = '自动播报';
         top.appendChild(auto);
+      } else if (/(?:ai)?(?:机器人|bot)/i.test(String(p.relationship || ''))) {
+        const botTag = document.createElement('span');
+        botTag.className = 'pw-tag';
+        botTag.textContent = 'AI机器人';
+        top.appendChild(botTag);
       }
       const affPill = document.createElement('span');
       affPill.className = 'pw-aff-pill' + (affScore < 0 ? ' neg' : affScore >= 75 ? ' high' : '');
-      affPill.textContent = `好感度 ${affScore} · ${p.affinityLabel || '友善'}`;
+      affPill.textContent = `好感度 ${affScore} 分`;
       top.appendChild(affPill);
       const sp = document.createElement('span');
       sp.className = 'spacer';
@@ -5775,13 +5807,10 @@
         form.className = 'pw-form';
         const fieldDefs = [
           ['nickname', '昵称', p.nickname || '', false, false],
-          ['alias', '称呼/别称 (alias)', p.alias || '', false, false],
+          ['alias', '称呼/别称', p.alias || '', false, false],
           ['relationship', '关系', p.relationship || '', false, false],
           ['birthday', '生日 (MM-DD)', p.birthday || '', false, false],
-          ['handle', '账号/叫法 (handle)', p.handle || '', false, false],
-          ['style', '说话方式 (style)', p.style || '', true, false],
-          ['persona', '性格 (persona)', p.persona || '', true, false],
-          ['impression', '整体印象 (impression)', p.impression || '', true, true],
+          ['impression', '整体印象', p.impression || '', true, true],
         ];
         const inputs = {};
         for (const [key, label, val, isArea, full] of fieldDefs) {
@@ -5903,9 +5932,6 @@
               alias: inputs.alias.value.trim(),
               relationship: inputs.relationship.value.trim(),
               birthday: inputs.birthday.value.trim(),
-              handle: inputs.handle.value.trim(),
-              style: inputs.style.value.trim(),
-              persona: inputs.persona.value.trim(),
               impression: inputs.impression.value.trim(),
               isAutomated: autoChk.checked,
               tags: pwEditTags,
@@ -5935,14 +5961,15 @@
       } else {
         const traits = document.createElement('div');
         traits.className = 'pw-traits';
-        for (const [k, label, val] of [
-          ['birthday', '生日', p.birthday ? p.birthday + (p.birthdayToday ? '（今天！）' : '') : ''],
-          ['relationship', '关系', p.relationship || ''],
-          ['style', '说话方式', p.style || ''],
-          ['persona', '性格特点', p.persona || ''],
-          ['alias', '称呼/别称', p.alias || ''],
-          ['handle', '账号/叫法', p.handle || ''],
-        ]) {
+        const traitItems = [
+          ['relationship', '关系', p.relationship || '', '未标注'],
+          ['alias', '称呼/别称', p.alias || '', '暂无'],
+          ['birthday', '生日', p.birthday ? p.birthday + (p.birthdayToday ? '（今天！）' : '') : '', '暂无'],
+        ];
+        if (p.style) traitItems.push(['style', '说话方式', p.style, '']);
+        if (p.persona) traitItems.push(['persona', '性格特点', p.persona, '']);
+        if (p.handle) traitItems.push(['handle', '账号/叫法', p.handle, '']);
+        for (const [k, label, val, emptyLabel] of traitItems) {
           const box = document.createElement('div');
           box.className = 'pw-trait';
           const kt = document.createElement('div');
@@ -5950,12 +5977,55 @@
           kt.textContent = label;
           const vt = document.createElement('div');
           vt.className = 'v' + (!val ? ' empty' : '');
-          vt.textContent = val || '还不了解';
+          vt.textContent = val || emptyLabel || '暂无';
           box.appendChild(kt);
           box.appendChild(vt);
           traits.appendChild(box);
         }
         el.appendChild(traits);
+      }
+
+      // Objective Fact Wiki Card (Layer-2 synthesized page)
+      if (!p.is_automated) {
+        const wikiCardEl = document.createElement('div');
+        wikiCardEl.className = 'card';
+        const hasWiki = Boolean(p.wikiCard && p.wikiCard.trim());
+        const wikiTimeStr = p.wikiUpdatedAt ? fmtTime(p.wikiUpdatedAt) : '';
+        const wikiHead = document.createElement('div');
+        wikiHead.className = 'card-head';
+        wikiHead.innerHTML = `<div>
+          <h2 class="card-title">📚 客观事实 Wiki 页</h2>
+          <div class="muted" style="font-size:11.5px;margin-top:2px;">${hasWiki ? `后台增量自动维护，已综合碎片记忆去重纠错${wikiTimeStr ? ' · 更新于 ' + pwEsc(wikiTimeStr) : ''}` : '暂未合成（满 3 条记忆后后台自动增量合成，也可点击右侧立即合成）'}</div>
+        </div>`;
+        const recompileBtn = document.createElement('button');
+        recompileBtn.type = 'button';
+        recompileBtn.className = 'btn sm';
+        recompileBtn.textContent = hasWiki ? '重新合成' : '立即合成';
+        recompileBtn.addEventListener('click', async () => {
+          recompileBtn.disabled = true;
+          recompileBtn.textContent = '合成中...';
+          try {
+            const r = await callTool('qq_memory_compile_wiki', { userId: p.qq, force: true, maxPeople: 1 });
+            if (r?.ok && r.compiled > 0) {
+              toast('Wiki 页合成完成');
+              await loadPersonaWall({ keepSelected: true });
+            } else {
+              toast(r?.reason || '暂无足够记忆可合成', true);
+            }
+          } catch (err) {
+            toast(err?.message || '合成失败', true);
+          } finally {
+            recompileBtn.disabled = false;
+            recompileBtn.textContent = hasWiki ? '重新合成' : '立即合成';
+          }
+        });
+        wikiHead.appendChild(recompileBtn);
+        wikiCardEl.appendChild(wikiHead);
+        const wikiBody = document.createElement('div');
+        wikiBody.style.cssText = 'font-size:13px;line-height:1.65;white-space:pre-wrap;word-break:break-word;margin-top:8px;' + (hasWiki ? '' : 'color:var(--muted);');
+        wikiBody.textContent = hasWiki ? p.wikiCard : '尚未合成客观事实 Wiki 页（目前回退使用简短印象）。';
+        wikiCardEl.appendChild(wikiBody);
+        el.appendChild(wikiCardEl);
       }
 
       // Affinity Card
@@ -5966,7 +6036,7 @@
           <h2 class="card-title">好感度</h2>
           <div class="muted" style="font-size:11.5px;margin-top:2px;">范围 -100 ~ 100（默认 60；0 以下为讨厌；-100~-90 与 90~100 呈非均匀逼近）。</div>
         </div>
-        <span class="pw-aff-pill${affScore < 0 ? ' neg' : affScore >= 75 ? ' high' : ''}">${affScore} · ${pwEsc(p.affinityLabel || '友善')}</span>
+        <span class="pw-aff-pill${affScore < 0 ? ' neg' : affScore >= 75 ? ' high' : ''}">${affScore} 分</span>
       </div>
       <div class="pw-aff-bar" aria-label="好感度 ${affScore}">
         <div class="pw-aff-zone-neg"></div>
@@ -6270,10 +6340,10 @@
       tierBadge.className = 'pw-tag';
       tierBadge.textContent = (m.tierLabel || '一般') + (m.tierDays ? ` · ${m.tierDays}天` : '');
       sub.appendChild(tierBadge);
-      if (m.status === 'hearsay' || m.status === 'guess') {
+      if (m.status === 'hearsay' || m.status === 'guess' || m.status === 'joke') {
         const sb = document.createElement('span');
         sb.className = 'pw-tag warn';
-        sb.textContent = m.status === 'hearsay' ? '听说' : '可能';
+        sb.textContent = m.status === 'hearsay' ? '听说' : (m.status === 'joke' ? '玩梗' : '可能');
         sub.appendChild(sb);
       }
       if (isOld && m.supersededText) {

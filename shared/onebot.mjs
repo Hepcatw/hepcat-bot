@@ -205,30 +205,6 @@ export function buildImageSegment(fileOrUrl, { sticker = true } = {}) {
   return [{ type: "image", data }];
 }
 
-export function buildRecordSegment(fileOrUri) {
-  return [{ type: "record", data: { file: String(fileOrUri || "") } }];
-}
-
-export function extractStickersFromEvent(evt) {
-  const out = [];
-  const segs = Array.isArray(evt?.message) ? evt.message : [];
-  for (const seg of segs) {
-    if (!seg || typeof seg !== "object") continue;
-    if (seg.type === "image" && (seg.data?.sub_type === 1 || seg.data?.subType === 1 || seg.data?.emoji_id)) {
-      const url = seg.data?.url || seg.data?.file;
-      if (url && /^https?:\/\//i.test(String(url))) {
-        out.push({ url: String(url), note: String(seg.data?.summary || "") });
-      }
-    } else if (seg.type === "mface") {
-      const url = seg.data?.url;
-      if (url && /^https?:\/\//i.test(String(url))) {
-        out.push({ url: String(url), note: String(seg.data?.summary || "") });
-      }
-    }
-  }
-  return out;
-}
-
 export function extractAnyImagesFromEvent(evt) {
   const out = [];
   const segs = Array.isArray(evt?.message) ? evt.message : [];
@@ -269,13 +245,6 @@ export function extractAnyImagesFromEvent(evt) {
 
 export async function getImageInfo(conn, file) {
   return callOneBotApi(conn, "get_image", { file: String(file || "") });
-}
-
-export async function getRecordInfo(conn, file, outFormat = "mp3", timeoutMs = 10000) {
-  return callOneBotApi(conn, "get_record", {
-    file: String(file || ""),
-    out_format: String(outFormat || "mp3"),
-  }, timeoutMs);
 }
 
 export function extractEventTextAndMentions(evt, selfId) {

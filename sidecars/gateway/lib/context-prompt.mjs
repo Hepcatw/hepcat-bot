@@ -11,6 +11,7 @@ import {
   isSelfMemoryCandidate,
   listRecentBotGroupReplies,
   listRelations,
+  recordRecallLog,
   searchMemoriesHybrid,
 } from "../../../shared/memory.mjs";
 import {
@@ -24,7 +25,7 @@ import {
   getForwardMsg,
   getMsg,
 } from "../../../shared/onebot.mjs";
-import { checkInboundSafety, isBlockedUser } from "../../../shared/safety-guard.mjs";
+import { checkInboundSafety, getBlockedUserEntry, isBlockedUser } from "../../../shared/safety-guard.mjs";
 
 export function createContextPromptBuilder(ctx) {
   const {
@@ -144,7 +145,7 @@ export function createContextPromptBuilder(ctx) {
         const sid = String(r.sender_id || "");
         const isBot = sid === "bot" || (getSelfId() && sid === String(getSelfId()));
         const isBoss = ownerQQ && sid === String(ownerQQ);
-        const roleTag = isBot ? "[我] " : (isBoss ? "[主人] " : "");
+        const roleTag = isBot ? "[我] " : (isBoss ? "[老大] " : "");
         const timeTag = formatRecentTimestamp(r.created_at, nowMs);
         const mid = !isBot && idx >= tailStartIdx && r.message_id ? `[msg=${r.message_id}] ` : "";
         return `  · ${timeTag}${mid}${roleTag}${r.sender_name || r.sender_id}: ${safeTruncate(r._cleanText, 120)}`;
@@ -261,11 +262,14 @@ export function createContextPromptBuilder(ctx) {
               ? rawQText
               : rawQText.replace(/\[(?:图片|视频|语音)(?::[^\]]*)?\]/g, "").replace(/\s+/g, " ").trim();
             const isAuditAlertQuoted = /^⚠️\s*DeepSeek\s*外审拦截/.test(qText);
+            const blockedEntry = (!isBossQuoted && qUid) ? getBlockedUserEntry(qUid) : null;
+            const isManualBlockedQuoted = Boolean(blockedEntry && blockedEntry.category === "manual");
+            const isSafetyBlockedQuoted = Boolean(blockedEntry && blockedEntry.category !== "manual");
             const unsafeQuoted = isAuditAlertQuoted
-              || (!isBossQuoted && qUid && isBlockedUser(qUid))
+              || isSafetyBlockedQuoted
               || (qText && checkInboundSafety(qText).blocked);
             if (!unsafeQuoted) {
-              if (qText) {
+              if (!isManualBlockedQuoted && qText) {
                 const qName = String(quoted.sender?.card || quoted.sender?.nickname || qUid || "未知");
                 const qWho = qUid ? `${qName}(${qUid})` : qName;
                 quotedLines.push(`- [msg=${it.replyToId}] ${qWho}: ${safeTruncate(qText, 300)}`);
@@ -280,9 +284,9 @@ export function createContextPromptBuilder(ctx) {
                 for (const qAud of parsedQuoted.audios || []) {
                   allAudios.push(qAud);
                 }
-                // Only expand quoted forward if it was NOT sent by the bot itself
+                // Only expand quoted forward if it was NOT sent by the bot itself or a manually blocked user
                 const isBotQuoted = Boolean(getSelfId() && qUid && qUid === String(getSelfId()));
-                if (!isBotQuoted) {
+                if (!isBotQuoted && !isManualBlockedQuoted) {
                   for (const fid of (parsedQuoted.forwardIds || []).slice(0, 1)) {
                     if (!fid || seenForwardIds.has(fid)) continue;
                     seenForwardIds.add(fid);
@@ -317,7 +321,7 @@ export function createContextPromptBuilder(ctx) {
     let imagePaths = [];
     if (allImages.length > 0) {
       try {
-        const downloaded = await downloadInboundImages(allImages, conn, 3);
+        const downloaded = await downloadInboundImages(allImages, conn, 6);
         if (downloaded.length > 0) {
           imagePaths = downloaded.map((d) => d.path).filter(Boolean);
         }
@@ -461,9 +465,11 @@ export function createContextPromptBuilder(ctx) {
       lines.push(`[GATEWAY_RESTARTED at ${GATEWAY_STARTED_TIME_STR}]`);
     }
 
-    // Inject preceding chat messages: first turn uses firstTurnRecentContextLines, subsequent turns use maxRecentContextLines
+    // Inject preceding chat messages: first turn uses firstTurnRecentContextLines (capped to 6 in :work mode to keep coding sessions lean), subsequent turns use maxRecentContextLines
     const isFirstTurn = !convId || Boolean(includePersona);
-    const baseRecentLimit = isFirstTurn ? budgets.firstTurnRecentContextLines : budgets.maxRecentContextLines;
+    const isWorkMode = String(chatKey || "").endsWith(":work");
+    const firstTurnCap = isWorkMode ? Math.min(budgets.firstTurnRecentContextLines, 6) : budgets.firstTurnRecentContextLines;
+    const baseRecentLimit = isFirstTurn ? firstTurnCap : budgets.maxRecentContextLines;
     const recentLimit = turnMode === "chime_in" && baseRecentLimit > 0 ? Math.max(baseRecentLimit, 16) : baseRecentLimit;
     let seenLogIds = [];
     if (recentLimit > 0) {
@@ -498,7 +504,7 @@ export function createContextPromptBuilder(ctx) {
       const meta = [
         item.messageId ? `msg=${item.messageId}` : "",
         item.mentionedSelf ? "@" : "",
-        ownerQQ && String(item.senderId) === String(ownerQQ) ? "主人" : "",
+        ownerQQ && String(item.senderId) === String(ownerQQ) ? "老大" : "",
       ].filter(Boolean).join(" ");
       const tag = meta ? `[${meta}] ` : "";
       const isDirectItem = targetType === "private"
@@ -526,21 +532,18 @@ export function createContextPromptBuilder(ctx) {
     };
     for (const uid of speakerIds) {
       const prof = getUserProfile(uid);
-      const hasAff = prof && currentCfg.affinityEnabled !== false && (prof.affinity !== 60 || (Array.isArray(prof.affinityEvents) && prof.affinityEvents.length > 0));
-      if (prof && (prof.impression || prof.relationship || prof.alias || prof.style || prof.persona || prof.handle || prof.like_status || prof.birthday || prof.is_automated || hasAff)) {
+      const summaryText = String(prof?.wiki_card || prof?.impression || "").trim();
+      if (prof && (summaryText || prof.relationship || prof.alias || prof.style || prof.persona || prof.handle || prof.birthday || prof.is_automated)) {
         const bdShown = prof.birthday ? showBirthday(prof.birthday) : "";
-        const affShown = hasAff ? `好感:${prof.affinity}(${prof.affinityLabel || ""})` : "";
         const parts = [
           prof.is_automated ? "自动播报机器人" : "",
           prof.relationship,
           prof.alias ? `别称:${prof.alias}` : "",
           bdShown ? `生日:${bdShown}` : "",
           prof.style ? `风格:${prof.style}` : "",
-          affShown,
-          prof.like_status ? `印象好感:${prof.like_status}` : "",
           prof.persona || "",
           prof.handle || "",
-          prof.impression || "",
+          summaryText,
         ].filter(Boolean);
         const entry = `${prof.nickname || uid}:${parts.join("/")}`;
         const uidKey = String(uid);
@@ -578,8 +581,20 @@ export function createContextPromptBuilder(ctx) {
     const isPublicGroup = targetType === "group";
     const ownerStr = String(ownerQQ || "").trim();
     const excludeAbout = isPublicGroup && ownerStr ? [ownerStr] : [];
-    const queryText = items.map((i) => i.text).join(" ").slice(0, 200);
-    if (budgets.maxMemoriesPerTurn > 0) try {
+    const cleanQueryBase = items
+      .map((i) => String(i.text || "").replace(/\[(?:合并转发|图片|视频|语音|文件|表情)(?::[^\]]*)?\]/g, " ").replace(/@\d{5,15}\b/g, " "))
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const extraCleanForQuery = String(extraContext || "")
+      .replace(/^\[(?:QUOTED|FORWARD_MSG|IMAGES|VIDEOS|AUDIOS)[^\]]*\]$/gm, " ")
+      .replace(/^-\s*\[msg=[^\]]+\]\s*[^:：]+[:：]\s*/gm, " ")
+      .replace(/^\s*·\s*[^:：]+[:：]\s*/gm, " ")
+      .replace(/\[(?:图片|视频|语音|文件|表情)(?::[^\]]*)?\]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const queryText = [cleanQueryBase, extraCleanForQuery].filter(Boolean).join(" ").slice(0, 260);
+    if (budgets.maxMemoriesPerTurn > 0 && queryText.length >= 2) try {
       const activeIds = new Set([...speakerIds].map((id) => String(id)));
       const fullTurnText = [
         ...items.map((i) => `${i.senderName || ""} ${i.text || ""}`),
@@ -612,7 +627,9 @@ export function createContextPromptBuilder(ctx) {
         includeAssoc: assocOn && assocExtra > 0,
         assocLimit: assocExtra,
         assocHops: Math.max(1, Math.min(2, Number(currentCfg.assocHops ?? 2))),
-        logRecall: true,
+        minSimilarity: 0.68,
+        requireSemanticOrNonNameBm25: true,
+        logRecall: false,
         whereKey: chatKey,
         touch: false,
       });
@@ -637,6 +654,9 @@ export function createContextPromptBuilder(ctx) {
         ...assocMems.slice(0, assocExtra),
       ];
       if (mems.length > 0) {
+        try {
+          recordRecallLog({ whereKey: chatKey, query: queryText, hits: mems, shownIds: mems.map((m) => m.id) });
+        } catch {}
         for (const m of mems) seenMemIds.push(m.id);
         touchMeta = {
           ids: [...seenMemIds],
@@ -644,7 +664,7 @@ export function createContextPromptBuilder(ctx) {
           assocHits: mems.filter((m) => m.assocHop && m.assocOf).map((m) => ({ via: m.assocOf, id: m.id })),
         };
         const compact = mems.map((m) => {
-          const st = m.status === "hearsay" ? "(听说)" : (m.status === "guess" ? "(猜测)" : "");
+          const st = m.status === "hearsay" ? "(听说)" : (m.status === "guess" ? "(猜测)" : (m.status === "joke" ? "(玩梗)" : ""));
           const gp = m.memory_scope === "group" ? "[群公共]" : "";
           const ah = m.assocHop ? `(联想${m.assocHop > 1 ? m.assocHop : ""})` : "";
           return `${gp}${st}${ah}${m.subject ? m.subject + ":" : ""}${truncateText(stripLeadingMemoryTs(m.content), 96)}`;
@@ -654,7 +674,8 @@ export function createContextPromptBuilder(ctx) {
 
       // Inject relevant person relations graph (hide global owner relations in any group or non-owner private room)
       try {
-        const rawRels = listRelations({ chatKey, userIds: [...activeIds], limit: 12 });
+        const relChatKey = String(chatKey || "").replace(/:work$/, "");
+        const rawRels = listRelations({ chatKey: relChatKey, userIds: [...activeIds], limit: 12 });
         const rels = rawRels
           .filter((r) => {
             if ((isPublicGroup || (targetType === "private" && !isOwner)) && ownerStr) {

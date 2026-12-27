@@ -175,7 +175,7 @@ class McpBridge {
 
   async callTool(name, args = {}) {
     await this.ensureStarted();
-    const timeoutMs = (name === "qq_memory_distill_now" || name === "qq_memory_maintain") ? 180000 : 30000;
+    const timeoutMs = (name === "qq_memory_distill_now" || name === "qq_memory_maintain" || name === "qq_memory_compile_wiki") ? 180000 : 30000;
     return this.request("tools/call", { name, arguments: args }, timeoutMs);
   }
 }

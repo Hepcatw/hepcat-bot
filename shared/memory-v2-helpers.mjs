@@ -253,21 +253,6 @@ export function rowMatchesWindow(row, win, now = Date.now()) {
   return ts >= win.start && ts <= win.end;
 }
 
-export function whenText(at, now = Date.now()) {
-  if (!at) return "";
-  const d = new Date(at);
-  const n = new Date(now);
-  const day0 = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const days = Math.round((day0(n) - day0(d)) / 86400_000);
-  const md = `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  if (days <= 0) return "今天";
-  if (days === 1) return "昨天";
-  if (days < 7) return `${days}天前`;
-  if (d.getFullYear() === n.getFullYear()) return md;
-  if (d.getFullYear() === n.getFullYear() - 1) return `去年${md}`;
-  return `${d.getFullYear()}-${md}`;
-}
-
 // ---------- Compression limits & anti-hallucination verification ----------
 export const COMPRESS_LIMITS = Object.freeze({
   maxCallsPerRun: 2,
@@ -320,32 +305,6 @@ function insideRanges(ranges, start, end) {
 }
 
 const AFFINITY_TAG_RE = /<affinity\b([^<>]*?)\/?>(?:\s*<\/affinity>)?/gi;
-const ATTR_RE = /([a-zA-Z_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
-
-export function parseAffinityTags(raw) {
-  const text = String(raw || "");
-  if (!/<affinity\b/i.test(text)) return [];
-  const ranges = text.includes("`") || text.includes("~~~") ? findCodeRanges(text) : [];
-  const out = [];
-  for (const m of text.matchAll(AFFINITY_TAG_RE)) {
-    const start = m.index ?? 0;
-    if (insideRanges(ranges, start, start + m[0].length)) continue;
-    const attrs = {};
-    for (const am of (m[1] || "").matchAll(ATTR_RE)) {
-      const k = String(am[1] || "").toLowerCase();
-      const v = am[2] ?? am[3] ?? am[4] ?? "";
-      if (k) attrs[k] = v.trim();
-    }
-    const parsedDelta = Number(attrs.delta ?? attrs.d ?? attrs.v ?? "0");
-    if (!Number.isFinite(parsedDelta)) continue;
-    const delta = Math.max(-15, Math.min(15, Math.round(parsedDelta * 10) / 10));
-    if (delta === 0) continue;
-    const userId = String(attrs.userid ?? attrs.uid ?? attrs.qq ?? attrs.user ?? "").trim();
-    const reason = String(attrs.reason ?? attrs.note ?? "").trim().slice(0, 60);
-    out.push({ userId, delta, reason });
-  }
-  return out;
-}
 
 export function stripAffinityTags(raw) {
   const text = String(raw || "");
@@ -400,17 +359,8 @@ export function applyAffinityDelta(currentScore, rawDelta) {
   };
 }
 
-export function affinityLabel(score) {
-  const s = clampAffinity(score);
-  if (s >= 90) return "挚爱";
-  if (s >= 75) return "亲近";
-  if (s >= 55) return "友善";
-  if (s >= 30) return "熟识";
-  if (s >= 0) return "冷淡";
-  if (s >= -30) return "反感";
-  if (s >= -70) return "讨厌";
-  if (s >= -90) return "厌恶";
-  return "极度排斥";
+export function affinityLabel() {
+  return "";
 }
 
 export function normalizeAffinity(profile) {

@@ -601,6 +601,19 @@ const TOOLS = [
     _meta: APP_CALLABLE_META,
   },
   {
+    name: "qq_memory_compile_wiki",
+    description: "Synthesize objective fact Wiki cards for active people (or a specific userId) from their fragmented memories.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        userId: { type: "string" },
+        force: { type: "boolean" },
+        maxPeople: { type: "integer" },
+      },
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
     name: "qq_persona_wall_overview",
     description: "List all known people for the Aurabot-style Persona Wall with affinity, tags, groups, activity, and counts.",
     inputSchema: {
@@ -935,7 +948,10 @@ async function collectStatusSnapshot({ includeAvatars = true, includeObsoleteMem
   for (const s of sessions) {
     const ck = String(s?.chat_key || "");
     if (ck.startsWith("group:")) groupSet.push(ck.slice(6));
-    else if (ck.startsWith("private:")) qqSet.push(ck.slice(8));
+    else {
+      const pm = ck.match(/^private:(\d{5,15})(?::|$)/);
+      if (pm) qqSet.push(pm[1]);
+    }
   }
   for (const b of blockedUsers) {
     if (b?.userId) qqSet.push(b.userId);
@@ -1601,6 +1617,22 @@ async function handleToolCall(name, args = {}) {
     } catch {
       const cfg = loadConfig();
       return await runMemoryMaintenanceCycle(cfg, { force: Boolean(args.force) });
+    }
+  }
+
+  if (name === "qq_memory_compile_wiki") {
+    try {
+      return await callGatewayIpc(
+        "/compile-wiki",
+        {
+          userId: String(args.userId || "").trim(),
+          force: Boolean(args.force),
+          maxPeople: Number(args.maxPeople) || 12,
+        },
+        175000,
+      );
+    } catch (err) {
+      return { ok: false, reason: err?.message || "gateway_ipc_unavailable", compiled: 0, results: [] };
     }
   }
 

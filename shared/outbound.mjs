@@ -1,8 +1,8 @@
 // Shared outbound QQ message sender used by both gateway (direct-reply mode) and MCP qq_send_message.
 import { loadConfig, resolveOneBotConnection } from "./config.mjs";
 import { mdToPlain, splitForQQ } from "./md-to-plain.mjs";
-import { nudgeAffinity, saveMemory } from "./memory.mjs";
-import { parseAffinityTags, stripAffinityTags } from "./memory-v2-helpers.mjs";
+import { saveMemory } from "./memory.mjs";
+import { stripAffinityTags } from "./memory-v2-helpers.mjs";
 import { buildImageSegment, buildMessageSegments, sendGroupMsg, sendPrivateMsg } from "./onebot.mjs";
 import { hasExactStickerCodeword, pickStickerByTag } from "./stickers.mjs";
 
@@ -15,6 +15,8 @@ const INLINE_MEM_TIER_MAP = {
   "琐碎": { tier: 1, importance: 1 },
   "短暂": { tier: 4, importance: 1 },
 };
+
+const INLINE_AFFINITY_MEM_RE = /(?:好感度?(?:为|是|扣|加|归零|清零|掉到|涨到|降到|升到|只有|满分|上限|排行|\d+分)|刷好感|测(?:试)?(?:0|零)好感|转小鱼干|扣了?\d+分|加了?\d+分)/i;
 
 function replaceOutsideCode(text, regex, replacer) {
   const s = String(text || "");
@@ -118,7 +120,6 @@ export async function sendFormattedQQMessage({
 }) {
   const cleanType = String(targetType || "").trim();
   const cleanId = String(targetId || "").trim();
-  const affinityChanges = parseAffinityTags(text);
   const textWithoutAffinity = stripAffinityTags(text);
   const { cleaned: strippedText, memories: inlineMemories } = stripInlineMemoryTags(textWithoutAffinity);
   const rawText = strippedText.trim();
@@ -152,6 +153,9 @@ export async function sendFormattedQQMessage({
       return { aboutQQ: "", aboutName: "" };
     };
     for (const mem of inlineMemories.slice(0, 3)) {
+      if (!(isOwner && cleanType === "private") && INLINE_AFFINITY_MEM_RE.test(String(mem.content || ""))) {
+        continue;
+      }
       const target = cleanType === "private"
         ? { aboutQQ: cleanId, aboutName: isOwner ? "老大" : "" }
         : resolveGroupMemAuthor(mem);
@@ -172,25 +176,9 @@ export async function sendFormattedQQMessage({
     }
   }
 
-  // Apply silent <affinity .../> tags (only after dryRun gate, owner protected inside nudgeAffinity)
-  let affinityChangesApplied = 0;
-  if (!cfg.dryRun && cfg.affinityEnabled !== false && affinityChanges.length > 0) {
-    const chatKey = `${cleanType}:${cleanId}`;
-    const validGroupSenders = cleanType === "group"
-      ? new Set((Array.isArray(batchItems) ? batchItems : []).map((it) => String(it?.senderId || "").trim()).filter(Boolean))
-      : null;
-    for (const ch of affinityChanges.slice(0, 3)) {
-      const targetUid = cleanType === "private"
-        ? cleanId
-        : (ch.userId && validGroupSenders?.has(ch.userId) ? ch.userId : (validGroupSenders?.size === 1 ? [...validGroupSenders][0] : ""));
-      if (!targetUid || !/^\d{5,15}$/.test(targetUid)) continue;
-      if (cfg.botQQ && targetUid === String(cfg.botQQ).trim()) continue;
-      try {
-        const affRes = nudgeAffinity(targetUid, ch.delta, ch.reason, chatKey);
-        if (affRes?.ok) affinityChangesApplied += 1;
-      } catch {}
-    }
-  }
+  // Foreground <affinity .../> execution has been retired; affinity changes now run exclusively
+  // in background distiller / owner manual commands. Keep affinityChangesApplied=0 for caller parity.
+  const affinityChangesApplied = 0;
 
   if (!rawText || rawText === "NO_REPLY" || /^NO_REPLY\b/.test(rawText)) {
     return {

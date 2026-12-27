@@ -137,21 +137,6 @@ export async function ensureSharedMlDaemon() {
   return daemonSpawnPromise;
 }
 
-export async function getSharedMlHealth({ refresh = false } = {}) {
-  if (!USE_SHARED_DAEMON) return null;
-  if (!refresh && cachedHealth && Date.now() - cachedHealthAt < 5000) return cachedHealth;
-  try {
-    const h = await requestSharedMlDaemon("/health", null, 800);
-    if (h?.ok) {
-      cachedHealth = h;
-      cachedHealthAt = Date.now();
-      if (Number(h.embedDim) > 0) cachedDim = Number(h.embedDim);
-      return h;
-    }
-  } catch {}
-  return null;
-}
-
 // --- In-process fallback (used only when shared daemon is disabled or unreachable) ---
 function buildTokenizer(vocabPath) {
   const vocab = new Map();

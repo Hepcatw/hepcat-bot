@@ -45,6 +45,7 @@ export function createOwnerSlashCommandHandler(ctx) {
     getSelfId,
     getOwnerAcpClient,
     getChatAcpClient,
+    mcBridge,
     resolveAgyBinary,
     resolveStealImageSource,
     replyCommandOutput,
@@ -61,6 +62,10 @@ export function createOwnerSlashCommandHandler(ctx) {
     chatQueues,
     groupTimers,
     groupBuffers,
+    privateTimers,
+    privateBuffers,
+    privateFirstAt,
+    privateDebounceSeq,
     groupMutedUntil,
     groupFollowUpState,
     groupChimeInState,
@@ -232,22 +237,39 @@ export function createOwnerSlashCommandHandler(ctx) {
       await replyCommandOutput(evt, lines.join("\n"));
       return true;
     }
+    if (cmd === "/mc" || cmd === "/minecraft") {
+      if (!mcBridge) {
+        await replyCommandOutput(evt, "Minecraft 桥接模块未加载喵~");
+        return true;
+      }
+      await mcBridge.handleMcSlashCommand(arg, evt);
+      return true;
+    }
     if (cmd === "/status") {
+      const mcSum = mcBridge?.getRuntimeSummary?.();
+      const mcPart = mcSum ? ` | MC: ${mcSum.enabled ? (mcSum.busy ? "执行中" : "托管中") : "已停"}` : "";
       await replyCommandOutput(
         evt,
-        `状态: ${cfg.paused ? "已暂停" : "运行中"} | 试运行: ${cfg.dryRun ? "开" : "关"} | 人设: ${cfg.activePersona}`,
+        `状态: ${cfg.paused ? "已暂停" : "运行中"} | 试运行: ${cfg.dryRun ? "开" : "关"} | 人设: ${cfg.activePersona}${mcPart}`,
       );
       return true;
     }
     if (evt.message_type === "private" && (cmd === "/tasks" || cmd === "/worklist")) {
       const senderId = String(evt.user_id || "");
-      const curMode = getOwnerPrivateMode(senderId) === "work" ? "工作模式" : "聊天模式";
+      const modeVal = getOwnerPrivateMode(senderId);
+      const curMode = modeVal === "work" ? "工作模式" : (modeVal === "mc" ? "MC模式" : "聊天模式");
       const workRun = activeChatRuns.get(`private:${senderId}:work`);
       const chatRun = activeChatRuns.get(`private:${senderId}`);
+      const mcSum = mcBridge?.getRuntimeSummary?.();
       const fmt = (run) => (run ? `运行中（已跑 ${Math.round((Date.now() - run.startedAt) / 1000)}s）` : "空闲");
+      const mcLine = mcSum
+        ? (mcSum.busy
+          ? `运行中（${mcSum.source || "mc"}，已跑 ${Math.round((Date.now() - mcSum.startedAt) / 1000)}s）`
+          : (mcSum.enabled ? "托管待命" : "未启动"))
+        : "未加载";
       await replyCommandOutput(
         evt,
-        `当前模式：【${curMode}】\n· 工作会话：${fmt(workRun)}\n· 聊天会话：${fmt(chatRun)}`,
+        `当前模式：【${curMode}】\n· 工作会话：${fmt(workRun)}\n· 聊天会话：${fmt(chatRun)}\n· MC 会话：${mcLine}`,
       );
       return true;
     }
@@ -265,7 +287,7 @@ export function createOwnerSlashCommandHandler(ctx) {
       } else if (sub === "恢复" || sub === "recover" || sub === "resetacp") {
         replyText = recoverAcpClients(subRest);
       } else {
-        // Allow shorthand: /监控 830277196 -> search logs by keyword
+        // Allow shorthand: /监控 123456789 -> search logs by keyword
         replyText = buildMonitorLogs(arg);
       }
       await replyCommandOutput(evt, safeTruncate(replyText, 2800));
@@ -279,9 +301,15 @@ export function createOwnerSlashCommandHandler(ctx) {
       const targetKey = isGroup
         ? `group:${evt.group_id}`
         : getOwnerPrivateChatKey(evt.user_id, isOwnerPriv);
+      if (targetKey === "mc:main" && mcBridge) {
+        await mcBridge.abortActiveMcTurn("qq /stop");
+        await replyCommandOutput(evt, "⏹️ 已急停 MC 当前任务并中止本轮回复（mc:main 上下文已保留）。");
+        return true;
+      }
       const existing = getChatSession(targetKey);
       const runningInfo = activeChatRuns.get(targetKey);
-      const wasRunning = Boolean(runningInfo || chatQueues.has(targetKey));
+      const hadPrivBuffered = Boolean(!isGroup && privateBuffers?.has?.(targetKey));
+      const wasRunning = Boolean(runningInfo || chatQueues.has(targetKey) || hadPrivBuffered);
       abortChatInFlight(targetKey);
       activeChatRuns.delete(targetKey);
       if (isGroup) {
@@ -291,6 +319,14 @@ export function createOwnerSlashCommandHandler(ctx) {
           groupTimers.delete(gid);
         }
         groupBuffers.delete(gid);
+      } else {
+        if (privateTimers?.has?.(targetKey)) {
+          clearTimeout(privateTimers.get(targetKey));
+          privateTimers.delete(targetKey);
+        }
+        privateBuffers?.delete?.(targetKey);
+        privateFirstAt?.delete?.(targetKey);
+        if (privateDebounceSeq) privateDebounceSeq.set(targetKey, (privateDebounceSeq.get(targetKey) || 0) + 1);
       }
       const cancelIds = new Set([runningInfo?.convId, existing?.conversationId].filter(Boolean));
       for (const cid of cancelIds) {
@@ -326,7 +362,7 @@ export function createOwnerSlashCommandHandler(ctx) {
           gid = tokens[0];
           minRaw = tokens[1] || "";
         } else {
-          await replyCommandOutput(evt, "私聊请指定群号，例如：/静音 830277196 30（或在群内直接发 /静音 30）");
+          await replyCommandOutput(evt, "私聊请指定群号，例如：/静音 123456789 30（或在群内直接发 /静音 30）");
           return true;
         }
       }
@@ -702,11 +738,20 @@ export function createOwnerSlashCommandHandler(ctx) {
         const overrides = cfg.chatModels && typeof cfg.chatModels === "object" ? cfg.chatModels : {};
         const currentOverride = overrides[targetKey] ? String(overrides[targetKey]).trim() : "";
         const currentModel = currentOverride || globalModel;
+        const lock = manualTierLocks.get(targetKey);
+        const effectiveModel = lock?.tier ? applyTierToModelId(currentModel, lock.tier, cfg) : currentModel;
+        const last = lastRoutedTier.get(targetKey);
+        const currentNote = lock?.tier
+          ? (currentOverride ? `（手动锁档：${lock.tier}；会话覆盖 ${currentModel}）` : `（手动锁档：${lock.tier}）`)
+          : (currentOverride ? "（单独覆盖）" : "（跟随全局）");
         const lines = [
           `🤖 当前模型状态：`,
-          `· 当前会话（${targetKey}）：${currentModel}${currentOverride ? "（单独覆盖）" : "（跟随全局）"}`,
+          `· 当前会话（${targetKey}）：${effectiveModel}${currentNote}`,
           `· 全局默认：${globalModel}`,
         ];
+        if (!lock?.tier && last?.model) {
+          lines.push(`· 上次自动路由：${last.model}（${last.tier} / ${last.source}）`);
+        }
         const others = Object.entries(overrides).filter(([k, v]) => k !== targetKey && v);
         if (others.length) {
           lines.push(`· 其他覆盖：${others.map(([k, v]) => `${k} → ${v}`).join("，")}`);
@@ -790,6 +835,10 @@ export function createOwnerSlashCommandHandler(ctx) {
         return true;
       }
       const targetKey = getOwnerPrivateChatKey(evt.user_id, Boolean(cfg.ownerQQ && String(evt.user_id) === String(cfg.ownerQQ)));
+      if (targetKey === "mc:main") {
+        await replyCommandOutput(evt, "MC 模式（mc:main）不走自动思考档位路由，直接用 `/model <家族> [档位]` 切换 MC 模型喵~");
+        return true;
+      }
       let sub = (cmd === "/think" || cmd === "/tier") ? String(arg || "").trim().toLowerCase() : cmd.slice(1);
       if (sub === "med") sub = "medium";
       if (!sub || sub === "status") {
@@ -978,7 +1027,8 @@ export function createOwnerSlashCommandHandler(ctx) {
       const helpLines = [
         "📖 主人可用指令列表：",
         "· /help | /帮助 — 查看本指令列表",
-        "· /status | /tasks | /切换 | /工作 | /聊天 — 运行状态与双模式会话",
+        "· /status | /tasks | /切换 | /工作 | /聊天 | /mc模式 — 运行状态与三模式会话",
+        "· /mc [start|stop|状态|model|goal|clear|<指令>] — 小基米专属 Minecraft 托管与直控",
         "· /控制台 | /panel — 获取 Web 控制台地址",
         "· /监控 [会话|日志 词|恢复] — 全局排障监控与单点恢复 ACP",
         "· /手机 | /服务 [重启 名] — 手机电量温度体检 & 遥控外围服务",
@@ -992,7 +1042,7 @@ export function createOwnerSlashCommandHandler(ctx) {
         "· /model [全局] <家族> [档位] | /think [auto|off|low|med|high|xhigh] | /persona <人设> — 模型/思考路由/人设",
         "· /记忆 | /档案 [QQ/昵称|删 QQ] | /整理记忆 — 记忆与群友档案",
         "· /收图 | /偷图标签 — 表情包收藏与标签查看",
-        "· /天气 [城市] | /github — 本地零 Token 天气查询与开源地址",
+        "· /天气 [城市] | /好感 [榜/@某人] | /github — 本地零 Token 实用查询",
         "· /pause | /resume | /dryrun | /重启 — 暂停/演练/重启网关",
         "· /黑名单 | /拉黑 | /解封 — 黑名单管理",
       ];
@@ -1039,25 +1089,48 @@ export function createOwnerSlashCommandHandler(ctx) {
         await replyCommandOutput(evt, "后台记忆整理未就绪（需要主模型 ACP 连接）。");
         return true;
       }
-      const res = await ctx.runDistillNow(cfg, { force: true });
-      if (!res.ok) {
-        await replyCommandOutput(evt, `记忆整理跳过：${res.reason}`);
-        return true;
-      }
-      if (res.results.length === 0) {
-        await replyCommandOutput(evt, "当前没有足够的未整理新聊天记录。");
-        return true;
-      }
-      const summary = res.results
-        .map((r) => `${r.chatKey}: 处理${r.processed}条 -> 新增${r.saved}条记忆 / 淘汰${r.superseded}条 / 画像${r.profiles}个`)
-        .join("\n");
-      await replyCommandOutput(evt, `主模型记忆整理完成：\n${summary}`);
+      await replyCommandOutput(evt, "🧹 收到！已在后台开始全服记忆整理并追平积压，跑完给你发总战报喵~");
+      ctx.runDistillNow(cfg, { force: true, drainAll: true })
+        .then(async (res) => {
+          if (!res.ok) {
+            await replyCommandOutput(evt, `记忆整理跳过：${res.reason}`);
+            return;
+          }
+          if (!res.results || res.results.length === 0) {
+            await replyCommandOutput(evt, "当前所有群都已是最新，没有需要整理的新聊天记录喵~");
+            return;
+          }
+          const byChat = new Map();
+          for (const r of res.results) {
+            const cur = byChat.get(r.chatKey) || { processed: 0, saved: 0, updated: 0, superseded: 0, profiles: 0, batches: 0 };
+            cur.processed += Number(r.processed || 0);
+            cur.saved += Number(r.saved || 0);
+            cur.updated += Number(r.updated || 0);
+            cur.superseded += Number(r.superseded || 0);
+            cur.profiles += Number(r.profiles || 0);
+            cur.batches += 1;
+            byChat.set(r.chatKey, cur);
+          }
+          const summary = [...byChat.entries()]
+            .map(([k, v]) => `· ${k}: 扫${v.processed}条(${v.batches}批) → 新增${v.saved}/更新${v.updated}/淘汰${v.superseded}记忆 · 画像${v.profiles}个`)
+            .join("\n");
+          await replyCommandOutput(evt, `✅ 全服记忆整理完成：\n${summary}`);
+        })
+        .catch(async (err) => {
+          await replyCommandOutput(evt, `记忆整理失败：${err?.message || err}`).catch(() => {});
+        });
       return true;
     }
     if (cmd === "/reset" || cmd === "/老吴") {
       const targetKey = evt.message_type === "group" && evt.group_id
         ? `group:${evt.group_id}`
         : getOwnerPrivateChatKey(evt.user_id, Boolean(cfg.ownerQQ && String(evt.user_id) === String(cfg.ownerQQ)));
+      if (targetKey === "mc:main" && mcBridge) {
+        await mcBridge.abortActiveMcTurn("qq /reset");
+        mcBridge.resetMcSessionState();
+        await replyCommandOutput(evt, "已重置 MC 专属会话（mc:main），世界路标和长期记忆已保留喵~");
+        return true;
+      }
       const oldConvId = getChatSession(targetKey)?.conversationId;
       const deleted = deleteChatSession(targetKey);
       onceTierHints.delete(targetKey);
@@ -1075,6 +1148,14 @@ export function createOwnerSlashCommandHandler(ctx) {
         groupBuffers.delete(gid);
         groupFollowUpState.delete(gid);
         groupChimeInState.delete(gid);
+      } else {
+        if (privateTimers?.has?.(targetKey)) {
+          clearTimeout(privateTimers.get(targetKey));
+          privateTimers.delete(targetKey);
+        }
+        privateBuffers?.delete?.(targetKey);
+        privateFirstAt?.delete?.(targetKey);
+        if (privateDebounceSeq) privateDebounceSeq.set(targetKey, (privateDebounceSeq.get(targetKey) || 0) + 1);
       }
       await replyCommandOutput(
         evt,

@@ -5,18 +5,28 @@
 import { DEFAULT_CHIME_KEYWORDS } from "../../../shared/config.mjs";
 import { cosineSimilarity, embedLocalText } from "../../../shared/local-vector.mjs";
 
-export const FOLLOW_UP_WINDOW_MS = 3 * 60 * 1000;
-export const FOLLOW_UP_SEMANTIC_MIN_SIM = 0.45;
+export const FOLLOW_UP_WINDOW_MS = 2 * 60 * 1000;
+export const FOLLOW_UP_SEMANTIC_MIN_SIM = 0.55;
+export const FOLLOW_UP_SAME_SPEAKER_FAST_MS = 45 * 1000;
 const OTHER_BOT_BANTER_WINDOW_MS = 20 * 1000;
 const OTHER_BOT_LEARN_TTL_MS = 24 * 3600 * 1000;
 
 // Unmistakable other-bot command/menu/automated reply signatures (0-token auto-detection)
 const OTHER_BOT_OUTPUT_RE = /^(?:当前会话模型[:：]|已重置当前会话上下文|不认识模型「|可选模型[:：]|思考深度[:：]|模型剩余额度|今日运势|签到成功|抽卡结果|本群龙王|词云已生成|网关已重启就绪|已切换(?:全局)?模型)/;
-const FOLLOW_UP_DIRECT_CUE_RE = /(?:你|您|刚才|刚刚|上面|楼上|真的吗|为啥|为什么|然后呢|继续|展开说说|啥意思|什么意思|怎么说)/i;
+const OTHER_BOT_REL_RE = /(?:^|\s|[,，/])(?:ai)?(?:机器人|bot)(?:$|\s|[,，/])/i;
+
+export function isProfileMarkedAsOtherBot(profile) {
+  if (!profile) return false;
+  if (profile.is_automated) return true;
+  const rel = String(profile.relationship || "");
+  return OTHER_BOT_REL_RE.test(rel);
+}
+const FOLLOW_UP_DIRECT_CUE_RE = /(?:猫猫|猫娘|大小姐|哈基米|真的吗|为啥|为什么|然后呢|继续|展开说说|啥意思|什么意思|怎么说)/i;
 const SLASH_CMD_RE = /^(?:@\d{5,15}\s+)*\/[^\s]+/;
 export const CHIME_COOLDOWN_MS = 10 * 60 * 1000;
 export const CHIME_AFTER_BOT_SPOKE_MS = 3 * 60 * 1000;
-export const CHIME_NO_REPLY_BACKOFF_MS = 5 * 60 * 1000;
+export const CHIME_NO_REPLY_BACKOFF_MS = 15 * 60 * 1000;
+export const CHIME_COLD_SESSION_IDLE_MS = 30 * 60 * 1000;
 export const CHIME_WINDOW_MS = 60 * 60 * 1000;
 export const CHIME_MAX_PER_WINDOW = 4;
 export const CHIME_MIN_HUMAN_MSGS_SINCE_BOT = 5;
@@ -209,7 +219,7 @@ export function createGroupChimeEngine({
     }
     if (detectedAt) detectedOtherBots.delete(sid);
     try {
-      return Boolean(getUserProfile(sid)?.is_automated);
+      return isProfileMarkedAsOtherBot(getUserProfile(sid));
     } catch {
       return false;
     }
@@ -368,6 +378,9 @@ export function createGroupChimeEngine({
     if (items.every((m) => isNoiseOnlyMessage(m.text) || isFollowUpDeadEndText(m.text))) {
       return { allow: false, reason: "dead_end_filler" };
     }
+    if (items.every((m) => stripForQualityCheck(m.text).length === 0)) {
+      return { allow: false, reason: "media_only_no_text" };
+    }
     return { allow: true, reason: "ok" };
   }
 
@@ -380,9 +393,12 @@ export function createGroupChimeEngine({
 
     const botName = String(cfg?.botName || "").trim();
     const combined = items.map((m) => String(m.text || "").trim()).filter(Boolean).join(" ");
-    // Fast allow: same speaker we just talked to, or explicit direct/second-person cue
+    // Fast allow: same addressed speaker within tight 45s window, or explicit bot-directed cue
     const fromAddressedSpeaker = items.some((m) => s.lastAddressedUsers?.has(String(m.senderId || "").trim()));
-    if (fromAddressedSpeaker) return { allow: true, reason: "same_speaker" };
+    const sinceBotSpokeMs = s.lastBotSpokeAt ? (nowFn() - s.lastBotSpokeAt) : Infinity;
+    if (fromAddressedSpeaker && sinceBotSpokeMs <= FOLLOW_UP_SAME_SPEAKER_FAST_MS) {
+      return { allow: true, reason: "same_speaker_fast" };
+    }
     if (FOLLOW_UP_DIRECT_CUE_RE.test(combined) || (botName && combined.includes(botName))) {
       return { allow: true, reason: "direct_cue" };
     }
@@ -406,7 +422,7 @@ export function createGroupChimeEngine({
     }
   }
 
-  function evaluateChimeIn(groupId, items, cfg = {}) {
+  function evaluateChimeIn(groupId, items, cfg = {}, { hasSession = true, sessionIdleMs = 0 } = {}) {
     if (!items || items.length === 0) return { allow: false, reason: "empty" };
     const gid = String(groupId || "").trim();
     const ov = (cfg.groupChimeOverrides && typeof cfg.groupChimeOverrides === "object" && cfg.groupChimeOverrides[gid]) || {};
@@ -435,7 +451,7 @@ export function createGroupChimeEngine({
     if (cooldownMs > 0 && s.lastChimeSuccessAt && now - s.lastChimeSuccessAt < cooldownMs) {
       return { allow: false, reason: "chime_cooldown" };
     }
-    const backoffMs = cooldownMs > 0 ? Math.min(CHIME_NO_REPLY_BACKOFF_MS, cooldownMs) : 0;
+    const backoffMs = cooldownMs > 0 ? Math.max(CHIME_NO_REPLY_BACKOFF_MS, cooldownMs) : 0;
     if (backoffMs > 0 && s.lastChimeAttemptAt && now - s.lastChimeAttemptAt < backoffMs) {
       return { allow: false, reason: "no_reply_backoff" };
     }
@@ -473,7 +489,8 @@ export function createGroupChimeEngine({
     const interestRe = compileChimeKeywordsRegex(cfg.chimeKeywords);
     const hitInterest = Boolean(interestRe && interestRe.test(combinedText));
     const hitOwner = Boolean(
-      ownerQQ && (items.some((m) => String(m.senderId) === ownerQQ) || combinedText.includes(`@${ownerQQ}`)),
+      (ownerQQ && (items.some((m) => String(m.senderId) === ownerQQ) || combinedText.includes(`@${ownerQQ}`)))
+      || /老大/.test(combinedText),
     );
     const hitQuestionOrBanter = QUESTION_BANTER_RE.test(combinedText);
 
@@ -485,15 +502,21 @@ export function createGroupChimeEngine({
       return { allow: false, reason: "too_short" };
     }
 
+    // Cold-session guard: avoid 0-cache cold starts on generic banter when KV cache is already cold (>=30m or no session)
+    const isColdSession = !hasSession || sessionIdleMs >= CHIME_COLD_SESSION_IDLE_MS;
+    if (isColdSession && !hitInterest && !hitOwner) {
+      return { allow: false, reason: "cold_session_low_signal" };
+    }
+
     let multiplier = 1.0;
     const hints = [];
     if (hitInterest) {
-      multiplier *= 3.0;
-      hints.push("群友在提问求助或需要查证解答");
+      multiplier *= 2.0;
+      hints.push("聊到你擅长的AI/科技或感兴趣的话题");
     }
     if (hitOwner) {
       multiplier *= 2.0;
-      hints.push("主人在群里说话/被提到");
+      hints.push("老大在群里说话/被提到");
     }
     if (hitQuestionOrBanter) {
       multiplier *= 1.8;

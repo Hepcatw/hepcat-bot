@@ -61,10 +61,6 @@ export const FACT_TIERS = Object.freeze([
   Object.freeze({ id: 0, label: "永久", days: null }),
 ]);
 
-export const DEFAULT_TIER_DAYS = Object.fromEntries(
-  FACT_TIERS.filter((t) => t.days !== null).map((t) => [t.id, t.days]),
-);
-
 export function isFactTier(tier) {
   return FACT_TIERS.some((t) => t.id === Number(tier));
 }
@@ -287,9 +283,11 @@ export function getDb() {
   ensureColumn(db, "memories", "history_json", "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, "user_profiles", "affinity", "REAL NOT NULL DEFAULT 60");
   ensureColumn(db, "user_profiles", "affinity_events_json", "TEXT NOT NULL DEFAULT '[]'");
-  // Persona wall columns (lossless additive migrations)
+  // Persona wall & Wiki card columns (lossless additive migrations)
   ensureColumn(db, "user_profiles", "tags_json", "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, "user_profiles", "owner_fields_json", "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, "user_profiles", "wiki_card", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "user_profiles", "wiki_updated_at", "INTEGER NOT NULL DEFAULT 0");
   db.exec(`
     CREATE TABLE IF NOT EXISTS memory_assoc (
       from_id INTEGER NOT NULL,
@@ -539,10 +537,13 @@ export function runWeeklyChatLogClearIfDue(cfg = loadConfig()) {
   const prunedNonAllowed = pruneNonWhitelistedGroupChatLogs(cfg).deleted;
   const lastClearAt = Number(getAppMeta("last_weekly_chat_log_clear_at")) || 0;
   if (!lastClearAt || now - lastClearAt >= WEEKLY_CHAT_LOG_CLEAR_MS) {
-    // Rolling retention: delete logs older than 7 days instead of wiping the whole table
-    // so recent context and undistilled chat windows stay intact.
-    const aged = clearChatLogs({ olderThanMs: WEEKLY_CHAT_LOG_CLEAR_MS }).deleted;
-    // Also physically purge very old obsolete memories & token stats (>90 days) to bound DB size.
+    // Layer-1 Append-Only Ledger protection: retain whitelisted chat_log by default so memory can be rebuilt anytime.
+    // Only prune aged chat_log if cfg.chatLogRetentionDays is explicitly set > 0.
+    const retentionDays = Number(cfg?.chatLogRetentionDays || 0);
+    const aged = retentionDays > 0
+      ? clearChatLogs({ olderThanMs: retentionDays * 24 * 3600 * 1000 }).deleted
+      : 0;
+    // Physically purge very old obsolete memories & token stats (>90 days) to bound DB size.
     const db = getDb();
     const ninetyDaysAgo = now - 90 * 24 * 3600 * 1000;
     try {
@@ -552,7 +553,7 @@ export function runWeeklyChatLogClearIfDue(cfg = loadConfig()) {
     setAppMeta("last_weekly_chat_log_clear_at", String(now));
     return {
       ran: aged > 0 || prunedNonAllowed > 0,
-      mode: lastClearAt ? "rolling_prune" : "init_prune",
+      mode: retentionDays > 0 ? "rolling_prune" : "ledger_preserved",
       deleted: aged + prunedNonAllowed,
     };
   }
@@ -591,16 +592,6 @@ export function purgeChatLogMessages(chatKey, messageIds = [], fallbackSenderIds
     removed += Number(res.changes || 0);
   }
   return removed;
-}
-
-export function getDistillCursor(chatKey) {
-  const db = getDb();
-  const row = db
-    .prepare("SELECT chat_key, last_log_id, last_run_at FROM memory_distill_cursors WHERE chat_key = ?")
-    .get(String(chatKey));
-  return row
-    ? { chatKey: row.chat_key, lastLogId: Number(row.last_log_id) || 0, lastRunAt: Number(row.last_run_at) || 0 }
-    : { chatKey: String(chatKey), lastLogId: 0, lastRunAt: 0 };
 }
 
 export function updateDistillCursor(chatKey, lastLogId) {
@@ -660,7 +651,7 @@ export function listDistillCandidates(minNewMessages = 16, maxChats = 3, { idleF
 
 export function getChatLogsAfter(chatKey, afterLogId = 0, limit = 60) {
   const db = getDb();
-  const safeLimit = Math.max(1, Math.min(120, Number(limit) || 60));
+  const safeLimit = Math.max(1, Math.min(3000, Number(limit) || 60));
   return db
     .prepare(
       `SELECT id, sender_id, sender_name, message_id, text, created_at
@@ -670,6 +661,25 @@ export function getChatLogsAfter(chatKey, afterLogId = 0, limit = 60) {
        LIMIT ?`,
     )
     .all(String(chatKey), Math.max(0, Number(afterLogId) || 0), safeLimit);
+}
+
+export function fastForwardStaleDistillCursor(chatKey, afterLogId = 0, { maxBacklog = 2500, keepRecent = 600 } = {}) {
+  const db = getDb();
+  const key = String(chatKey || "").trim();
+  const cur = Math.max(0, Number(afterLogId) || 0);
+  if (!key) return { skipped: false, cursor: cur, backlog: 0 };
+  const cntRow = db.prepare("SELECT COUNT(*) AS cnt FROM chat_log WHERE chat_key = ? AND id > ?").get(key, cur);
+  const backlog = Number(cntRow?.cnt || 0);
+  if (backlog <= maxBacklog) return { skipped: false, cursor: cur, backlog };
+  const anchor = db
+    .prepare("SELECT id FROM chat_log WHERE chat_key = ? ORDER BY id DESC LIMIT 1 OFFSET ?")
+    .get(key, Math.max(1, Number(keepRecent) || 600));
+  const nextCursor = Number(anchor?.id || 0);
+  if (nextCursor > cur) {
+    updateDistillCursor(key, nextCursor);
+    return { skipped: true, cursor: nextCursor, backlog };
+  }
+  return { skipped: false, cursor: cur, backlog };
 }
 
 export function listScopeMemoriesForDistill(scopes = ["global"], limit = 40, { participantIds = [] } = {}) {
@@ -716,23 +726,6 @@ export function listScopeMemoriesForDistill(scopes = ["global"], limit = 40, { p
     }
   }
   return [...picked.values()];
-}
-
-export function getTodayChatExcerpt(maxLines = 60, selfId = "") {
-  const db = getDb();
-  const d = new Date();
-  const startOfDay = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const rows = db
-    .prepare("SELECT chat_key, sender_id, sender_name, text, created_at FROM chat_log WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?")
-    .all(startOfDay, Math.max(1, Math.min(120, Number(maxLines) || 60)))
-    .reverse();
-  return rows
-    .map((r) => {
-      const t = new Date(r.created_at).toTimeString().slice(0, 5);
-      const who = selfId && String(r.sender_id) === String(selfId) ? "我" : (r.sender_name || r.sender_id);
-      return `${t} ${who}：${String(r.text || "").slice(0, 120)}`;
-    })
-    .join("\n");
 }
 
 export function getNoMemoryUserSet() {
@@ -880,7 +873,120 @@ function enrichProfileRow(row, now = Date.now(), ownerQQ = "") {
     birthdayToday: bd ? isBirthdayToday(bd, now) : false,
     tags,
     ownerFields,
+    wikiCard: String(row.wiki_card || ""),
+    wikiUpdatedAt: Number(row.wiki_updated_at) || 0,
   };
+}
+
+export function saveUserWikiCard(userId, wikiCard, updatedAt = Date.now()) {
+  const uid = String(userId || "").trim();
+  if (!/^\d{5,15}$/.test(uid)) return { ok: false, reason: "invalid_user" };
+  const cleanCard = String(wikiCard || "").replace(/\r\n/g, "\n").trim().slice(0, 600);
+  const ts = Number(updatedAt) || Date.now();
+  const db = getDb();
+  const existing = db.prepare("SELECT user_id FROM user_profiles WHERE user_id = ?").get(uid);
+  if (existing) {
+    db.prepare("UPDATE user_profiles SET wiki_card = ?, wiki_updated_at = ?, updated_at = MAX(updated_at, ?) WHERE user_id = ?")
+      .run(cleanCard, ts, ts, uid);
+  } else {
+    db.prepare(
+      "INSERT INTO user_profiles (user_id, nickname, impression, relationship, updated_at, wiki_card, wiki_updated_at) VALUES (?, '', '', '', ?, ?, ?)",
+    ).run(uid, ts, cleanCard, ts);
+  }
+  return { ok: true, userId: uid, wikiCard: cleanCard, wikiUpdatedAt: ts };
+}
+
+export function listWikiCompileCandidates({ userId = "", force = false, minMemories = 3, maxPeople = 12, ownerQQ = "" } = {}) {
+  const db = getDb();
+  const cleanUid = String(userId || "").trim();
+  const safeMin = Math.max(1, Math.min(20, Number(minMemories) || 3));
+  const safeMax = Math.max(1, Math.min(50, Number(maxPeople) || 12));
+  const noMemSet = getNoMemoryUserSet();
+  const cfg = loadConfig();
+  const botQQ = String(cfg?.botQQ || "").trim();
+  const ignoredBots = new Set((Array.isArray(cfg?.ignoredBotIds) ? cfg.ignoredBotIds : []).map((x) => String(x || "").trim()));
+
+  const cleanOwner = String(ownerQQ || cfg?.ownerQQ || "").trim();
+
+  const rows = cleanUid
+    ? db.prepare(`
+        SELECT m.about_qq AS uid,
+               COUNT(*) AS mem_cnt,
+               MAX(CASE WHEN m.created_at > COALESCE(m.said_at, 0) THEN m.created_at ELSE COALESCE(m.said_at, 0) END) AS latest_mem_at,
+               MAX(m.about_name) AS last_name,
+               COALESCE(p.nickname, '') AS nickname,
+               COALESCE(p.relationship, '') AS relationship,
+               COALESCE(p.impression, '') AS impression,
+               COALESCE(p.alias, '') AS alias,
+               COALESCE(p.birthday, '') AS birthday,
+               COALESCE(p.is_automated, 0) AS is_automated,
+               COALESCE(p.wiki_card, '') AS wiki_card,
+               COALESCE(p.wiki_updated_at, 0) AS wiki_updated_at
+        FROM memories m
+        LEFT JOIN user_profiles p ON p.user_id = m.about_qq
+        WHERE m.obsolete = 0 AND m.source != 'diary' AND m.status = 'fact' AND m.about_qq = ?
+        GROUP BY m.about_qq
+      `).all(cleanUid)
+    : db.prepare(`
+        SELECT m.about_qq AS uid,
+               COUNT(*) AS mem_cnt,
+               MAX(CASE WHEN m.created_at > COALESCE(m.said_at, 0) THEN m.created_at ELSE COALESCE(m.said_at, 0) END) AS latest_mem_at,
+               MAX(m.about_name) AS last_name,
+               COALESCE(p.nickname, '') AS nickname,
+               COALESCE(p.relationship, '') AS relationship,
+               COALESCE(p.impression, '') AS impression,
+               COALESCE(p.alias, '') AS alias,
+               COALESCE(p.birthday, '') AS birthday,
+               COALESCE(p.is_automated, 0) AS is_automated,
+               COALESCE(p.wiki_card, '') AS wiki_card,
+               COALESCE(p.wiki_updated_at, 0) AS wiki_updated_at
+        FROM memories m
+        LEFT JOIN user_profiles p ON p.user_id = m.about_qq
+        WHERE m.obsolete = 0 AND m.source != 'diary' AND m.status = 'fact' AND m.about_qq != ''
+        GROUP BY m.about_qq
+        HAVING COUNT(*) >= ?
+        ORDER BY CASE WHEN ? != '' AND m.about_qq = ? THEN 0 ELSE 1 END ASC,
+                 CASE WHEN COALESCE(p.wiki_updated_at, 0) = 0 THEN 0 ELSE 1 END ASC,
+                 COUNT(*) DESC,
+                 MAX(COALESCE(NULLIF(m.said_at, 0), m.created_at)) DESC
+        LIMIT 80
+      `).all(safeMin, cleanOwner, cleanOwner);
+
+  const out = [];
+  for (const r of rows) {
+    const uid = String(r.uid || "").trim();
+    if (!/^\d{5,15}$/.test(uid)) continue;
+    if (botQQ && uid === botQQ) continue;
+    if (ignoredBots.has(uid)) continue;
+    if (!cleanUid && noMemSet.has(uid)) continue;
+    if (Number(r.is_automated) === 1 || /(?:^|\s|[,，/])(?:ai)?(?:机器人|bot)(?:$|\s|[,，/])/i.test(String(r.relationship || ""))) continue;
+    const latestMemAt = Number(r.latest_mem_at) || 0;
+    const wikiUpdatedAt = Number(r.wiki_updated_at) || 0;
+    if (!force && !cleanUid && wikiUpdatedAt > 0 && latestMemAt <= wikiUpdatedAt) continue;
+    const mems = db.prepare(`
+      SELECT id, content, status, source, tier, said_at, created_at
+      FROM memories
+      WHERE obsolete = 0 AND source != 'diary' AND status = 'fact' AND about_qq = ?
+      ORDER BY CASE WHEN source = 'deepseek-distill' THEN 1 ELSE 0 END ASC,
+               COALESCE(NULLIF(said_at, 0), created_at) DESC, id DESC
+      LIMIT 35
+    `).all(uid);
+    if (mems.length === 0) continue;
+    out.push({
+      userId: uid,
+      nickname: String(r.nickname || r.last_name || uid).trim(),
+      relationship: String(r.relationship || "").trim(),
+      alias: String(r.alias || "").trim(),
+      birthday: String(r.birthday || "").trim(),
+      impression: String(r.impression || "").trim(),
+      wikiCard: String(r.wiki_card || "").trim(),
+      wikiUpdatedAt,
+      memCount: Number(r.mem_cnt) || mems.length,
+      memories: mems,
+    });
+    if (out.length >= safeMax) break;
+  }
+  return out;
 }
 
 export function saveUserProfile({
@@ -1148,7 +1254,7 @@ export function saveMemory({
   const resolvedTier = tier !== null && tier !== undefined && isFactTier(tier)
     ? Number(tier)
     : tierFromImportance(safeImp);
-  const cleanStatus = ["fact", "hearsay", "guess"].includes(String(status || "").trim())
+  const cleanStatus = ["fact", "hearsay", "guess", "joke"].includes(String(status || "").trim())
     ? String(status).trim()
     : "fact";
   const cleanSaidAt = Number.isFinite(Number(saidAt)) && Number(saidAt) > 0 ? Math.round(Number(saidAt)) : now;
@@ -1312,13 +1418,19 @@ export function touchMemories(ids = [], { incomingText = "", assocHits = [] } = 
   const incoming = String(incomingText || "").trim();
   const assocSet = new Set((Array.isArray(assocHits) ? assocHits : []).map((h) => Number(h?.id)).filter((n) => Number.isInteger(n)));
 
-  const sel = db.prepare("SELECT id, subject, content, tier, hit_days, last_hit_day, tier_since, created_at FROM memories WHERE id = ?");
+  const sel = db.prepare("SELECT id, subject, content, status, tier, hit_days, last_hit_day, tier_since, created_at FROM memories WHERE id = ?");
+  const updJokeCooldown = db.prepare("UPDATE memories SET last_accessed_at = ? WHERE id = ?");
   const updBasic = db.prepare("UPDATE memories SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?");
   const updHit = db.prepare("UPDATE memories SET access_count = access_count + 1, last_accessed_at = ?, hit_days = ?, last_hit_day = ?, tier = ?, tier_since = ? WHERE id = ?");
 
   for (const id of cleanIds) {
     const row = sel.get(id);
     if (!row) continue;
+    // Anti-template guard: never boost access_count or grow tier for joke/meme memories; only stamp cooldown timestamp
+    if (String(row.status || "") === "joke") {
+      updJokeCooldown.run(now, id);
+      continue;
+    }
     const isNewDay = String(row.last_hit_day || "") !== today;
     const relevant = !incoming || assocSet.has(id) || hasTokenOverlap(incoming, `${row.subject || ""} ${stripLeadingMemoryTs(row.content || "")}`);
     if (isNewDay && relevant) {
@@ -1388,6 +1500,57 @@ const MEM_SELECT_COLS = `id, scope, subject, content, importance, access_count, 
   follow_up_at, follow_up_question, follow_up_done, quote, memory_scope,
   obsolete, hit_days, last_hit_day, tier_since, compressed_into, history_json`;
 
+const RECALL_STOP_WORDS = new Set([
+  "什么", "怎么", "为啥", "为什么", "这个", "那个", "这样", "那样", "不是", "可以",
+  "已经", "今天", "昨天", "明天", "刚才", "现在", "一个", "一下", "一点", "一直",
+  "一定", "我们", "你们", "他们", "自己", "觉得", "没有", "就是", "还是", "因为",
+  "所以", "如果", "但是", "不过", "然后", "而且", "或者", "感觉", "好像", "应该",
+  "可能", "其实", "确实", "真是", "真的", "有点", "这么", "那么", "东西", "事情",
+  "问题", "情况", "时候", "地方", "大家", "别人", "说话", "聊天", "消息", "回复",
+  "知道", "看不", "不懂", "这么快", "合并", "转发", "图片", "表情", "反重力", "机器人",
+  "模型", "群里", "群友", "ai", "bot",
+]);
+
+function extractContentTermsExcludingNames(text, excludeNames = []) {
+  let s = stripLeadingMemoryTs(String(text || ""));
+  for (const nm of excludeNames) {
+    const clean = String(nm || "").trim();
+    if (clean.length >= 2) {
+      s = s.split(clean).join(" ");
+    }
+  }
+  s = s
+    .replace(/\[(?:图片|视频|语音|文件|表情|商城表情|合并转发)[^\]]*\]/g, " ")
+    .replace(/@\d{5,15}\b/g, " ")
+    .replace(/\(\d{5,15}\)/g, " ")
+    .toLowerCase();
+  const terms = new Set();
+  for (const m of s.matchAll(/[a-z0-9]{2,16}/g)) {
+    const w = m[0];
+    if (/^\d{5,}$/.test(w)) continue;
+    if (!RECALL_STOP_WORDS.has(w)) terms.add(w);
+  }
+  for (const m of s.matchAll(/[\u4e00-\u9fa5]{2,}/g)) {
+    const run = m[0];
+    for (let i = 0; i <= run.length - 2; i += 1) {
+      const bi = run.slice(i, i + 2);
+      if (!RECALL_STOP_WORDS.has(bi)) terms.add(bi);
+    }
+  }
+  return terms;
+}
+
+function hasNonNameSubstantiveOverlap(query, row) {
+  const names = [row?.about_name, row?.subject].filter((x) => x && String(x).trim().length >= 2);
+  const qTerms = extractContentTermsExcludingNames(query, names);
+  if (qTerms.size === 0) return false;
+  const mTerms = extractContentTermsExcludingNames(row?.content || "", names);
+  for (const t of qTerms) {
+    if (mTerms.has(t)) return true;
+  }
+  return false;
+}
+
 export async function searchMemoriesHybrid({
   query = "",
   allowedScopes = ["global"],
@@ -1400,7 +1563,8 @@ export async function searchMemoriesHybrid({
   includeAssoc = false,
   assocLimit = 2,
   assocHops = 2,
-  minSimilarity = 0.44,
+  minSimilarity = 0.66,
+  requireSemanticOrNonNameBm25 = false,
   logRecall = false,
   whereKey = "",
   touch = true,
@@ -1429,11 +1593,13 @@ export async function searchMemoriesHybrid({
   const now = Date.now();
 
   let fused = [];
+  let vecFused = false;
   const usedVec = cleanQuery && getLocalVectorStatus().ready;
   if (usedVec) {
     try {
       const qVec = await embedLocalText(cleanQuery);
       if (qVec) {
+        vecFused = true;
         const placeholders = scopes.map(() => "?").join(", ");
         const obsClause = includeObsolete ? "" : "AND obsolete = 0";
         const diaryClause = excludeDiary ? "AND source != 'diary' AND subject != '空间日记'" : "";
@@ -1468,20 +1634,33 @@ export async function searchMemoriesHybrid({
         // Reciprocal Rank Fusion (RRF, k=60)
         const rrf = new Map();
         const addRank = (row, rank, tag, rawVal) => {
-          const prev = rrf.get(row.id) || { row, score: 0, why: [] };
+          const prev = rrf.get(row.id) || { row, score: 0, why: [], vecSim: 0, bm25: 0 };
           prev.score += 1 / (60 + rank);
           prev.why.push(`${tag}#${rank}(${Number(rawVal).toFixed(2)})`);
+          if (tag === "vec") prev.vecSim = Math.max(prev.vecSim, Number(rawVal) || 0);
+          if (tag === "bm25") prev.bm25 = Math.max(prev.bm25, Number(rawVal) || 0);
           rrf.set(row.id, prev);
         };
         kwRows.forEach((r, idx) => addRank(r, idx + 1, "bm25", r._bm25 || r._score || 0));
         vecList.slice(0, Math.max(safeLimit, 20)).forEach((item, idx) => addRank(item.row, idx + 1, "vec", item.sim));
 
         fused = [...rrf.values()]
+          .filter((item) => {
+            if (!requireSemanticOrNonNameBm25) return true;
+            // Pass if vector similarity passed threshold, OR BM25 matched non-name substantive terms
+            if (item.vecSim >= minSimilarity) return true;
+            if (item.bm25 >= 8 && hasNonNameSubstantiveOverlap(cleanQuery, item.row)) return true;
+            return false;
+          })
           .map((item) => {
-            const ret = retentionOf(item.row, now);
+            const isJoke = String(item.row.status || "") === "joke";
+            const ret = isJoke ? 0 : retentionOf(item.row, now);
             const imp = (Number(item.row.importance) || 3) / 5;
             const permBonus = isPermanentTier(item.row.tier) ? 0.004 : 0;
-            const total = item.score + ret * 0.004 + imp * 0.003 + permBonus;
+            // Anti-meme-spam cooldown: dampen joke memories recalled within the past 30 minutes
+            const recentlyRecalledJoke = isJoke && item.row.last_accessed_at && (now - Number(item.row.last_accessed_at) < 30 * 60 * 1000);
+            const jokePenalty = recentlyRecalledJoke ? -0.015 : 0;
+            const total = item.score + ret * 0.004 + imp * 0.003 + permBonus + jokePenalty;
             return { ...item.row, _score: Number(total.toFixed(5)), _why: item.why };
           })
           .sort((a, b) => b._score - a._score)
@@ -1490,12 +1669,15 @@ export async function searchMemoriesHybrid({
     } catch {}
   }
 
-  if (!fused.length && kwRows.length > 0) {
-    fused = kwRows.slice(0, safeLimit).map((r) => ({
-      ...r,
-      _score: Number((Number(r._score) || 0).toFixed(5)),
-      _why: Array.isArray(r._why) ? r._why : ["bm25"],
-    }));
+  if (!fused.length && kwRows.length > 0 && !vecFused) {
+    fused = kwRows
+      .filter((r) => !requireSemanticOrNonNameBm25 || hasNonNameSubstantiveOverlap(cleanQuery, r))
+      .slice(0, safeLimit)
+      .map((r) => ({
+        ...r,
+        _score: Number((Number(r._score) || 0).toFixed(5)),
+        _why: Array.isArray(r._why) ? r._why : ["bm25"],
+      }));
   }
 
   // Multi-hop privacy-bucketed vector association spreading activation
@@ -2237,7 +2419,7 @@ export function reviseMemory(id, patch = {}) {
   const stampedContent = hasLeadingTs ? nextContentRaw : `[${formatMemoryTimestamp(saidAt)}] ${baseContent}`;
   const nextImp = patch.importance !== undefined ? Math.max(1, Math.min(5, Number(patch.importance) || cur.importance)) : cur.importance;
   const nextTier = patch.tier !== undefined && isFactTier(patch.tier) ? strongerTier(cur.tier, Number(patch.tier)) : cur.tier;
-  const nextStatus = ["fact", "hearsay", "guess"].includes(String(patch.status || "")) ? String(patch.status) : (cur.status || "fact");
+  const nextStatus = ["fact", "hearsay", "guess", "joke"].includes(String(patch.status || "")) ? String(patch.status) : (cur.status || "fact");
   const nextSpeaker = patch.speakerQQ !== undefined ? String(patch.speakerQQ || "").trim() : (cur.speaker_qq || "");
   const nextValidFrom = patch.validFrom !== undefined ? String(patch.validFrom || "").trim().slice(0, 16) : (cur.valid_from || "");
   const nextValidUntil = patch.validUntil !== undefined ? String(patch.validUntil || "").trim().slice(0, 16) : (cur.valid_until || "");
@@ -2347,50 +2529,6 @@ export function detectRoutineEvidence(chatKey, entries = [], selfId = "") {
     }
   }
   return evidence;
-}
-
-export function listFollowUps({ chatKey = "", includeDone = false, dueOnly = false, limit = 100 } = {}) {
-  const db = getDb();
-  const now = Date.now();
-  const clauses = ["obsolete = 0", "follow_up_at > 0"];
-  const params = [];
-  if (!includeDone) clauses.push("follow_up_done = 0");
-  if (dueOnly) {
-    clauses.push("follow_up_at <= ?");
-    params.push(now);
-  }
-  if (chatKey) {
-    clauses.push("scope = ?");
-    params.push(String(chatKey));
-  }
-  const safeLimit = Math.max(1, Math.min(300, Number(limit) || 100));
-  const rows = db
-    .prepare(
-      `SELECT id, scope, subject, content, tier, about_qq, about_name, status,
-              follow_up_at, follow_up_question, follow_up_done, created_at, said_at
-       FROM memories
-       WHERE ${clauses.join(" AND ")}
-       ORDER BY follow_up_done ASC, follow_up_at ASC
-       LIMIT ?`,
-    )
-    .all(...params, safeLimit);
-  return rows.map((r) => ({ ...enrichMemoryRow(r, now), isDue: Number(r.follow_up_at) > 0 && Number(r.follow_up_at) <= now && Number(r.follow_up_done) === 0 }));
-}
-
-export function markFollowUpDone(id, done = true) {
-  const db = getDb();
-  const numId = Number(id);
-  if (!Number.isInteger(numId) || numId <= 0) throw new Error("Valid memory id is required");
-  const res = db.prepare("UPDATE memories SET follow_up_done = ? WHERE id = ?").run(done ? 1 : 0, numId);
-  return { ok: Number(res.changes || 0) > 0, id: numId, done: Boolean(done) };
-}
-
-export function deleteFollowUp(id) {
-  const db = getDb();
-  const numId = Number(id);
-  if (!Number.isInteger(numId) || numId <= 0) throw new Error("Valid memory id is required");
-  const res = db.prepare("UPDATE memories SET follow_up_at = 0, follow_up_question = '', follow_up_done = 1 WHERE id = ?").run(numId);
-  return { ok: Number(res.changes || 0) > 0, id: numId };
 }
 
 export function saveRelation({ chatKey = "", subjName, subjQQ = "", pred, objName, objQQ = "", speakerQQ = "", quote = "" }) {
@@ -2527,7 +2665,16 @@ export function getAffinity(userId) {
   return normalizeAffinity(row || {});
 }
 
-export function nudgeAffinity(userId, rawDelta, reason = "", chatKey = "", { ownerQQ = undefined } = {}) {
+export const AFFINITY_AUTO_MAX_GAIN = 5;
+export const AFFINITY_AUTO_MAX_LOSS = 10;
+export const AFFINITY_GAIN_COOLDOWN_MS = 10 * 60 * 1000;
+export const AFFINITY_DAILY_GAIN_CAP = 8;
+
+function bjDateKey(tsMs) {
+  return new Date(Number(tsMs || 0) + 8 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+export function nudgeAffinity(userId, rawDelta, reason = "", chatKey = "", { ownerQQ = undefined, manual = false, nowMs = undefined } = {}) {
   const uid = String(userId || "").trim();
   if (!/^\d{5,15}$/.test(uid)) return { ok: false, reason: "invalid_user" };
   const resolvedOwner = ownerQQ !== undefined ? String(ownerQQ || "").trim() : String(loadConfig()?.ownerQQ || "").trim();
@@ -2535,18 +2682,65 @@ export function nudgeAffinity(userId, rawDelta, reason = "", chatKey = "", { own
   if (!isOwner && isNoMemoryUser(uid)) return { ok: false, reason: "no_memory" };
   const deltaNum = Number(rawDelta);
   if (!Number.isFinite(deltaNum) || deltaNum === 0) return { ok: false, reason: "zero_delta" };
-  const boundedRaw = Math.max(-15, Math.min(15, deltaNum));
+  const isManual = Boolean(manual || String(chatKey || "").trim() === "panel");
+  const boundedRaw = isManual
+    ? Math.max(-15, Math.min(15, deltaNum))
+    : Math.max(-AFFINITY_AUTO_MAX_LOSS, Math.min(AFFINITY_AUTO_MAX_GAIN, deltaNum));
   if (isOwner && boundedRaw < 0) return { ok: false, reason: "owner_protected" };
 
   const db = getDb();
   const existing = db.prepare("SELECT user_id, affinity, affinity_events_json FROM user_profiles WHERE user_id = ?").get(uid);
   const current = normalizeAffinity(existing || {});
+  const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+
+  let dailyRemaining = Infinity;
+  if (!isManual && !isOwner && boundedRaw > 0) {
+    // 1) Cooldown guard: at most 1 automatic positive gain per user every 10 minutes
+    for (let i = current.events.length - 1; i >= 0; i--) {
+      const ev = current.events[i];
+      if (String(ev?.chatKey || "") === "panel") continue;
+      if (Number(ev?.delta || 0) > 0) {
+        const elapsed = now - Number(ev?.at || 0);
+        if (elapsed >= 0 && elapsed < AFFINITY_GAIN_COOLDOWN_MS) {
+          return {
+            ok: false,
+            reason: "affinity_gain_cooldown",
+            retryAfterSec: Math.ceil((AFFINITY_GAIN_COOLDOWN_MS - elapsed) / 1000),
+          };
+        }
+        break;
+      }
+    }
+    // 2) Daily positive gain cap (Beijing calendar day): max +8 per non-owner user per day
+    const todayKey = bjDateKey(now);
+    const gainedToday = current.events.reduce((sum, ev) => {
+      if (String(ev?.chatKey || "") === "panel") return sum;
+      const d = Number(ev?.delta || 0);
+      if (d > 0 && bjDateKey(ev?.at) === todayKey) return sum + d;
+      return sum;
+    }, 0);
+    dailyRemaining = Math.round((AFFINITY_DAILY_GAIN_CAP - gainedToday) * 10) / 10;
+    if (dailyRemaining <= 0) {
+      return {
+        ok: false,
+        reason: "affinity_daily_cap_reached",
+        gainedToday: Math.round(gainedToday * 10) / 10,
+        dailyCap: AFFINITY_DAILY_GAIN_CAP,
+      };
+    }
+  }
+
   const res = applyAffinityDelta(current.score, boundedRaw);
-  const nextScore = isOwner ? Math.max(DEFAULT_AFFINITY, res.to) : res.to;
-  const now = Date.now();
+  let targetScore = res.to;
+  if (!isManual && !isOwner && boundedRaw > 0 && res.delta > dailyRemaining) {
+    targetScore = clampAffinity(res.from + dailyRemaining);
+  }
+  const nextScore = isOwner ? Math.max(DEFAULT_AFFINITY, targetScore) : targetScore;
+  const appliedDelta = Math.round((nextScore - res.from) * 10) / 10;
+  if (appliedDelta === 0) return { ok: false, reason: "no_effective_change" };
   const nextEvents = [
     ...current.events,
-    { at: now, from: res.from, to: nextScore, delta: Math.round((nextScore - res.from) * 10) / 10, reason: String(reason || "").slice(0, 60), chatKey: String(chatKey || "") },
+    { at: now, from: res.from, to: nextScore, delta: appliedDelta, reason: String(reason || "").slice(0, 60), chatKey: String(chatKey || "") },
   ].slice(-AFFINITY_HISTORY_LIMIT);
 
   if (existing) {
@@ -2557,10 +2751,10 @@ export function nudgeAffinity(userId, rawDelta, reason = "", chatKey = "", { own
       "INSERT INTO user_profiles (user_id, nickname, impression, relationship, updated_at, affinity, affinity_events_json) VALUES (?, '', '', '', ?, ?, ?)",
     ).run(uid, now, nextScore, JSON.stringify(nextEvents));
   }
-  return { ok: true, userId: uid, ...normalizeAffinity({ affinity: nextScore, affinityEvents: nextEvents }), delta: Math.round((nextScore - res.from) * 10) / 10 };
+  return { ok: true, userId: uid, ...normalizeAffinity({ affinity: nextScore, affinityEvents: nextEvents }), delta: appliedDelta };
 }
 
-export function setAffinity(userId, targetScore, reason = "手动调整", { ownerQQ = undefined } = {}) {
+export function setAffinity(userId, targetScore, reason = "手动调整", { ownerQQ = undefined, chatKey = "" } = {}) {
   const uid = String(userId || "").trim();
   if (!/^\d{5,15}$/.test(uid)) return { ok: false, reason: "invalid_user" };
   const resolvedOwner = ownerQQ !== undefined ? String(ownerQQ || "").trim() : String(loadConfig()?.ownerQQ || "").trim();
@@ -2571,9 +2765,17 @@ export function setAffinity(userId, targetScore, reason = "手动调整", { owne
   const existing = db.prepare("SELECT user_id, affinity, affinity_events_json FROM user_profiles WHERE user_id = ?").get(uid);
   const current = normalizeAffinity(existing || {});
   const now = Date.now();
+  const cleanChat = String(chatKey || "").trim();
   const nextEvents = [
     ...current.events,
-    { at: now, from: current.score, to: nextScore, delta: Math.round((nextScore - current.score) * 10) / 10, reason: String(reason || "手动调整").slice(0, 60) },
+    {
+      at: now,
+      from: current.score,
+      to: nextScore,
+      delta: Math.round((nextScore - current.score) * 10) / 10,
+      reason: String(reason || "手动调整").slice(0, 60),
+      ...(cleanChat ? { chatKey: cleanChat } : {}),
+    },
   ].slice(-AFFINITY_HISTORY_LIMIT);
   if (existing) {
     db.prepare("UPDATE user_profiles SET affinity = ?, affinity_events_json = ?, updated_at = ? WHERE user_id = ?")
@@ -2584,6 +2786,19 @@ export function setAffinity(userId, targetScore, reason = "手动调整", { owne
     ).run(uid, now, nextScore, JSON.stringify(nextEvents));
   }
   return { ok: true, userId: uid, ...normalizeAffinity({ affinity: nextScore, affinityEvents: nextEvents }) };
+}
+
+export function listChatParticipantIds(chatKey) {
+  const key = String(chatKey || "").trim();
+  if (!key) return new Set();
+  const db = getDb();
+  const rows = db.prepare("SELECT DISTINCT sender_id FROM chat_log WHERE chat_key = ?").all(key);
+  const ids = new Set();
+  for (const r of rows) {
+    const sid = String(r.sender_id || "").trim();
+    if (/^\d{5,15}$/.test(sid)) ids.add(sid);
+  }
+  return ids;
 }
 
 function getMemoryAssocEdges(db, ids = []) {
@@ -2771,6 +2986,10 @@ function appendRecallLog(db, { whereKey = "", query = "", hits = [], shownIds = 
       "DELETE FROM memory_recall_log WHERE id NOT IN (SELECT id FROM memory_recall_log ORDER BY id DESC LIMIT 200)",
     ).run();
   } catch {}
+}
+
+export function recordRecallLog({ whereKey = "", query = "", hits = [], shownIds = [] } = {}) {
+  return appendRecallLog(getDb(), { whereKey, query, hits, shownIds });
 }
 
 export function listRecallLogs(limit = 30) {
@@ -3001,6 +3220,8 @@ export function getMemoryEngineStats() {
   const relations = db.prepare("SELECT COUNT(*) AS c FROM memory_relations WHERE obsolete = 0").get()?.c || 0;
   const groupImpressions = db.prepare("SELECT COUNT(*) AS c FROM chat_impressions").get()?.c || 0;
   const recallLogs = db.prepare("SELECT COUNT(*) AS c FROM memory_recall_log").get()?.c || 0;
+  const ledgerCount = db.prepare("SELECT COUNT(*) AS c FROM chat_log").get()?.c || 0;
+  const wikiCardCount = db.prepare("SELECT COUNT(*) AS c FROM user_profiles WHERE wiki_card != ''").get()?.c || 0;
   let lastDistillAt = 0;
   try {
     lastDistillAt = Number(db.prepare("SELECT MAX(last_run_at) AS m FROM memory_distill_cursors").get()?.m) || 0;
@@ -3012,6 +3233,7 @@ export function getMemoryEngineStats() {
   const vectorReady = Boolean(vecStatus.ready);
   return {
     active, obsolete, permanent, embeddings, compressed, assocNodes, assocEdges, relations, groupImpressions, recallLogs,
+    ledgerCount, wikiCardCount,
     vectorReady,
     vectorModel: vecStatus.modelName || "",
     vectorDim: vecStatus.dim || 0,
@@ -3400,6 +3622,8 @@ export function getPersonaPerson(qq, { notesLimit = 20, notesOffset = 0, ownerQQ
     relationship: String(profRow?.relationship || ""),
     impression: String(profRow?.impression || ""),
     text: String(profRow?.impression || ""),
+    wikiCard: String(profRow?.wiki_card || ""),
+    wikiUpdatedAt: Number(profRow?.wiki_updated_at) || 0,
     birthday: enriched?.birthday || "",
     birthdayToday: Boolean(enriched?.birthdayToday),
     like_status: String(profRow?.like_status || ""),
@@ -3676,7 +3900,9 @@ export function resetPersonPrivateMemory(qq, { ownerQQ = undefined } = {}) {
     const ph = victimIds.map(() => "?").join(", ");
     db.prepare(`DELETE FROM memory_assoc WHERE from_id IN (${ph}) OR to_id IN (${ph})`).run(...victimIds, ...victimIds);
   }
-  const sessionDeleted = deleteChatSession(`private:${id}`);
+  const delChat = deleteChatSession(`private:${id}`);
+  const delWork = deleteChatSession(`private:${id}:work`);
+  const sessionDeleted = Boolean(delChat || delWork);
   db.prepare("DELETE FROM chat_impressions WHERE chat_key = ?").run(`private:${id}`);
   const cfg = loadConfig();
   const resolvedOwner = ownerQQ !== undefined ? String(ownerQQ || "").trim() : String(cfg?.ownerQQ || "").trim();

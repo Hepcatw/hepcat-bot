@@ -3,6 +3,7 @@ import os from "node:os";
 import { loadConfig, resolveModelId } from "../../../shared/config.mjs";
 import {
   DISTILL_SYSTEM_PROMPT,
+  compilePersonWikiCards,
   extractDistillJson,
   isTransientUpstreamReply,
   runMemoryDistillCycle,
@@ -200,7 +201,7 @@ export function createScheduledTasks(ctx) {
     } catch {}
   }
 
-  async function runDistillNow(cfg, { force = false } = {}) {
+  async function runDistillNow(cfg, { force = false, drainAll = false } = {}) {
     if (!force && cfg.memoryDistillEnabled === false) {
       return { ok: false, reason: "disabled", results: [] };
     }
@@ -259,6 +260,7 @@ export function createScheduledTasks(ctx) {
     return await runMemoryDistillCycle(cfg, {
       selfId: getSelfId(),
       force,
+      drainAll,
       log,
       customDistillFn,
       sourceLabel: "self-distill",
@@ -302,7 +304,56 @@ export function createScheduledTasks(ctx) {
         return txt;
       };
     }
-    return await runMemoryMaintenanceCycle(cfg, { force, log, customAbstractFn });
+    const maintRes = await runMemoryMaintenanceCycle(cfg, { force, log, customAbstractFn });
+    if (maintRes?.ran) {
+      try {
+        const wikiRes = await runWikiCompileNow(cfg, { force: false, maxPeople: 8 });
+        if (wikiRes?.compiled > 0) maintRes.wikiCompiled = wikiRes.compiled;
+      } catch (err) {
+        log("Wiki compile in maintenance error:", err?.message || String(err));
+      }
+    }
+    return maintRes;
+  }
+
+  async function runWikiCompileNow(cfg, { userId = "", force = false, maxPeople = 12 } = {}) {
+    if (!isAcpBackend?.(cfg) || !getAcpClient) {
+      return { ok: false, reason: "acp_not_ready", compiled: 0, results: [] };
+    }
+    const acp = getAcpClient({ isOwnerPrivate: false });
+    const { primary, fallback } = resolveBgModels(cfg, "low");
+    let activeModel = primary;
+    const runIsolatedCompile = async (promptText, modelToUse) => {
+      let sid = "";
+      try {
+        sid = await acp.createSession({
+          cwd: getCatWorkspaceDir(),
+          mcpServers: [],
+          model: modelToUse,
+        });
+        return await acp.prompt(sid, promptText, { timeoutMs: 60000, model: modelToUse });
+      } finally {
+        if (sid && cleanupOldConversation) {
+          cleanupOldConversation(sid).catch(() => {});
+        }
+      }
+    };
+    const customCompileFn = async (userPrompt, sysPrompt) => {
+      const fullPrompt = `${sysPrompt}\n\n${userPrompt}`;
+      const startedAt = Date.now();
+      let reply = await runIsolatedCompile(fullPrompt, activeModel);
+      if ((reply?.modelSwitchFailed || isTransientUpstreamReply(reply?.text)) && fallback && activeModel !== fallback) {
+        activeModel = fallback;
+        reply = await runIsolatedCompile(fullPrompt, activeModel);
+      }
+      recordBgUsage(reply, { chatKey: "global", model: activeModel, source: "wiki_compile", promptText: fullPrompt, startedAt });
+      const txt = String(reply?.text || "").trim();
+      if (reply?.timedOut || isTransientUpstreamReply(txt)) {
+        throw new Error(`Transient ACP error during wiki compile: ${txt.slice(0, 120) || "timeout"}`);
+      }
+      return txt;
+    };
+    return await compilePersonWikiCards(cfg, { userId, force, maxPeople, customCompileFn, log });
   }
 
   async function checkMemoryDistillTick() {
@@ -311,9 +362,11 @@ export function createScheduledTasks(ctx) {
     try {
       const cfg = loadConfig();
       if (cfg.paused) return;
-      const intervalMs = Math.max(1, Number(cfg.memoryDistillIntervalMin ?? 30)) * 60 * 1000;
+      // Lightweight 10m poll so active chats hitting 200 filtered lines trigger promptly,
+      // while quieter chats still honor their per-chat memoryDistillIntervalMin (default 2h).
+      const pollMs = Math.min(10 * 60 * 1000, Math.max(60 * 1000, Number(cfg.memoryDistillIntervalMin ?? 120) * 60 * 1000));
       const now = Date.now();
-      if (now - getLastDistillTickAt() < intervalMs) return;
+      if (now - getLastDistillTickAt() < pollMs) return;
       setLastDistillTickAt(now);
       const vecSync = await syncPendingMemoryEmbeddings(30).catch(() => null);
       if (vecSync?.synced > 0) {
@@ -329,7 +382,24 @@ export function createScheduledTasks(ctx) {
           log("Memory assoc rebuild error:", err?.message || String(err));
         }
       }
-      await runDistillNow(cfg, { force: false });
+      const distillRes = await runDistillNow(cfg, { force: false });
+      if (cfg.memoryDistillEnabled !== false) {
+        try {
+          const hadNewMems = Array.isArray(distillRes?.results)
+            && distillRes.results.some((r) => (r?.saved || 0) > 0 || (r?.updated || 0) > 0);
+          const lastWikiAt = Number(getAppMeta("last_auto_wiki_compile_at")) || 0;
+          const wikiIntervalMs = 30 * 60 * 1000;
+          if (hadNewMems || !lastWikiAt || now - lastWikiAt >= wikiIntervalMs) {
+            const wikiRes = await runWikiCompileNow(cfg, { force: false, maxPeople: 6 });
+            setAppMeta("last_auto_wiki_compile_at", String(Date.now()));
+            if (wikiRes?.compiled > 0) {
+              log(`Auto-compiled ${wikiRes.compiled} person Wiki card(s).`);
+            }
+          }
+        } catch (err) {
+          log("Auto Wiki compile tick error:", err?.message || String(err));
+        }
+      }
       if (cfg.memoryCompressEnabled) {
         try {
           const maint = await runMaintenanceNow(cfg, { force: false });
@@ -402,6 +472,7 @@ export function createScheduledTasks(ctx) {
     isQuietHour,
     runDistillNow,
     runMaintenanceNow,
+    runWikiCompileNow,
     checkProactiveTick,
     checkMemoryDistillTick,
     checkWeeklyChatLogClearTick,

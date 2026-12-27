@@ -414,7 +414,9 @@ export class AcpClient {
 
   cancelTurn(sessionId) {
     if (!this.initialized || !sessionId) return false;
-    if (!this.activeTurns.has(sessionId)) return false;
+    const turn = this.activeTurns.get(sessionId);
+    if (!turn) return false;
+    turn.cancelled = true;
     try {
       this._writeJson({
         jsonrpc: "2.0",
@@ -501,6 +503,7 @@ export class AcpClient {
       anonToolCalls: 0,
       llmSteps: 1,
       sawToolSinceStep: false,
+      cancelled: false,
       touch: null,
     };
     this.activeTurns.set(sessionId, turn);
@@ -525,7 +528,8 @@ export class AcpClient {
       const durationMs = Date.now() - startedAt;
       const toolCallCount = turn.toolCallIds.size + turn.anonToolCalls;
       const llmSteps = Math.max(turn.llmSteps, toolCallCount > 0 ? 2 : 1);
-      if (isAborted && isAborted()) {
+      const stopReason = String(res?.stopReason || res?.stop_reason || "").toLowerCase();
+      if (turn.cancelled || (isAborted && isAborted()) || stopReason === "cancelled" || stopReason === "canceled") {
         return { text: "", aborted: true, timedOut: false, alreadySentViaTool: false, usage: normalizeAcpUsage(res?.usage), toolCallCount, llmSteps, durationMs, effectiveModel, modelSwitchFailed };
       }
       const streamed = turn.chunks.join("").trim();
@@ -544,6 +548,9 @@ export class AcpClient {
       };
     } catch (err) {
       const durationMs = Date.now() - startedAt;
+      if (turn.cancelled || (isAborted && isAborted())) {
+        return { text: "", aborted: true, timedOut: false, truncated: false, alreadySentViaTool: false, usage: null, durationMs, effectiveModel, modelSwitchFailed };
+      }
       if (String(err?.message || "").includes("timeout")) {
         const partial = turn.chunks.join("").trim();
         this.cancelTurn(sessionId);

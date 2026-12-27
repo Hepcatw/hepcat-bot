@@ -250,7 +250,8 @@ export function createGatewayReports(ctx) {
 
     if (isAcpBackend(cfg)) {
       // 1. Prefer the current chat's own idle ACP session (zero cold-start + includes live context)
-      const existing = getChatSession(targetKey);
+      // Skip mc:main here because mc:main runs on dedicated hepcat-mc ACP, not owner/chat ACP.
+      const existing = targetKey !== "mc:main" ? getChatSession(targetKey) : null;
       if (existing?.conversationId && !chatQueues.has(targetKey)) {
         const isWorkSession = Boolean(isOwnerPrivate && String(targetKey || "").endsWith(":work"));
         const acp = getAcpClient({ isOwnerPrivate: isWorkSession });
@@ -269,7 +270,7 @@ export function createGatewayReports(ctx) {
       // 2. Borrow another already-warm, idle ACP session (quota only, zero new process)
       try {
         const sessions = listChatSessions()
-          .filter((s) => s.conversation_id && s.chat_key !== targetKey)
+          .filter((s) => s.conversation_id && s.chat_key !== targetKey && s.chat_key !== "mc:main")
           .sort((a, b) => (b.last_active_at || 0) - (a.last_active_at || 0));
         for (const s of sessions) {
           const isWorkScope = String(s.chat_key || "").endsWith(":work");
@@ -570,12 +571,12 @@ export function createGatewayReports(ctx) {
       if (getOwnerAcpClient()) {
         try { getOwnerAcpClient().close(); } catch {}
         setOwnerAcpClient(null);
-        actions.push("已释放主人 ACP(owner) 进程");
+        actions.push("已释放主人工作 ACP(owner) 进程");
       } else {
-        actions.push("主人 ACP(owner) 本未运行");
+        actions.push("主人工作 ACP(owner) 本未运行");
       }
-      for (const k of [...activeChatRuns.keys(), ...chatQueues.keys()]) {
-        if (String(k).startsWith("private:")) {
+      for (const k of new Set([...activeChatRuns.keys(), ...chatQueues.keys()])) {
+        if (String(k).endsWith(":work")) {
           abortChatInFlight(k);
           activeChatRuns.delete(k);
           abortedChats++;
@@ -587,12 +588,13 @@ export function createGatewayReports(ctx) {
       if (getChatAcpClient()) {
         try { getChatAcpClient().close(); } catch {}
         setChatAcpClient(null);
-        actions.push("已释放群聊 ACP(chat) 进程");
+        actions.push("已释放常规对话 ACP(chat) 进程");
       } else {
-        actions.push("群聊 ACP(chat) 本未运行");
+        actions.push("常规对话 ACP(chat) 本未运行");
       }
-      for (const k of [...activeChatRuns.keys(), ...chatQueues.keys()]) {
-        if (String(k).startsWith("group:")) {
+      for (const k of new Set([...activeChatRuns.keys(), ...chatQueues.keys()])) {
+        const ks = String(k);
+        if (ks.startsWith("group:") || (ks.startsWith("private:") && !ks.endsWith(":work"))) {
           abortChatInFlight(k);
           activeChatRuns.delete(k);
           abortedChats++;
@@ -1107,7 +1109,8 @@ export function createGatewayReports(ctx) {
     const lines = [`📇 人物档案检索「${raw}」（命中 ${hits.length} 条）`];
     for (const p of hits) {
       const ago = p.updated_at ? `${formatDurationZh(Date.now() - p.updated_at)}前更新` : "";
-      lines.push(`· ${p.nickname || p.user_id} (${p.user_id}) [${p.relationship || "未标注"}]${ago ? ` · ${ago}` : ""}`);
+      const affStr = Number.isFinite(Number(p.affinity)) ? ` · 好感 ${p.affinity}` : "";
+      lines.push(`· ${p.nickname || p.user_id} (${p.user_id}) [${p.relationship || "未标注"}]${affStr}${ago ? ` · ${ago}` : ""}`);
       lines.push(`  印象：${p.impression || "暂无"}`);
     }
     lines.push("💡 删除重学：/档案 删 <QQ号>");

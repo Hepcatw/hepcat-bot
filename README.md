@@ -2,9 +2,12 @@
   <img src="./assets/logo.png" alt="Hepcat Bot" width="140" />
 </p>
 
-# Hepcat Bot
+# Hepcat Bot v2.0
 
 **Hepcat Bot** 是基于 **Antigravity CLI (`agy acp`)** 驱动的独立 QQ 机器人网关，**完全脱离桌面版 Antigravity IDE 运行**，配合 OneBot v11 协议端（SnowLuma / NapCat 等）即可收发消息。同时支持 **电脑端（Windows / macOS / Linux）** 与 **手机端（Android Root Debian chroot / Termux proot）**，内置响应式 Web 控制台（`127.0.0.1:8091`）。
+
+> [!TIP]
+> **v2.0.0 重大升级**：三层记忆架构（只追加原始账本 + 后台增量客观人物 Wiki 页 + 精准召回与防回灌）、好感度彻底前台解耦与防刷防污染、实测盈亏校准的媒体旁路（≥6图 / ≥2MB语音 / ≥1.5MB视频）、全量移除历史 `agentapi` 轮询与冗余死代码。
 
 > [!NOTE]
 > 本仓库原名 `hepcat-bot-mobile`，现已升级为 **Hepcat Bot 主版本**。如果你需要旧版依赖桌面 Antigravity IDE Sidecar / MCP App 的插件方案（`v1.4.7`），请访问 **[Hepcatw/hepcat-bot-agy-plugin](https://github.com/Hepcatw/hepcat-bot-agy-plugin)**。
@@ -12,13 +15,18 @@
 ## 核心特性
 
 - **原生 `agy acp` 双进程硬隔离（免桌面 IDE）**：
-  - 通过 [shared/acp-client.mjs](./shared/acp-client.mjs) 长驻 `agy acp --stdio --include-default-customizations=false` 子进程，JSON-RPC 流式收发回复，零文件轮询延迟。
+  - 通过 [shared/acp-client.mjs](./shared/acp-client.mjs) 长驻 `agy acp --stdio --include-default-customizations=false` 子进程，JSON-RPC 流式收发回复，彻底移除旧版 `agentapi` 文件轮询。
   - 自动拆分两个独立 ACP 进程与 Agent 配置：
     - **`hepcat-owner`**（仅限主人私聊工作/编程模式）：开放完整读写文件、执行命令等编程与运维工具，可通过 `HEPCAT_ACP_ADD_DIRS` 控制挂载目录，直接在 QQ 私聊里写代码、改配置、查日志；内置编码切片读取/并发纪律与 `256k` 检查点交接提示。
     - **`hepcat-chat`**（群聊、非主人私聊及**主人私聊日常闲聊模式**）：零额外内存解耦，仅开放 `read_file`（看图）与 `search_web`（搜网），彻底裁掉闲聊用不到的文件/终端工具 schema（单轮直省 ~3.5k token），与工作/运维权限物理隔离。
-- **Token 治理、KV 缓存优先轮换与一次性视觉旁路**：
-  - **按实测 KV 缓存 TTL 驱动的会话轮换（[sidecars/gateway/lib/session-rotation.mjs](./sidecars/gateway/lib/session-rotation.mjs)）**：对齐实测 Gemini Neon KV 缓存存活周期（15m 满血热缓存、30~45m 长尾、60m+ 彻底冷失效），热缓存期尽量“搭顺风车”保连贯与 90%+ 缓存折扣，仅在 45m+ 冷缓存大历史或高水位时干净轮转；主人工作模式保留 `256k` 检查点交接不粗暴断片。
-  - **多模态原视频一次性视觉旁路（[sidecars/gateway/lib/media-bypass.mjs](./sidecars/gateway/lib/media-bypass.mjs)）**：视频原画+原声先送入一次性独立旁路会话完整看完并提炼摘要塞回主会话，100% 保留音画细节且彻底杜绝多模态附件永久寄生污染后续每轮上下文（群聊默认忽略视频以省流量与 Token）。
+- **三层记忆架构、客观事实人物 Wiki 与解耦好感系统**：
+  - **Layer-1 只追加原始账本**：白名单群聊的 `chat_log` 默认长期保留不误清，支持随时溯源与重建记忆。
+  - **Layer-2 客观事实人物 Wiki 页**：后台增量自动将活跃人物的 `fact` 碎片记忆综合为 90~200 字干净客观画像（剔除传闻/玩梗/猜测与一次性流水账、严禁省主语、重编不回灌旧档防旧错滚雪球），并在会话内增量去重仅注入一次（~180 tokens）。
+  - **Layer-3 精准召回与防模板化回灌**：JS BM25 + 本地 ONNX 向量 RRF 融合，给 `joke` 玩梗记忆加召回冷却且不涨权重。
+  - **好感度系统前台彻底解耦**：聊天 Prompt 不注入好感数字或等级标签、彻底移除前台 `<affinity>` 执行逻辑；好感变动仅由后台 Distiller 异步评估（内置单次上限、10 分钟冷却、每日上限与主人保护）或主人 `/好感` 指令调整；前中后三道门禁严防刷分嘴炮污染记忆与 Wiki。
+- **Token 治理、KV 缓存优先轮换与实测校准媒体旁路**：
+  - **按实测 KV 缓存 TTL 驱动的会话轮换（[sidecars/gateway/lib/session-rotation.mjs](./sidecars/gateway/lib/session-rotation.mjs)）**：对齐实测 Gemini Neon KV 缓存存活周期，热缓存期尽量“搭顺风车”保连贯与 85%+ 缓存命中率，仅在冷缓存大历史或高水位时干净轮转；主人工作模式保留 `256k` 检查点交接不粗暴断片。
+  - **盈亏校准的一次性媒体旁路（[sidecars/gateway/lib/media-bypass.mjs](./sidecars/gateway/lib/media-bypass.mjs)）**：仅对跨过实测回本线的重媒体（视频 ≥1.5MB 或 ≥2 个、语音 ≥2MB、图片 ≥6 张连发）开启一次性低档旁路会话提炼摘要，1~5 张普通图片与短语音直接进主会话更省更快。
   - **队列长任务去重 & 切档抢占（[sidecars/gateway/lib/task-dedup.mjs](./sidecars/gateway/lib/task-dedup.mjs)）**：过滤重复触发/陈旧长任务并在切换思考档位时自动抢占，防止同一任务双跑烧额度。
   - **默认关闭 ACP MCP 挂载**：网关每轮已自动注入 `[RECENT]`、`[PROFILES]`、`[MEMORIES]`，默认不再挂载只读 MCP（省去调度工具 schema 与常驻 `mcp/server.mjs` 子进程；如需按需启用可设 `HEPCAT_ACP_ENABLE_MCP=1`）。
   - **系统提示词去重、瘦身 & 去重状态持久化**：ACP 模式下自动移除工作区中重复的 `AGENTS.md`；新会话首轮自动多带近期聊天记录（默认 20 条）；近期记忆去重表落库持久化，重启网关不再重复注入。
@@ -195,7 +203,7 @@ node sidecars/gateway/gateway.mjs
 
 | 变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `HEPCAT_BACKEND` | `acp`（由启动脚本设置） | 驱动后端（`acp` / `agentapi` / `auto`） |
+| `HEPCAT_BACKEND` | `acp` | 驱动后端（v2.0 起仅支持 `agy acp`，旧版 `agentapi` 轮询已移除） |
 | `HEPCAT_AGY_BIN` | `/usr/local/bin/agy` | `agy` 可执行文件路径 |
 | `HEPCAT_DATA_DIR` | `~/.hepcat-bot/data`（脚本） | 运行期配置、SQLite 记忆库、人设卡与偷图目录 |
 | `HEPCAT_PROXY` | *(空)* | 可选代理地址（启动脚本中自动设置 `HTTP_PROXY`/`HTTPS_PROXY` 且跳过 `127.0.0.1`） |

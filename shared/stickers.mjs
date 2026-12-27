@@ -178,30 +178,6 @@ export function loadBuiltinStickers() {
   return out;
 }
 
-export function saveSticker({ url, tags = "", note = "", sourceChat = "" }) {
-  const cleanUrl = String(url || "").trim();
-  if (!cleanUrl) throw new Error("Sticker url is required");
-  const hash = crypto.createHash("md5").update(cleanUrl).digest("hex");
-  const db = getDb();
-  const existing = db.prepare("SELECT * FROM stickers WHERE hash = ?").get(hash);
-  if (existing) {
-    const cleanNewTags = String(tags || "").trim();
-    if (cleanNewTags) {
-      const merged = [...new Set(`${existing.tags || ""} ${cleanNewTags}`.split(/\s+/).filter(Boolean))].join(" ");
-      db.prepare("UPDATE stickers SET tags = ?, note = COALESCE(NULLIF(?, ''), note) WHERE id = ?")
-        .run(merged, String(note || ""), existing.id);
-      return db.prepare("SELECT * FROM stickers WHERE id = ?").get(existing.id);
-    }
-    return existing;
-  }
-
-  const now = Date.now();
-  const res = db.prepare(
-    "INSERT INTO stickers (hash, url, tags, note, source_chat, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-  ).run(hash, cleanUrl, String(tags || ""), String(note || ""), String(sourceChat || ""), now);
-  return db.prepare("SELECT * FROM stickers WHERE id = ?").get(Number(res.lastInsertRowid));
-}
-
 function guessImageExt(contentType = "", rawUrl = "") {
   const ct = String(contentType || "").toLowerCase();
   if (ct.includes("gif")) return ".gif";

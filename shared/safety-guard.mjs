@@ -100,11 +100,15 @@ function writeBlacklistMap(map) {
   }
 }
 
-export function isBlockedUser(userId) {
+export function getBlockedUserEntry(userId) {
   const uid = String(userId || "").trim();
-  if (!uid) return false;
+  if (!uid) return null;
   const map = readBlacklistMap();
-  return Boolean(map[uid]);
+  return map[uid] || null;
+}
+
+export function isBlockedUser(userId) {
+  return Boolean(getBlockedUserEntry(userId));
 }
 
 export function blockUser(userId, { category = "safety", reason = "" } = {}) {

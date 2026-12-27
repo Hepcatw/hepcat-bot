@@ -3,14 +3,12 @@ import os from "node:os";
 import path from "node:path";
 
 export const DEFAULT_CHIME_KEYWORDS = [
-  "Gemini", "谷歌", "Google", "小基米", "AI", "人工智能", "大模型", "GPT", "ChatGPT", "OpenAI",
-  "Claude", "Anthropic", "DeepSeek", "Grok", "Qwen", "千问", "豆包", "Kimi", "Cursor", "Antigravity",
-  "模型", "降智", "幻觉", "提示词", "prompt", "token", "越狱", "蒸馏",
-  "代码", "写代码", "编程", "程序员", "bug", "报错", "崩溃", "服务器", "GitHub", "Linux", "Python", "Node",
-  "电脑", "显卡", "GPU", "CPU", "手机", "安卓", "Android", "iOS", "苹果", "鸿蒙", "系统", "升级", "更新", "插件", "脚本", "爬虫", "开源",
-  "猫猫", "猫娘", "小猫", "猫咪", "喵", "哈基米", "吸猫", "撸猫", "猫耳", "傲娇", "大小姐",
-  "熬夜", "通宵", "加班", "摸鱼", "下班", "周末", "假期",
-  "游戏", "原神", "崩铁", "鸣潮", "王者", "LOL", "Steam", "Switch", "二次元", "番剧", "动画", "漫画", "cos", "抽卡", "歪了", "保底", "欧皇", "非酋",
+  "Gemini", "谷歌", "Google", "小基米", "AI", "大模型", "GPT", "ChatGPT", "OpenAI",
+  "Claude", "Anthropic", "DeepSeek", "Kimi",
+  "模型", "降智", "幻觉", "越狱", "蒸馏",
+  "代码", "服务器", "电脑", "显卡", "GPU",
+  "猫猫", "猫娘", "哈基米", "傲娇", "大小姐",
+  "熬夜", "通宵", "加班",
 ].join(", ");
 
 export const DEFAULT_CONFIG = {
@@ -21,7 +19,7 @@ export const DEFAULT_CONFIG = {
   botName: "Hepcat",
   modelFamily: "gemini-helium",
   thinkingLevel: "low",
-  agentBackend: "auto",
+  agentBackend: "acp",
   activePersona: "default",
   splitReplies: true,
   allowedGroups: [],
@@ -59,10 +57,10 @@ export const DEFAULT_CONFIG = {
   onebotWsUrl: "",
   onebotWsToken: "",
   memoryDistillEnabled: true,
-  memoryDistillMinMessages: 40,
-  memoryDistillIntervalMin: 30,
+  memoryDistillMinMessages: 200,
+  memoryDistillIntervalMin: 120,
   memoryDistillPresentOnly: false,
-  memoryDistillDailyBatches: 24,
+  memoryDistillDailyBatches: 30,
   memoryGroupImpressionEnabled: true,
   memoryShortTermEnabled: true,
   memoryShortTermHours: 2,
@@ -161,17 +159,6 @@ function pickAccountScoped(obj = {}) {
     }
   }
   return out;
-}
-
-export function getAccountDataDir(cfg = loadConfig()) {
-  const base = getDataDir();
-  const qq = String(cfg?.botQQ || "").trim();
-  if (qq && /^\d{5,15}$/.test(qq)) {
-    const dir = path.join(base, "accounts", qq);
-    fs.mkdirSync(dir, { recursive: true });
-    return dir;
-  }
-  return base;
 }
 
 export function getConfigPath() {

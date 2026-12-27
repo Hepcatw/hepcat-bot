@@ -5,9 +5,14 @@
 
 import fs from "node:fs";
 
-const AUDIO_BYPASS_MIN_BYTES = 300 * 1024; // 300 KB (~25s+ mp3)
-const MULTI_IMAGE_BYPASS_MIN_COUNT = 3;
-const MULTI_IMAGE_BYPASS_MIN_BYTES = 1500 * 1024; // 1.5 MB total
+// Thresholds calibrated against real ACP token_usage (~9.4k equiv-input fixed bypass tax vs ~1.9x main-session
+// parasitic tax over ~10 remaining turns at ~86.6% cache hit => break-even at ~5,000 media tokens):
+// - Video (~300 tok/s): >=1.5 MB (~15-20s+) or >=2 videos
+// - Audio (~32 tok/s): >=2.0 MB (~2.5-3m+)
+// - Images (~258-1120 tok/img regardless of file MB): >=6 images in one burst
+const VIDEO_BYPASS_MIN_BYTES = 1500 * 1024;
+const AUDIO_BYPASS_MIN_BYTES = 2000 * 1024;
+const MULTI_IMAGE_BYPASS_MIN_COUNT = 6;
 
 function sumFileBytes(paths = []) {
   let total = 0;
@@ -28,14 +33,14 @@ export function shouldUseMediaBypass({
   useAcp = false,
 } = {}) {
   if (!useAcp || isEphemeralTurn) return false;
-  if (Array.isArray(videoPaths) && videoPaths.length > 0) return true;
-  if (Array.isArray(audioPaths) && audioPaths.length > 0) {
-    if (audioPaths.length >= 2 || sumFileBytes(audioPaths) >= AUDIO_BYPASS_MIN_BYTES) return true;
+  if (Array.isArray(videoPaths) && videoPaths.length > 0) {
+    if (videoPaths.length >= 2 || sumFileBytes(videoPaths) >= VIDEO_BYPASS_MIN_BYTES) return true;
   }
-  if (Array.isArray(imagePaths) && imagePaths.length > 0) {
-    if (imagePaths.length >= MULTI_IMAGE_BYPASS_MIN_COUNT || sumFileBytes(imagePaths) >= MULTI_IMAGE_BYPASS_MIN_BYTES) {
-      return true;
-    }
+  if (Array.isArray(audioPaths) && audioPaths.length > 0) {
+    if (sumFileBytes(audioPaths) >= AUDIO_BYPASS_MIN_BYTES) return true;
+  }
+  if (Array.isArray(imagePaths) && imagePaths.length >= MULTI_IMAGE_BYPASS_MIN_COUNT) {
+    return true;
   }
   return false;
 }

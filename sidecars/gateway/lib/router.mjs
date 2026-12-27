@@ -48,15 +48,7 @@ export function createThinkingRouter(ctx) {
 
   function buildRouterRecentContext(chatKey, currentMessageIds = [], currentUserText = "", ownerQQ = "") {
     try {
-      let rows = getRecentChatLog(chatKey, 10) || [];
-      if (String(chatKey || "").endsWith(":work")) {
-        const baseRows = getRecentChatLog(String(chatKey).replace(/:work$/, ""), 10) || [];
-        const mergedById = new Map();
-        for (const r of [...baseRows, ...rows]) {
-          if (r && r.id != null) mergedById.set(r.id, r);
-        }
-        rows = [...mergedById.values()].sort((a, b) => Number(a.id || 0) - Number(b.id || 0));
-      }
+      const rows = getRecentChatLog(chatKey, 10) || [];
       if (!rows || rows.length === 0) return "";
       const msgIdSet = new Set((currentMessageIds || []).map((id) => String(id || "")).filter(Boolean));
       const currentLines = new Set(
