@@ -791,7 +791,7 @@ function enqueueChat(chatKey, fn) {
   chatQueues.set(chatKey, next);
   next.finally(() => {
     if (chatQueues.get(chatKey) === next) chatQueues.delete(chatKey);
-  });
+  }).catch(() => {});
   return next;
 }
 
@@ -3244,6 +3244,10 @@ function startGatewayControlIpc() {
   });
 }
 
+process.on("unhandledRejection", (reason) => {
+  const detail = reason instanceof Error ? (reason.stack || reason.message) : String(reason);
+  log("Unhandled promise rejection:", detail);
+});
 process.on("SIGTERM", () => {
   cleanupGatewayResources();
   process.exit(0);
