@@ -2,52 +2,58 @@
   <img src="./assets/logo.png" alt="Hepcat Bot" width="140" />
 </p>
 
-# Hepcat Bot v2.0
+# Hepcat Bot v2.1.0
 
 **Hepcat Bot** 是基于 **Antigravity CLI (`agy acp`)** 驱动的独立 QQ 机器人网关，**完全脱离桌面版 Antigravity IDE 运行**，配合 OneBot v11 协议端（SnowLuma / NapCat 等）即可收发消息。同时支持 **电脑端（Windows / macOS / Linux）** 与 **手机端（Android Root Debian chroot / Termux proot）**，内置响应式 Web 控制台（`127.0.0.1:8091`）。
 
-> [!TIP]
-> **v2.0.0 重大升级**：三层记忆架构（只追加原始账本 + 后台增量客观人物 Wiki 页 + 精准召回与防回灌）、好感度彻底前台解耦与防刷防污染、实测盈亏校准的媒体旁路（≥6图 / ≥2MB语音 / ≥1.5MB视频）、全量移除历史 `agentapi` 轮询与冗余死代码。
+[下载 v2.1.0](https://github.com/Hepcatw/hepcat-bot/releases/tag/v2.1.0) · [更新日志](./CHANGELOG.md) · [升级与回退](#升级与回退)
 
-> [!NOTE]
-> 本仓库原名 `hepcat-bot-mobile`，现已升级为 **Hepcat Bot 主版本**。如果你需要旧版依赖桌面 Antigravity IDE Sidecar / MCP App 的插件方案（`v1.4.7`），请访问 **[Hepcatw/hepcat-bot-agy-plugin](https://github.com/Hepcatw/hepcat-bot-agy-plugin)**。
+## 聊天和工作怎么切换
 
-## 核心特性
+在主人私聊中发送 `/切换`，或用 `/工作`、`/聊天` 指定模式，可以在日常聊天与工作模式之间切换。群聊只使用日常聊天能力。
 
-- **原生 `agy acp` 双进程硬隔离（免桌面 IDE）**：
-  - 通过 [shared/acp-client.mjs](./shared/acp-client.mjs) 长驻 `agy acp --stdio --include-default-customizations=false` 子进程，JSON-RPC 流式收发回复，彻底移除旧版 `agentapi` 文件轮询。
-  - 自动拆分两个独立 ACP 进程与 Agent 配置：
-    - **`hepcat-owner`**（仅限主人私聊工作/编程模式）：开放完整读写文件、执行命令等编程与运维工具，可通过 `HEPCAT_ACP_ADD_DIRS` 控制挂载目录，直接在 QQ 私聊里写代码、改配置、查日志；内置编码切片读取/并发纪律与 `256k` 检查点交接提示。
-    - **`hepcat-chat`**（群聊、非主人私聊及**主人私聊日常闲聊模式**）：零额外内存解耦，仅开放 `read_file`（看图）与 `search_web`（搜网），彻底裁掉闲聊用不到的文件/终端工具 schema（单轮直省 ~3.5k token），与工作/运维权限物理隔离。
-- **三层记忆架构、客观事实人物 Wiki 与解耦好感系统**：
-  - **Layer-1 只追加原始账本**：白名单群聊的 `chat_log` 默认长期保留不误清，支持随时溯源与重建记忆。
-  - **Layer-2 客观事实人物 Wiki 页**：后台增量自动将活跃人物的 `fact` 碎片记忆综合为 90~200 字干净客观画像（剔除传闻/玩梗/猜测与一次性流水账、严禁省主语、重编不回灌旧档防旧错滚雪球），并在会话内增量去重仅注入一次（~180 tokens）。
-  - **Layer-3 精准召回与防模板化回灌**：JS BM25 + 本地 ONNX 向量 RRF 融合，给 `joke` 玩梗记忆加召回冷却且不涨权重。
-  - **好感度系统前台彻底解耦**：聊天 Prompt 不注入好感数字或等级标签、彻底移除前台 `<affinity>` 执行逻辑；好感变动仅由后台 Distiller 异步评估（内置单次上限、10 分钟冷却、每日上限与主人保护）或主人 `/好感` 指令调整；前中后三道门禁严防刷分嘴炮污染记忆与 Wiki。
-- **Token 治理、KV 缓存优先轮换与实测校准媒体旁路**：
-  - **按实测 KV 缓存 TTL 驱动的会话轮换（[sidecars/gateway/lib/session-rotation.mjs](./sidecars/gateway/lib/session-rotation.mjs)）**：对齐实测 Gemini Neon KV 缓存存活周期，热缓存期尽量“搭顺风车”保连贯与 85%+ 缓存命中率，仅在冷缓存大历史或高水位时干净轮转；主人工作模式保留 `256k` 检查点交接不粗暴断片。
-  - **盈亏校准的一次性媒体旁路（[sidecars/gateway/lib/media-bypass.mjs](./sidecars/gateway/lib/media-bypass.mjs)）**：仅对跨过实测回本线的重媒体（视频 ≥1.5MB 或 ≥2 个、语音 ≥2MB、图片 ≥6 张连发）开启一次性低档旁路会话提炼摘要，1~5 张普通图片与短语音直接进主会话更省更快。
-  - **队列长任务去重 & 切档抢占（[sidecars/gateway/lib/task-dedup.mjs](./sidecars/gateway/lib/task-dedup.mjs)）**：过滤重复触发/陈旧长任务并在切换思考档位时自动抢占，防止同一任务双跑烧额度。
-  - **默认关闭 ACP MCP 挂载**：网关每轮已自动注入 `[RECENT]`、`[PROFILES]`、`[MEMORIES]`，默认不再挂载只读 MCP（省去调度工具 schema 与常驻 `mcp/server.mjs` 子进程；如需按需启用可设 `HEPCAT_ACP_ENABLE_MCP=1`）。
-  - **系统提示词去重、瘦身 & 去重状态持久化**：ACP 模式下自动移除工作区中重复的 `AGENTS.md`；新会话首轮自动多带近期聊天记录（默认 20 条）；近期记忆去重表落库持久化，重启网关不再重复注入。
-  - **群聊降噪**：未 @ 机器人时自动剥离图片占位符，减少无关视觉与上下文干扰。
-- **主人私聊工作/聊天双模式、分会话模型与全场景动态思考档位**：
-  - **`/切换`（`/switch`）**：在主人私聊中一键切换 **日常聊天模式（轻 Agent `hepcat-chat`）** 与 **独立工作模式（重 Agent `hepcat-owner`）**（独立会话与队列，并行互不阻塞，工作模式回复自动带 `[工作]` 前缀，`/reset` 仅重置当前模式）；支持 `/tasks` 实时查看运行状态。
-  - **分会话模型切换与简写别名**：支持 `/model helium`、`/model neon`、`/model hydrogen`、`/model carbon`、`/model opus`、`/model sonnet` 等简写为**当前会话单独指定模型**，支持 `/model default` 恢复全局、`/model global <模型>`（或 `/model 全局 <模型>`）修改全局默认。
-  - **动态思考档位路由 & 群聊单轮隔离升档**：启用 `autoThinkingRouter` 后，主人私聊与群聊均走本地零延迟规则引擎自动选档（群聊日常低思考降本，遇深度问答时自动单轮隔离升档，避免污染主会话）；消息里直接点名（如“用 xhigh 档位检查一下”）可直接切到 `low` / `medium` / `high` / `xhigh`。
-  - **本地智能群聊插话引擎（[sidecars/gateway/lib/chime-engine.mjs](./sidecars/gateway/lib/chime-engine.mjs)）**：零额外模型调用，支持**群内其他 Bot 0-token 屏蔽（`ignoredBotIds` + 特征识别）**、**本机 ONNX 余温语义门控**、**沉默轮零污染隔离**，结合分群频控上限、自定义插话关键词、群热度评分与随机概率防刷屏。
-- **SQLite 长期记忆 v2、后台蒸馏器 & 周额度重置前自动整理**：
-  - 使用 Node.js 内置 `node:sqlite`（JS BM25 + 可选本地 ONNX 向量检索，已移除冗余 FTS5 写放大触发器并优化群友档案复合索引）进行长期记忆与群友档案存储检索（仓库默认不内置 ONNX 依赖与向量模型，如需本地语义检索可自行放置 `onnxruntime-node` 与 `bge-small-zh-v1.5` 模型文件至 `HEPCAT_DATA_DIR/models` 后自动启用）。
-  - **记忆蒸馏器 v2（[shared/memory-distiller.mjs](./shared/memory-distiller.mjs) & [shared/memory-v2-helpers.mjs](./shared/memory-v2-helpers.mjs)）**：通过网关本地 Unix Socket IPC 复用常驻 ACP 进程（彻底移除外部模型 API 依赖），内置 0-token 本地水话/复读/纯媒体降噪并修复后台批处理重复计算，支持控制台一键触发「现在整理一次」与「运行老化维护」，保护永久记忆（T0）。
-  - **周额度重置前自动整理（[sidecars/gateway/lib/weekly-audit.mjs](./sidecars/gateway/lib/weekly-audit.mjs)）**：先在本地执行规则 + ONNX 余弦相似度预聚类（0 token 筛出真实重复/垃圾候选；无候选时跳过 LLM 调用），再在周额度重置前 2 小时内用独立临时 ACP 会话去重合并低价值与过期记忆，严格保护永久记忆（T0）。
-- **实用斜杠指令、B 站工具与 Web 控制面板（`http://127.0.0.1:8091`）**：
-  - 主人常用指令：`/help`、`/status`、`/tasks`、`/切换`、`/model`、`/think`、`/额度`（自动中文化并转换北京时间重置提示）、`/token`（群聊仅统计本群）、`/上下文`、`/收图`（二步确认收表情包）、`/天气`、`/记忆`、`/档案`、`/加白`、`/退白`、`/监控`、`/重启` 等。
-  - 内置 `tools/bilictl.py` 命令行工具，方便在私聊/终端中按需管理 B 站账号操作（凭据独立保存于数据目录）。
-  - 通过 [app/web-panel.mjs](./app/web-panel.mjs) 提供移动端自适应控制面板（[app/panel.html](./app/panel.html)），包含运行总览、Token 用量、会话记录、网关与账号、群聊与权限、人设卡片、表情包库、模型与回复、长期记忆、群友档案与隐私。
+| 会话 | 空闲轮换 | 可以使用的上下文 |
+| --- | --- | --- |
+| 普通私聊、群聊 | 10 分钟 | 近期对话、获准使用的记忆和相关人物 Wiki |
+| 主人工作模式 | 通常超过 30 分钟，大上下文可提前至 15 分钟 | 精简人设、当前任务和授权的工作目录 |
+
+轮换前按内容判断是否需要整理。连续聊天仍有轮数和上下文上限。手机错过定时器时，网关会在下一次收到消息时复查。[查看轮换规则](./sidecars/gateway/lib/session-rotation.mjs)
+
+工作模式通过 [agy-fast](./tools/agy-fast-work.mjs) 搜索代码、查看结构、分段读取、编辑和执行检查。建议用 `HEPCAT_ACP_ADD_DIRS` 指定实际项目目录。工作模式不加载社交记忆，也不把编程任务整理成群友档案。v2.1.0 已移除 Minecraft 代理。
+
+## 日常使用
+
+- 在控制面板配置分群插话概率、冷却和追问次数。直接 @ 与潜水插话、余温接话、提及名字分别处理。
+- 支持引用回复、贴表情、图片和语音处理。媒体旁路在摘要不完整时保留原始输入供后续处理。
+- 用 `/help` 查看命令，`/status` 看网关状态，`/额度` 查询额度。后台整理和周审计按账号管理。
+
+## 记忆如何更新
+
+例如，群友把周六的约定改到周日。聊天记录保留变更经过，后台从记录提取事实，回答时优先使用仍然有效的约定。发现 Wiki 写错时，在面板打开人物卡，跳转到来源记忆修正，后续编译会重新检查证据。
+
+| 操作 | 对记忆的影响 |
+| --- | --- |
+| 群里提到某人 | 先识别身份，再按需加载允许展示的详细 Wiki |
+| 拉黑用户或群移出白名单 | 历史保留，相关内容暂停召回、后台整理及跨群引用。恢复权限后重新核验 |
+| 私聊去重 | 隐藏的重复记忆不计入本次展示或续期 |
+| 开启好感度 | 后台评估有明确对象的互动，普通聊天不注入分数，也不为单句额外调用模型算分 |
+
+已取消每日自动结晶，原有记忆继续保留。展示冷却和有效命中续期分别记录。可选的旧记忆压缩与会话轮换独立运行。
+
+空闲时间控制本地会话生命周期，无法保证服务端缓存命中。后台整理和 Wiki 编译可能产生额外模型用量。
+
+## 升级与回退
+
+1. 先记录当前版本和实际使用的 `HEPCAT_DATA_DIR`。停止网关、面板及其他写入该目录的进程，完整备份数据目录和本地启动配置。
+2. 在新目录解压 v2.1.0 源码，或在干净的 Git 工作区运行 `git fetch --tags` 和 `git switch --detach v2.1.0`。保留原来的数据目录、模型路径及端口设置。
+3. 用原配置启动网关和面板，等待 SQLite 自动迁移完成。核对账号、群白名单、人物档案和历史记录，确认只有一个网关连接该账号。
+4. 如需回退，先停服并另存升级后数据，再配套恢复旧代码与升级前备份。备份之后的新消息需要另行保留。
 
 ## 环境要求
 
-- **Node.js `>= 22.5`**（使用内置 `node:sqlite`，核心代码零额外 `npm install` 依赖）
+建议使用已验证的 Node.js 22.20.0。面板默认绑定本机回环地址，请勿直接暴露到公网。
+
+- **Node.js `>= 22.13`**（使用内置 `node:sqlite`，核心代码零额外 `npm install` 依赖）
 - **Antigravity CLI (`agy`)**
 - **Git**
 - 兼容 **OneBot v11** 的 QQ 协议端（如 SnowLuma、NapCat 等）
@@ -61,7 +67,7 @@
 
 #### 1. Windows（PowerShell）
 
-1. 安装 **Node.js 22+** 与 **Git**（安装后重开终端，确保 `node -v` ≥ `22.5`）。
+1. 安装 **Node.js 22+** 与 **Git**（安装后重开终端，确保 `node -v` ≥ `22.13`）。
 2. 安装并登录 **Antigravity CLI (`agy`)**：
    ```powershell
    # 官方安装脚本（PowerShell）
@@ -78,7 +84,7 @@
    验证：`agy --version` 能正常输出版本号即可；可用 `(Get-Command agy).Source` 查看完整路径。
 3. 克隆仓库：
    ```powershell
-   git clone https://github.com/Hepcatw/hepcat-bot.git
+   git clone --branch v2.1.0 https://github.com/Hepcatw/hepcat-bot.git
    cd hepcat-bot
    ```
 4. 开**两个 PowerShell 窗口**分别启动 Web 面板和网关（把 `$env:HEPCAT_ACP_ADD_DIRS` 改成你要让主人私聊访问的工作目录，多个路径用 `;` 分隔）：
@@ -104,7 +110,7 @@
 
 ```bash
 # 1. 拉取仓库并检查 Node / 安装 agy
-git clone https://github.com/Hepcatw/hepcat-bot.git /opt/hepcat-bot
+git clone --branch v2.1.0 https://github.com/Hepcatw/hepcat-bot.git /opt/hepcat-bot
 bash /opt/hepcat-bot/mobile/install-linux.sh
 
 # 2. 登录 Antigravity 账号（无图形界面请加 --no-browser）
@@ -127,7 +133,7 @@ curl -fsSL https://antigravity.google/cli/install.sh | bash
 agy login
 
 # 2. 克隆仓库
-git clone https://github.com/Hepcatw/hepcat-bot.git
+git clone --branch v2.1.0 https://github.com/Hepcatw/hepcat-bot.git
 cd hepcat-bot
 
 # 3. 启动 Web 控制台（另开终端启动网关）
@@ -149,10 +155,10 @@ node sidecars/gateway/gateway.mjs
 
 实测 `aarch64` + `glibc 2.36` 可直接稳定运行官方 `agy`：
 
-1. 在 Debian 12 chroot 中确保已安装 `Node.js >= 22.5`、`git`、`curl`（可选 `ffmpeg`）。
+1. 在 Debian 12 chroot 中确保已安装 `Node.js >= 22.13`、`git`、`curl`（可选 `ffmpeg`）。
 2. 拉取仓库并安装 `agy`：
    ```bash
-   git clone https://github.com/Hepcatw/hepcat-bot.git /opt/hepcat-bot
+   git clone --branch v2.1.0 https://github.com/Hepcatw/hepcat-bot.git /opt/hepcat-bot
    bash /opt/hepcat-bot/mobile/install-linux.sh
    ```
 3. 挂上手机本地代理（如 Clash / v2rayNG 的 `10808` 或 `7890` 端口）后登录：
@@ -177,7 +183,7 @@ node sidecars/gateway/gateway.mjs
    proot-distro install debian
    proot-distro login debian
    ```
-2. 在 Debian 容器内安装 `Node.js >= 22.5`、`git`、`curl`，之后完全按照上面的「方案 A」步骤 2～4 拉取仓库、登录 `agy` 并启动面板与网关。
+2. 在 Debian 容器内安装 `Node.js >= 22.13`、`git`、`curl`，之后完全按照上面的「方案 A」步骤 2～4 拉取仓库、登录 `agy` 并启动面板与网关。
 3. 建议在 Android 系统设置里关闭 Termux 省电限制，并在 Termux 通知栏开启 `Acquire Wakelock` 防止后台休眠被杀。
 
 ---
@@ -209,13 +215,13 @@ node sidecars/gateway/gateway.mjs
 | `HEPCAT_PROXY` | *(空)* | 可选代理地址（启动脚本中自动设置 `HTTP_PROXY`/`HTTPS_PROXY` 且跳过 `127.0.0.1`） |
 | `HEPCAT_WEB_HOST` | `127.0.0.1` | Web 控制台监听地址 |
 | `HEPCAT_WEB_PORT` | `8091` | Web 控制台监听端口 |
-| `HEPCAT_ACP_ENABLE_MCP` | *(空 / 关闭)* | 设为 `1` 时仅在主人私聊按需挂载只读 MCP，默认关闭以节省 Token 与内存 |
+| `HEPCAT_ACP_ENABLE_MCP` | *(空 / 关闭)* | 设为 `1` 时按需挂载 QQ MCP，与工作模式的 agy-fast 独立配置 |
 | `HEPCAT_ACP_ADD_DIRS` | `/`（未设置时） | 仅对主人私聊进程（`hepcat-owner`）生效的额外挂载目录；按系统路径分隔符分隔（Linux/macOS 用 `:`，Windows 用 `;`） |
 
 ## 隐私与安全默认策略
 
 - 默认开启 `dryRun: true`（试运行）与 `allowAllGroups: false`（仅服务白名单群），所有用户数据均保存在 `HEPCAT_DATA_DIR` 下，不写入源码目录。
-- 群聊/非主人进程仅开放 `read_file` 与 `search_web`，并配合 [hooks/guard-hook.mjs](./hooks/guard-hook.mjs) 对工具调用做安全护栏拦截。
+- 群聊和非主人会话使用受限工具集，配合 [hooks/guard-hook.mjs](./hooks/guard-hook.mjs) 对工具调用做安全护栏拦截。
 
 ## 致谢与参考来源
 
