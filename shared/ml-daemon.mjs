@@ -6,6 +6,8 @@
 // Serves all gateway & MCP processes over a local Unix Domain Socket so RAM is never duplicated.
 
 import fs from "node:fs";
+import { botTempDir } from "./config.mjs";
+import { resolveLocalModelMeta, buildWordPieceTokenizer, loadEmbeddingModel, sharedModelsRoot as SHARED_MODELS_ROOT, pluginModelsDir as PLUGIN_MODELS_DIR } from "./model-paths.mjs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -14,87 +16,8 @@ import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PLUGIN_MODELS_DIR = path.resolve(__dirname, "..", "models");
 
-export const DEFAULT_ML_SOCK = process.env.HEPCAT_ML_SOCK || path.join(os.tmpdir(), "hepcat-ml.sock");
-const SHARED_MODELS_ROOT = (process.env.HEPCAT_SHARED_MODELS_DIR || path.join(os.homedir(), ".hepcat-bot", "shared-models")).trim();
-
-function buildWordPieceTokenizer(vocabPath) {
-  const vocab = new Map();
-  fs.readFileSync(vocabPath, "utf8")
-    .split("\n")
-    .forEach((w, i) => {
-      const t = w.replace(/\r$/, "");
-      if (t || i === 0) vocab.set(t, i);
-    });
-  const cls = vocab.get("[CLS]") ?? 101;
-  const sep = vocab.get("[SEP]") ?? 102;
-  const unk = vocab.get("[UNK]") ?? 100;
-
-  function clean(s) {
-    let out = "";
-    for (const ch of String(s ?? "").normalize("NFD")) {
-      if (/[\u0300-\u036f]/.test(ch)) continue;
-      const c = ch.toLowerCase();
-      if (/\s/.test(c)) out += " ";
-      else if (/[\u4e00-\u9fff]/.test(c)) out += ` ${c} `;
-      else if (/[\p{L}\p{N}]/u.test(c)) out += c;
-      else out += ` ${c} `;
-    }
-    return out.replace(/\s+/g, " ").trim();
-  }
-
-  function pieces(tok) {
-    if (vocab.has(tok)) return [vocab.get(tok)];
-    const out = [];
-    let start = 0;
-    while (start < tok.length) {
-      let end = tok.length;
-      let hit = null;
-      while (start < end) {
-        const piece = (start > 0 ? "##" : "") + tok.slice(start, end);
-        if (vocab.has(piece)) {
-          hit = vocab.get(piece);
-          break;
-        }
-        end -= 1;
-      }
-      if (hit == null) return [unk];
-      out.push(hit);
-      start = end;
-    }
-    return out;
-  }
-
-  return function encode(text, maxLen = 256) {
-    const ids = [cls];
-    for (const tok of clean(text).split(" ")) {
-      if (!tok) continue;
-      for (const id of pieces(tok)) {
-        ids.push(id);
-        if (ids.length >= maxLen - 1) break;
-      }
-      if (ids.length >= maxLen - 1) break;
-    }
-    ids.push(sep);
-    return ids;
-  };
-}
-
-function resolveEmbedModelInfo() {
-  const candidates = [
-    { dir: path.join(SHARED_MODELS_ROOT, "bge-base-zh-v1.5"), file: "model_int8.onnx", name: "bge-base-zh-v1.5-int8", expectedDim: 768 },
-    { dir: path.join(SHARED_MODELS_ROOT, "bge-small-zh-v1.5"), file: "model_int8.onnx", name: "bge-small-zh-v1.5-int8", expectedDim: 512 },
-    { dir: path.join(os.homedir(), ".hepcat-bot", "data", "models"), file: "model_int8.onnx", name: "bge-local-int8", expectedDim: 512 },
-    { dir: PLUGIN_MODELS_DIR, file: "model_int8.onnx", name: "bge-small-zh-v1.5-int8", expectedDim: 512 },
-  ];
-  for (const c of candidates) {
-    if (fs.existsSync(path.join(c.dir, c.file)) && fs.existsSync(path.join(c.dir, "vocab.txt"))) {
-      return c;
-    }
-  }
-  return null;
-}
+export const DEFAULT_ML_SOCK = process.env.HEPCAT_ML_SOCK || path.join(botTempDir(), "hepcat-ml.sock");
 
 function resolveDebouncerModelInfo() {
   const candidates = [
@@ -129,53 +52,49 @@ function getOrt() {
   return ortModule;
 }
 
-let embedInfo = resolveEmbedModelInfo();
+let embedInfo = resolveLocalModelMeta();
 let embedSession = null;
-let embedTokenizer = null;
 let embedLoading = null;
-let embedDim = embedInfo?.expectedDim || 768;
 let embedError = "";
+let embedRetryAt = 0;
 
 let debouncerInfo = resolveDebouncerModelInfo();
 let debouncerSession = null;
 let debouncerTokenizer = null;
 let debouncerLoading = null;
 let debouncerError = "";
+let debouncerRetryAt = 0;
 
-let embedQueue = Promise.resolve();
-let debouncerQueue = Promise.resolve();
-let stats = { embedCalls: 0, completeCalls: 0, startedAt: Date.now() };
+const startedAt = Date.now();
+const stats = { embedCalls:0, completeCalls:0, startedAt, rejected:0, cancelled:0 };
 
 async function ensureEmbedSession() {
   if (embedSession) return embedSession;
   if (embedLoading) return embedLoading;
+  if (Date.now() < embedRetryAt) throw Error(embedError);
   embedLoading = (async () => {
-    embedInfo = resolveEmbedModelInfo();
-    if (!embedInfo) throw new Error("embedding model files not found");
-    const ort = getOrt();
-    embedTokenizer = buildWordPieceTokenizer(path.join(embedInfo.dir, "vocab.txt"));
-    embedSession = await ort.InferenceSession.create(path.join(embedInfo.dir, embedInfo.file), {
-      intraOpNumThreads: 2,
-      graphOptimizationLevel: "all",
-    });
+    embedInfo = resolveLocalModelMeta();
+    if (!embedInfo) throw Error("embedding model files not found");
+    embedSession = await loadEmbeddingModel(embedInfo, getOrt());
     embedError = "";
     return embedSession;
-  })().catch((err) => {
-    embedError = String(err?.message || err);
-    embedLoading = null;
+  })().catch(err => {
+    embedError = String(err.message || err);
+    embedRetryAt = Date.now() + 30_000;
     throw err;
-  });
+  }).finally(() => { embedLoading = null; });
   return embedLoading;
 }
 
 async function ensureDebouncerSession() {
   if (debouncerSession) return debouncerSession;
   if (debouncerLoading) return debouncerLoading;
+  if (Date.now() < debouncerRetryAt) throw Error(debouncerError);
   debouncerLoading = (async () => {
     debouncerInfo = resolveDebouncerModelInfo();
     if (!debouncerInfo) throw new Error("debouncer-small model files not found");
     const ort = getOrt();
-    debouncerTokenizer = buildWordPieceTokenizer(path.join(debouncerInfo.dir, "vocab.txt"));
+    debouncerTokenizer = buildWordPieceTokenizer(path.join(debouncerInfo.dir, "vocab.txt"), { embedding:false });
     debouncerSession = await ort.InferenceSession.create(path.join(debouncerInfo.dir, debouncerInfo.file), {
       intraOpNumThreads: 1,
       graphOptimizationLevel: "all",
@@ -184,198 +103,210 @@ async function ensureDebouncerSession() {
     return debouncerSession;
   })().catch((err) => {
     debouncerError = String(err?.message || err);
+    debouncerRetryAt = Date.now() + 30_000;
     debouncerLoading = null;
     throw err;
   });
   return debouncerLoading;
 }
 
-function runEmbedSerialized(text) {
-  const task = embedQueue.then(async () => {
-    const clean = String(text || "").trim();
-    if (!clean) return null;
-    const session = await ensureEmbedSession();
-    const ort = getOrt();
-    const ids = embedTokenizer(clean, 256);
-    const toTensor = (arr) => new ort.Tensor("int64", BigInt64Array.from(arr, (v) => BigInt(v)), [1, arr.length]);
-    const feeds = {
-      input_ids: toTensor(ids),
-      attention_mask: toTensor(ids.map(() => 1)),
-    };
-    if (session.inputNames.includes("token_type_ids")) {
-      feeds.token_type_ids = toTensor(ids.map(() => 0));
-    }
-    const out = await session.run(feeds);
-    const first = out[Object.keys(out)[0]];
-    const dims = Array.isArray(first.dims) ? first.dims : [];
-    embedDim = Number(dims[dims.length - 1]) || embedDim;
-    const rawData = first.data;
-    const clsLen = Math.min(embedDim, rawData.length);
-    const pooled = new Float32Array(embedDim);
-    let norm = 0;
-    for (let d = 0; d < clsLen; d++) {
-      const val = rawData[d];
-      pooled[d] = val;
-      norm += val * val;
-    }
-    norm = Math.sqrt(norm) || 1;
-    for (let d = 0; d < clsLen; d++) pooled[d] /= norm;
-    stats.embedCalls += 1;
-    return pooled;
-  });
-  embedQueue = task.then(() => {}, () => {});
-  return task;
-}
-
-function runCompleteSerialized(text) {
-  const task = debouncerQueue.then(async () => {
-    const clean = String(text || "").trim();
-    if (!clean) return null;
-    const session = await ensureDebouncerSession();
-    const ort = getOrt();
-    const tail60 = Array.from(clean).slice(-60).join("");
-    const ids = debouncerTokenizer(tail60, 64);
-    const toTensor = (arr) => new ort.Tensor("int64", BigInt64Array.from(arr, (v) => BigInt(v)), [1, arr.length]);
-    const feeds = {
-      input_ids: toTensor(ids),
-      attention_mask: toTensor(ids.map(() => 1)),
-    };
-    if (session.inputNames.includes("token_type_ids")) {
-      feeds.token_type_ids = toTensor(ids.map(() => 0));
-    }
-    const out = await session.run(feeds);
-    const logits = out.logits?.data || out[Object.keys(out)[0]]?.data;
-    if (!logits || logits.length < 2) return null;
-    const wait = Number(logits[0]);
-    const send = Number(logits[1]);
-    const score = 1 / (1 + Math.exp(wait - send));
-    stats.completeCalls += 1;
-    return Number.isFinite(score) ? score : null;
-  });
-  debouncerQueue = task.then(() => {}, () => {});
-  return task;
+async function runComplete(clean, active) {
+  const session = await ensureDebouncerSession();
+  if (!active()) return null;
+  const ort = getOrt();
+  const tail60 = Array.from(clean).slice(-60).join("");
+  const ids = debouncerTokenizer(tail60, 64);
+  const toTensor = (arr) => new ort.Tensor("int64", BigInt64Array.from(arr, (v) => BigInt(v)), [1, arr.length]);
+  const feeds = {
+    input_ids: toTensor(ids),
+    attention_mask: toTensor(ids.map(() => 1)),
+  };
+  if (session.inputNames.includes("token_type_ids")) {
+    feeds.token_type_ids = toTensor(ids.map(() => 0));
+  }
+  const out = await session.run(feeds);
+  const logits = out.logits?.data || out[Object.keys(out)[0]]?.data;
+  if (!logits || logits.length < 2) return null;
+  const wait = Number(logits[0]);
+  const send = Number(logits[1]);
+  const score = 1 / (1 + Math.exp(wait - send));
+  return Number.isFinite(score) ? score : null;
 }
 
 function readJsonBody(req, limitBytes = 256 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
-    req.on("data", (chunk) => {
+    req.on("data", chunk => {
       total += chunk.length;
       if (total > limitBytes) {
-        reject(new Error("payload too large"));
-        req.destroy();
+        reject(Object.assign(Error("payload too large"), { status:413 }));
         return;
       }
       chunks.push(chunk);
     });
     req.on("end", () => {
+      if (total > limitBytes) return;
       try {
-        const raw = Buffer.concat(chunks).toString("utf8");
-        resolve(raw ? JSON.parse(raw) : {});
-      } catch (err) {
-        reject(err);
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if (!body || typeof body !== "object" || Array.isArray(body)) throw Error();
+        resolve(body);
+      } catch {
+        reject(Object.assign(Error("invalid JSON body"), { status:400 }));
       }
     });
+    req.on("aborted", () => reject(Error("client aborted")));
     req.on("error", reject);
   });
 }
 
-function sendJson(res, status, data) {
-  const body = JSON.stringify(data);
-  res.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
-    "content-length": Buffer.byteLength(body),
-  });
-  res.end(body);
+function canWrite(res) {
+  return !res.destroyed && !res.closed && !res.writableEnded && !res.headersSent && !res.socket?.destroyed;
 }
 
-function checkExistingDaemon(sockPath) {
-  return new Promise((resolve) => {
-    if (!fs.existsSync(sockPath)) {
-      resolve(false);
-      return;
-    }
-    const req = http.request({ socketPath: sockPath, path: "/health", method: "GET", timeout: 1000 }, (res) => {
-      let data = "";
-      res.on("data", (c) => { data += c; });
-      res.on("end", () => {
-        try {
-          const parsed = JSON.parse(data);
-          resolve(Boolean(parsed?.ok && parsed?.pid));
-        } catch {
-          resolve(false);
-        }
-      });
+function sendJson(res, status, data) {
+  if (!canWrite(res)) return;
+  try {
+    const body = JSON.stringify(data);
+    res.writeHead(status, {
+      "content-type": "application/json; charset=utf-8",
+      "content-length": Buffer.byteLength(body),
     });
-    req.on("error", () => resolve(false));
-    req.on("timeout", () => { req.destroy(); resolve(false); });
+    res.end(body);
+  } catch {
+    // The peer may have gone away between the writeability check and end().
+    try { res.destroy(); } catch {}
+  }
+}
+
+async function availableSocket(sockPath) {
+  // A slow worker is still the owner. Only reclaim a refused connection
+  // if the inode still matches the socket we probed, never a replacement.
+  const previous = fs.lstatSync(sockPath,{throwIfNoEntry:false});
+  if (!previous) return true;
+  if (!previous.isSocket()) throw Error("ML endpoint is not a socket");
+  const stale = await new Promise(resolve => {
+    const req = http.request({socketPath:sockPath, path:"/health", method:"GET", timeout:1500},res=>{
+      res.resume(); resolve(false);
+    });
+    req.on("error", err=>resolve(err.code === "ECONNREFUSED" || err.code === "ENOENT"));
+    req.on("timeout", ()=>{resolve(false); req.destroy();});
     req.end();
   });
+  if (!stale) return false;
+  const current = fs.lstatSync(sockPath,{throwIfNoEntry:false});
+  if (!current) return true;
+  if (!current.isSocket() || current.dev !== previous.dev || current.ino !== previous.ino) return false;
+  try { fs.unlinkSync(sockPath); } catch (err) {
+    // A competing startup may have removed this same stale socket.
+    if (err.code !== "ENOENT") throw err;
+  }
+  return true;
+}
+
+function healthSnapshot() {
+  if (embedError && Date.now() >= embedRetryAt) ensureEmbedSession().catch(() => {});
+  if (debouncerError && Date.now() >= debouncerRetryAt) ensureDebouncerSession().catch(() => {});
+  return {
+    ok:true, protocol:2, pid:process.pid, startedAt, sockPath:DEFAULT_ML_SOCK,
+    embedModel:embedInfo?.name || "", embedDir:embedInfo?.dir || "",
+    embedDim:embedSession?.dim || 0, embedModelKey:embedSession?.modelKey || "",
+    embedLoaded:Boolean(embedSession), embedAvailable:Boolean(embedInfo), embedError,
+    debouncerModel:debouncerInfo?.name || "", debouncerDir:debouncerInfo?.dir || "",
+    debouncerLoaded:Boolean(debouncerSession), debouncerAvailable:Boolean(debouncerInfo), debouncerError,
+    rssMB:Math.round(process.memoryUsage.rss() / (1024 * 1024) * 10) / 10,
+    stats,
+  };
+}
+
+// Count admitted requests before reading bodies. Each lane permits a single
+// inference at a time. Aborted or overdue work is checked before every item.
+export function createMlHandler({ embed = ensureEmbedSession, complete = runComplete, health = healthSnapshot } = {}) {
+  const lanes = {
+    "/embed": { count:0, max:12, deadline:5000, tail:Promise.resolve() },
+    "/complete": { count:0, max:8, deadline:2500, tail:Promise.resolve() },
+  };
+  const snapshot = () => ({ ...health(), pendingEmbed:lanes["/embed"].count, pendingComplete:lanes["/complete"].count });
+  return async function handle(req, res) {
+    // Do not turn an asynchronous stream error into an uncaught exception.
+    res.on("error", () => {});
+    req.on("error", () => {});
+    const route = (req.url || "/").split("?")[0];
+    let lane;
+    try {
+      if (req.method === "GET" && route === "/health") return sendJson(res, 200, snapshot());
+      if (req.method !== "POST" || !Object.hasOwn(lanes, route)) {
+        req.resume();
+        return sendJson(res, 404, { ok:false, error:"not_found" });
+      }
+      if (lanes[route].count >= lanes[route].max) {
+        stats.rejected++;
+        req.resume();
+        return sendJson(res, 503, { ok:false, error:"ML queue full" });
+      }
+      lane = lanes[route];
+      lane.count++;
+      const until = Date.now() + lane.deadline;
+      const active = () => !req.aborted && canWrite(res) && Date.now() < until;
+      const body = await readJsonBody(req);
+      const many = Array.isArray(body.texts);
+      const texts = many ? body.texts : [body.text];
+      const kind = body.kind ?? "passage";
+      if ((many && (route !== "/embed" || body.text !== undefined)) || !texts.length || texts.length > 64 ||
+          !texts.every(t => typeof t === "string") || !["query","passage"].includes(kind)) {
+        return sendJson(res, 400, { ok:false, error:"invalid ML request" });
+      }
+      const task = lane.tail.then(async () => {
+        if (!active()) return null;
+        if (route === "/complete") {
+          const text = texts[0].trim();
+          const score = text ? await complete(text, active) : null;
+          if (score != null) stats.completeCalls++;
+          return { ok:true, model:debouncerInfo?.name || "", score };
+        }
+        const model = await embed();
+        const vectors = [];
+        for (const text of texts) {
+          if (!active()) return null;
+          const clean = text.trim();
+          const vec = clean ? await model.run(clean, kind) : null;
+          if (vec) stats.embedCalls++;
+          vectors.push(vec ? Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength).toString("base64") : null);
+        }
+        return {
+          ok:true, model:model.meta.name, dim:model.dim, modelKey:model.modelKey,
+          ...(many ? { vectors } : { vectorB64:vectors[0] }),
+          health:body.includeHealth === true ? snapshot() : undefined,
+        };
+      });
+      lane.tail = task.then(() => {}, () => {});
+      const result = await task;
+      if (!active() || !result) {
+        stats.cancelled++;
+        return sendJson(res, 503, { ok:false, error:"ML deadline exceeded" });
+      }
+      sendJson(res, 200, result);
+    } catch (err) {
+      sendJson(res, err?.status || 500, { ok:false, error:String(err?.message || err) });
+    } finally {
+      if (lane) lane.count--;
+    }
+  };
 }
 
 async function main() {
   const sockPath = DEFAULT_ML_SOCK;
-  const force = process.argv.includes("--force");
+  if (!await availableSocket(sockPath)) return;
+  const server = http.createServer(createMlHandler());
+  server.requestTimeout = 6000;
+  server.headersTimeout = 5000;
+  server.setTimeout(7000, socket => socket.destroy());
+  server.maxConnections = 48;
 
-  if (!force && await checkExistingDaemon(sockPath)) {
-    process.exit(0);
-  }
-  try { fs.unlinkSync(sockPath); } catch {}
-
-  const server = http.createServer(async (req, res) => {
-    try {
-      const urlPath = (req.url || "/").split("?")[0];
-      if (req.method === "GET" && urlPath === "/health") {
-        const rssMB = Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10;
-        return sendJson(res, 200, {
-          ok: true,
-          pid: process.pid,
-          sockPath,
-          embedModel: embedInfo?.name || "",
-          embedDir: embedInfo?.dir || "",
-          embedDim,
-          embedLoaded: Boolean(embedSession),
-          embedAvailable: Boolean(embedInfo),
-          embedError,
-          debouncerModel: debouncerInfo?.name || "",
-          debouncerDir: debouncerInfo?.dir || "",
-          debouncerLoaded: Boolean(debouncerSession),
-          debouncerAvailable: Boolean(debouncerInfo),
-          debouncerError,
-          rssMB,
-          stats,
-        });
-      }
-
-      if (req.method === "POST" && urlPath === "/embed") {
-        const body = await readJsonBody(req);
-        if (Array.isArray(body.texts)) {
-          const vectors = [];
-          for (const t of body.texts.slice(0, 64)) {
-            const vec = await runEmbedSerialized(t);
-            vectors.push(vec ? Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength).toString("base64") : null);
-          }
-          return sendJson(res, 200, { ok: true, model: embedInfo?.name || "", dim: embedDim, vectors });
-        }
-        const vec = await runEmbedSerialized(body.text || "");
-        if (!vec) return sendJson(res, 200, { ok: true, model: embedInfo?.name || "", dim: embedDim, vectorB64: null });
-        const vectorB64 = Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength).toString("base64");
-        return sendJson(res, 200, { ok: true, model: embedInfo?.name || "", dim: embedDim, vectorB64 });
-      }
-
-      if (req.method === "POST" && urlPath === "/complete") {
-        const body = await readJsonBody(req);
-        const score = await runCompleteSerialized(body.text || "");
-        return sendJson(res, 200, { ok: true, model: debouncerInfo?.name || "", score });
-      }
-
-      sendJson(res, 404, { ok: false, error: "not_found" });
-    } catch (err) {
-      sendJson(res, 500, { ok: false, error: String(err?.message || err) });
-    }
+  server.on("error", err => {
+    // Another gateway may have won the race to bind while we were starting.
+    if (err.code !== "EADDRINUSE") throw err;
   });
-
   server.listen(sockPath, () => {
     try { fs.chmodSync(sockPath, 0o600); } catch {}
     // Pre-warm both lightweight sessions asynchronously so first request is instant
@@ -385,7 +316,7 @@ async function main() {
 
   const cleanup = () => {
     try { server.close(); } catch {}
-    try { fs.unlinkSync(sockPath); } catch {}
+    // Node removes its own Unix socket when the server closes.
     process.exit(0);
   };
   process.on("SIGTERM", cleanup);

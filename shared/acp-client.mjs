@@ -168,6 +168,7 @@ export class AcpClient {
     addDirs = [],
     includeDefaultCustomizations = false,
     log = () => {},
+    onActivity = null,
   } = {}) {
     this.bin = bin;
     this.agent = agent;
@@ -177,13 +178,17 @@ export class AcpClient {
     this.addDirs = Array.isArray(addDirs) ? addDirs.filter(Boolean) : [];
     this.includeDefaultCustomizations = includeDefaultCustomizations;
     this.log = log;
+    this.onActivity = onActivity;
 
     this.proc = null;
+    this.closed = false;
     this.rl = null;
     this.nextId = 1;
     this.pending = new Map();
     this.activeTurns = new Map();
     this.sessionModels = new Map();
+    this.sessionOptions = new Map();
+    this.nextModelRecoveryAt = 0;
     this.initPromise = null;
     this.initialized = false;
   }
@@ -201,13 +206,14 @@ export class AcpClient {
   }
 
   async ensureReady() {
+    if (this.closed) throw new Error("ACP client closed");
     if (this.initialized && this.proc && !this.proc.killed && this.proc.exitCode === null) {
       return;
     }
     if (this.initPromise) return this.initPromise;
 
-    this.initPromise = (async () => {
-      this._cleanupProc();
+    this._cleanupProc("Replacing ACP worker");
+    const init = (async () => {
       const args = this._buildArgs();
       this.log(`Starting ACP subprocess: ${this.bin} ${args.join(" ")}`);
       const proc = spawn(this.bin, args, {
@@ -219,64 +225,72 @@ export class AcpClient {
       this.proc = proc;
 
       proc.stdin.on("error", (err) => {
+        if (this.proc !== proc) return;
         this.log(`ACP stdin error: ${err?.message || String(err)}`);
       });
 
       proc.stderr.setEncoding("utf8");
       proc.stderr.on("data", (chunk) => {
+        if (this.proc !== proc) return;
         const line = String(chunk || "").trim();
         if (line) this.log(`[acp stderr] ${line.slice(0, 300)}`);
       });
 
-      const rejectAllPending = (err) => {
-        for (const [, p] of this.pending) {
-          clearTimeout(p.timer);
-          if (p.idleTimer) clearTimeout(p.idleTimer);
-          p.reject(err);
-        }
-        this.pending.clear();
-        this.activeTurns.clear();
-      };
-
       proc.on("exit", (code, signal) => {
-        this.log(`ACP subprocess exited (code=${code}, signal=${signal})`);
-        this.initialized = false;
-        this.initPromise = null;
-        rejectAllPending(new Error(`ACP subprocess exited (code=${code}, signal=${signal})`));
+        if (this.proc !== proc) return;
+        const reason = `ACP subprocess exited (code=${code}, signal=${signal})`;
+        this.log(reason);
+        this._cleanupProc(reason);
       });
 
       proc.on("error", (err) => {
+        if (this.proc !== proc) return;
         this.log(`ACP subprocess error: ${err?.message || String(err)}`);
-        this.initialized = false;
-        this.initPromise = null;
-        rejectAllPending(err instanceof Error ? err : new Error(String(err)));
+        this._cleanupProc(err);
       });
 
       this.rl = readline.createInterface({ input: proc.stdout, crlfDelay: Infinity });
-      this.rl.on("line", (line) => this._handleLine(line));
+      this.rl.on("line", (line) => {
+        if (this.proc === proc) this._handleLine(line);
+      });
 
       const res = await this._sendRequest("initialize", {
         protocolVersion: 1,
         clientInfo: { name: "hepcat-bot", version: "1.5.0" },
         clientCapabilities: {},
       }, 20000);
+      if (this.proc !== proc || this.closed) throw new Error("ACP worker changed during initialization");
       this.initialized = true;
       this.log(`ACP initialized: ${res?.agentInfo?.name || "unknown"} ${res?.agentInfo?.version || ""}`);
     })();
-
+    this.initPromise = init;
     try {
-      await this.initPromise;
+      await init;
     } catch (err) {
-      this.initPromise = null;
-      this._cleanupProc();
+      if (this.initPromise === init) this._cleanupProc(err);
       throw err;
+    } finally {
+      if (this.initPromise === init) this.initPromise = null;
     }
   }
 
+  releaseIdleWorker() {
+    if (this.initPromise || this.pending.size || this.activeTurns.size) return false;
+    if (this.proc) {
+      this.log(`Closing idle ACP worker (${this.agent})`);
+      this._cleanupProc("ACP worker idle");
+    }
+    return true;
+  }
+
   _cleanupProc(rejectReason = "ACP client closed") {
+    const proc = this.proc;
+    this.proc = null;
+    this.initPromise = null;
     this.initialized = false;
     this.sessionModels.clear();
-    const err = new Error(rejectReason);
+    this.sessionOptions.clear();
+    const err = rejectReason instanceof Error ? rejectReason : new Error(rejectReason);
     for (const [, p] of this.pending) {
       clearTimeout(p.timer);
       if (p.idleTimer) clearTimeout(p.idleTimer);
@@ -286,9 +300,8 @@ export class AcpClient {
     this.activeTurns.clear();
     try { this.rl?.close(); } catch {}
     this.rl = null;
-    if (this.proc) {
-      try { this.proc.kill(); } catch {}
-      this.proc = null;
+    if (proc && !proc.killed && proc.exitCode === null && !proc.signalCode) {
+      try { proc.kill(); } catch {}
     }
   }
 
@@ -300,6 +313,8 @@ export class AcpClient {
   }
 
   _sendRequest(method, params, timeoutMs = DEFAULT_TIMEOUT_MS, { idleTimeoutMs = 0, onTouchReady = null } = {}) {
+    if (this.closed) return Promise.reject(new Error("ACP client closed"));
+    this.onActivity?.();
     return new Promise((resolve, reject) => {
       const id = this.nextId++;
       const entry = { resolve, reject, timer: null, idleTimer: null };
@@ -321,11 +336,11 @@ export class AcpClient {
         if (entry.idleTimer) clearTimeout(entry.idleTimer);
         entry.idleTimer = setTimeout(() => failTimeout("idle", idleTimeoutMs), idleTimeoutMs);
       };
+      this.pending.set(id, entry);
       if (idleTimeoutMs > 0) {
         resetIdle();
         if (typeof onTouchReady === "function") onTouchReady(resetIdle);
       }
-      this.pending.set(id, entry);
       try {
         this._writeJson({ jsonrpc: "2.0", id, method, params });
       } catch (err) {
@@ -333,6 +348,8 @@ export class AcpClient {
         this.pending.delete(id);
         reject(err);
       }
+    }).finally(() => {
+      if (!this.closed) this.onActivity?.();
     });
   }
 
@@ -429,32 +446,59 @@ export class AcpClient {
     }
   }
 
-  async ensureSessionModel(sessionId, model) {
+  async ensureSessionModel(sessionId, model, { newSession = false, retry = true } = {}) {
+    if (this.closed) throw new Error("ACP client closed");
+    const proc = this.proc;
     const cleanModel = String(model || "").trim();
     if (!sessionId || !cleanModel) return { ok: true, effectiveModel: this.sessionModels.get(sessionId) || "" };
     if (this.sessionModels.get(sessionId) === cleanModel) return { ok: true, effectiveModel: cleanModel };
+    const options = this.sessionOptions.get(sessionId);
+    // A prompt normally follows session/new or session/load immediately.
+    // Avoid a third attempt when a fresh worker also rejected this ID.
+    if (options?.rejectedModel === cleanModel && options.retryAt > Date.now()) return options.failure;
     try {
       await this._sendRequest("session/set_model", { sessionId, modelId: cleanModel }, 10000);
+      if (this.proc !== proc || this.closed) throw new Error("ACP worker changed during model selection");
       this.sessionModels.set(sessionId, cleanModel);
+      if (options) delete options.rejectedModel;
       this.log(`ACP session ${sessionId} model set to ${cleanModel}`);
       return { ok: true, effectiveModel: cleanModel };
     } catch (err) {
+      if (this.proc !== proc || this.closed) throw err;
       const msg = err?.message || String(err);
       if (/-32002|Session not found/i.test(msg)) {
         this.sessionModels.delete(sessionId);
         throw err;
       }
       this.log(`ACP session/set_model(${cleanModel}) failed: ${msg}`);
-      return { ok: false, effectiveModel: this.sessionModels.get(sessionId) || cleanModel, error: msg };
+      const unknownModel = /unknown model id/i.test(msg);
+      // Retry only selection, before any user prompt is submitted. Preserve
+      // the original MCP scope. Never evict a worker serving another turn.
+      if (unknownModel && options && retry && Date.now() >= this.nextModelRecoveryAt
+          && !this.activeTurns.size && !this.pending.size && !this.initPromise) {
+        this.nextModelRecoveryAt = Date.now() + 60_000;
+        const { cwd, mcpServers } = options;
+        this._cleanupProc("Refreshing ACP model list");
+        const id = newSession
+          ? await this.createSession({ cwd, mcpServers })
+          : await this.loadSession({ sessionId, cwd, mcpServers });
+        const result = await this.ensureSessionModel(id, cleanModel, { retry: false });
+        return { ...result, sessionId: id };
+      }
+      const failure = { ok: false, effectiveModel: this.sessionModels.get(sessionId) || "", error: msg, unknownModel };
+      if (unknownModel && options) Object.assign(options, { rejectedModel: cleanModel, retryAt: Date.now() + 5000, failure });
+      return failure;
     }
   }
 
   async createSession({ cwd = this.cwd, mcpServers = [], model = "" } = {}) {
     await this.ensureReady();
+    const proc = this.proc;
     const res = await this._sendRequest("session/new", {
       cwd,
       mcpServers,
     }, 30000);
+    if (this.proc !== proc || this.closed) throw new Error("ACP worker changed during session creation");
     const sessionId = res?.sessionId || res?.session_id;
     if (!sessionId) {
       throw new Error(`ACP session/new returned no sessionId: ${JSON.stringify(res)}`);
@@ -462,19 +506,24 @@ export class AcpClient {
     if (res?.models?.currentModelId) {
       this.sessionModels.set(sessionId, String(res.models.currentModelId));
     }
+    this.sessionOptions.set(sessionId, { cwd, mcpServers });
     if (model) {
-      await this.ensureSessionModel(sessionId, model);
+      const sw = await this.ensureSessionModel(sessionId, model, { newSession: true });
+      if (sw.sessionId) return sw.sessionId;
     }
     return sessionId;
   }
 
   async loadSession({ sessionId, cwd = this.cwd, mcpServers = [], model = "" } = {}) {
     await this.ensureReady();
+    const proc = this.proc;
     const res = await this._sendRequest("session/load", {
       sessionId,
       cwd,
       mcpServers,
     }, 20000);
+    if (this.proc !== proc || this.closed) throw new Error("ACP worker changed during session loading");
+    this.sessionOptions.set(sessionId, { cwd, mcpServers });
     if (res?.models?.currentModelId) {
       this.sessionModels.set(sessionId, String(res.models.currentModelId));
     } else {
@@ -486,14 +535,30 @@ export class AcpClient {
     return sessionId;
   }
 
-  async prompt(sessionId, text, { timeoutMs = DEFAULT_TIMEOUT_MS, isAborted = null, model = "", images = [], videos = [], audios = [] } = {}) {
-    await this.ensureReady();
-    let effectiveModel = this.sessionModels.get(sessionId) || model;
-    let modelSwitchFailed = false;
-    if (model) {
-      const sw = await this.ensureSessionModel(sessionId, model);
-      effectiveModel = sw?.effectiveModel || model;
-      modelSwitchFailed = sw?.ok === false;
+  async prompt(sessionId, text, { timeoutMs = DEFAULT_TIMEOUT_MS, isAborted = null, isBackground = false, model = "", images = [], videos = [], audios = [] } = {}) {
+    const aborted = () => ({ text: "", aborted: true, timedOut: false, alreadySentViaTool: false, usage: null });
+    if (isAborted?.()) return aborted();
+    const beforeSubmitError = err => Object.assign(new Error(err?.message || String(err), { cause: err }), { requestSent: false });
+    let proc, effectiveModel, modelSwitchFailed = false;
+    // A worker may reject several calls with the same Error on disconnect.
+    // Only wrap this specific prompt when it demonstrably never left us.
+    try {
+      await this.ensureReady();
+      if (isAborted?.()) return aborted();
+      effectiveModel = this.sessionModels.get(sessionId) || model;
+      if (model) {
+        const sw = await this.ensureSessionModel(sessionId, model);
+        modelSwitchFailed = sw?.ok === false;
+        effectiveModel = sw?.effectiveModel || (modelSwitchFailed ? "" : model);
+        if (modelSwitchFailed && isBackground) {
+          return { text: "", modelSwitchFailed: true, effectiveModel, requestSent: false, usage: null };
+        }
+      }
+      proc = this.proc;
+      if (!proc || this.closed) throw new Error("ACP worker unavailable");
+      if (isAborted?.()) return aborted();
+    } catch (err) {
+      throw beforeSubmitError(err);
     }
     const startedAt = Date.now();
     const turn = {
@@ -507,17 +572,26 @@ export class AcpClient {
       touch: null,
     };
     this.activeTurns.set(sessionId, turn);
-    const [imgBlocks, vidBlocks, audBlocks] = await Promise.all([
-      buildImagePromptBlocks(images),
-      buildVideoPromptBlocks(videos),
-      buildAudioPromptBlocks(audios),
-    ]);
-    const promptBlocks = [{ type: "text", text }, ...imgBlocks, ...vidBlocks, ...audBlocks];
+    let submitted = false;
     // Activity-based idle timeout so active long-running tool/streaming turns are not cut off prematurely,
     // while still enforcing a generous hard cap against truly wedged turns.
-    const idleTimeoutMs = Math.max(30000, Math.min(timeoutMs, 180000));
-    const hardTimeoutMs = Math.max(timeoutMs * 3, 15 * 60 * 1000);
+    // Short probes and maintenance requests have a real caller-supplied cap.
+    // Preserve the activity-based grace period for ordinary and coding turns.
+    const budget = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
+      ? Math.max(1, Math.trunc(Number(timeoutMs))) : DEFAULT_TIMEOUT_MS;
+    const idleTimeoutMs = Math.min(budget, 180000);
+    const hardTimeoutMs = isBackground || budget < DEFAULT_TIMEOUT_MS
+      ? budget : Math.max(budget * 3, 15 * 60 * 1000);
     try {
+      const [imgBlocks, vidBlocks, audBlocks] = await Promise.all([
+        buildImagePromptBlocks(images),
+        buildVideoPromptBlocks(videos),
+        buildAudioPromptBlocks(audios),
+      ]);
+      const promptBlocks = [{ type: "text", text }, ...imgBlocks, ...vidBlocks, ...audBlocks];
+      if (turn.cancelled || isAborted?.()) return aborted();
+      if (this.proc !== proc || this.activeTurns.get(sessionId) !== turn) throw new Error("ACP worker changed before prompt");
+      submitted = true;
       const res = await this._sendRequest("session/prompt", {
         sessionId,
         prompt: promptBlocks,
@@ -525,6 +599,7 @@ export class AcpClient {
         idleTimeoutMs,
         onTouchReady: (fn) => { turn.touch = fn; },
       });
+      if (this.proc !== proc || this.activeTurns.get(sessionId) !== turn) throw new Error("ACP worker changed during prompt");
       const durationMs = Date.now() - startedAt;
       const toolCallCount = turn.toolCallIds.size + turn.anonToolCalls;
       const llmSteps = Math.max(turn.llmSteps, toolCallCount > 0 ? 2 : 1);
@@ -536,6 +611,7 @@ export class AcpClient {
       const fallback = typeof res?.text === "string" ? res.text.trim() : "";
       return {
         text: streamed || fallback,
+        stopReason,
         aborted: false,
         timedOut: false,
         alreadySentViaTool: false,
@@ -551,9 +627,10 @@ export class AcpClient {
       if (turn.cancelled || (isAborted && isAborted())) {
         return { text: "", aborted: true, timedOut: false, truncated: false, alreadySentViaTool: false, usage: null, durationMs, effectiveModel, modelSwitchFailed };
       }
+      if (!submitted) throw beforeSubmitError(err);
       if (String(err?.message || "").includes("timeout")) {
         const partial = turn.chunks.join("").trim();
-        this.cancelTurn(sessionId);
+        if (this.activeTurns.get(sessionId) === turn) this.cancelTurn(sessionId);
         // Deliver already-streamed content with an explicit truncation notice instead of silently pretending it finished.
         if (partial) {
           return {
@@ -572,13 +649,14 @@ export class AcpClient {
       }
       throw err;
     } finally {
-      this.activeTurns.delete(sessionId);
+      if (this.activeTurns.get(sessionId) === turn) this.activeTurns.delete(sessionId);
     }
   }
 
   async closeSession(sessionId) {
     if (!sessionId) return;
     this.sessionModels.delete(sessionId);
+    this.sessionOptions.delete(sessionId);
     if (!this.initialized) return;
     try {
       await this._sendRequest("session/close", { sessionId }, 5000);
@@ -586,6 +664,8 @@ export class AcpClient {
   }
 
   close() {
+    if (this.closed) return;
+    this.closed = true;
     this._cleanupProc();
   }
 }

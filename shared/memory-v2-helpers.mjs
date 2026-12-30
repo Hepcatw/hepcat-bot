@@ -17,10 +17,16 @@ export function stripLeadingMemoryTs(text) {
   return String(text || "").replace(LEADING_MEM_TS_RE, "").trim();
 }
 
+// Date-only validity and evidence timestamps use the same civil clock
+// on the phone, in a UTC daemon and in isolated regression runs.
+const UTC8 = 8 * 3600_000;
+export const shanghaiMs = (...parts) => Date.UTC(...parts) - UTC8;
+export const shanghaiClock = ms => new Date(Number(ms) + UTC8);
+
 export function parseLeadingMemoryTs(text) {
   const m = String(text || "").match(/^\[(\d{4})-(\d{2})-(\d{2})(?:\s+(\d{2}):(\d{2}))?\]/);
   if (!m) return 0;
-  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4] || 12), Number(m[5] || 0));
+  const d = new Date(shanghaiMs(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4] ?? 12), Number(m[5] || 0)));
   return Number.isFinite(d.getTime()) ? d.getTime() : 0;
 }
 
@@ -47,16 +53,20 @@ export function tokenize(text) {
   return out;
 }
 
+// This predicate is used for destructive edits, never for recall ranking.
+// A stored field must contain the requested phrase in full. Shorter fields
+// and partial token overlap are not evidence that the user targeted them.
+function canonicalPhrase(value) {
+  return String(value || "").normalize("NFKC").toLowerCase().trim().replace(/\s+/gu, " ");
+}
 export function matchesMemoryKeyword(text, query) {
-  const a = String(text || "").toLowerCase();
-  const b = String(query || "").toLowerCase().trim();
-  if (!a || !b) return false;
-  if (a.includes(b) || (a.length >= 2 && b.includes(a))) return true;
-  const words = [...new Set(tokenize(b))];
-  if (!words.length) return false;
-  const have = new Set(tokenize(a));
-  const n = words.filter((w) => have.has(w)).length;
-  return n >= Math.min(2, words.length) && n / words.length >= 0.6;
+  const phrase = canonicalPhrase(query);
+  return Boolean(phrase) && canonicalPhrase(text).includes(phrase);
+}
+
+export function singleRecallTerm(text) {
+  const s = String(text || "").trim();
+  return /^[\u4e00-\u9fff]$/u.test(s) && !STOP_SINGLE.has(s) && !NOISE_CHAR.has(s) ? s : "";
 }
 
 export function hasTokenOverlap(textA, textB) {
@@ -81,33 +91,118 @@ export function similarity(a, b) {
   return inter / (A.size + B.size - inter);
 }
 
-export function conflicting(a, b) {
-  const x = String(a || "").trim();
-  const y = String(b || "").trim();
-  const negCount = (s) => (s.replace(/非常/g, "").match(/[不没未别无非]/g) || []).length;
-  if (negCount(x) !== negCount(y)) return true;
-  const nums = (s) => (s.match(/\d+/g) || []).join(",");
-  if (nums(x) && nums(y) && nums(x) !== nums(y)) return true;
-  let head = 0;
-  while (head < x.length && head < y.length && x[head] === y[head]) head++;
-  let tail = 0;
-  while (tail < x.length - head && tail < y.length - head && x[x.length - 1 - tail] === y[y.length - 1 - tail]) {
-    tail++;
+function normalizedFact(value) {
+  // Deliberately small equivalence set. Do not merge different numbers,
+  // people, conditions, negatives, or two preferences for different things.
+  return stripLeadingMemoryTs(value).normalize("NFKC").trim()
+    .replace(/[。!！,，、；;：:\s]+$/gu,"").replace(/(?<=\p{Script=Han})[\s,，]+(?=\p{Script=Han})/gu,"")
+    .replace(/(?:很|特别|非常)?(?:喜欢|爱)(?=吃|喝|玩|看|听|用|读|去|养)/gu,"喜欢")
+    .replace(/(?:现在居住在|目前居住在|现居住在|现居于|现居|居住在|目前住在|现在住在)/gu,"住在");
+}
+
+// Verify an extract against the speaker's actual sentence. A quotation is
+// only an anchor: cutting off "如果" or "不" must not change its meaning.
+function evidenceCore(value, name = "") {
+  const canon = x => normalizedFact(String(x || "")).toLowerCase()
+    .replace(/星期|礼拜/g,"周").replace(/周天/g,"周日")
+    .replace(/[零〇一二三四五六七八九十两]{1,3}(?=点|时|号|日|月|岁|分(?:钟)?)/g, unit => {
+      const digit = v => "零一二三四五六七八九".indexOf(v.replace("两","二").replace("〇","零"));
+      if (unit.length === 1 && unit !== "十") return String(digit(unit));
+      if (!/^[一二三四五六七八九两]?十[一二三四五六七八九]?$/.test(unit)) return unit;
+      const [a,b] = unit.split("十");
+      return String((a ? digit(a) : 1)*10 + (b ? digit(b) : 0));
+    }).replace(/(?<=\d)[.:/-](?=\d)/g, x=>({".":"小数点",":":"时","/":"斜线","-":"横线"}[x]))
+    .replace(/[\s\p{P}]/gu,"").replace(/^(?:请|麻烦|帮我|你要|你给我)?(?:记住|记一下)/,"");
+  let v = canon(value);
+  const who = canon(name);
+  if (who && v.startsWith(who)) v = v.slice(who.length);
+  return v.replace(/^(?:当事人|发言人|用户|我|俺|本人|咱)(?!们)/,"").replace(/^的/,"");
+}
+
+const uncertainEvidence = /假如|如果|假设|要是|倘若|比方说|比如|假装|玩笑|开玩笑|据说|听说|也许|可能|没准|是不是|要不要|能不能|好像|[?？]|[吗嘛呢][。！!]*$/;
+const polarity = s => (s.match(/不再|从不|从未|不|没|无|别(?!名)|勿|未|否认|并非|禁止|拒绝|讨厌|取消|不能|以前|曾经|过去|本来|原先|计划|打算|准备|想要|希望|想/g)||[]).join("|");
+const normalizeEvidence = s => String(s || "").replace(/@\d{5,15}\b/g,"").replace(/\s+/gu," ").trim();
+
+export function supportedMemoryEvidence(row, quote, claim, { field = "", thirdParty = false } = {}) {
+  if (!row || row.isBotRow || !claim) return null;
+  const input = String(row.text || "");
+  if (hasSensitiveSecret(input) || hasSensitiveSecret(quote) || hasSensitiveSecret(claim)) return null;
+  const anchor = normalizeEvidence(quote);
+  const origin = row.ts > 0 ? shanghaiClock(row.ts) : null;
+  const stamp = src => !origin ? src : String(src)
+    .replace(/前天|昨天|今天|明天|后天/g, word => {
+      const d = new Date(origin.getTime() + (["前天","昨天","今天","明天","后天"].indexOf(word)-2)*86400000);
+      return d.toISOString().slice(0,10);
+    })
+    .replace(/(\d{4})年(\d{1,2})月(\d{1,2})[日号]/g, (_,y,m,d)=>y+"-"+m.padStart(2,"0")+"-"+d.padStart(2,"0"));
+  const core = x => evidenceCore(stamp(x),field === "alias" || field === "handle" ? "" : row.name);
+  const detail = core(claim);
+  if (!detail || (!field && detail.length < 2)) return null;
+  // Keep sentence context through commas, including leading conditions
+  // and trailing question marks. Do not borrow words from another line.
+  for (const raw of input.split(/(?<=[。！？!?；;\n])/u)) {
+    const sentence = normalizeEvidence(raw);
+    if (!sentence || (anchor && !sentence.includes(anchor))) continue;
+    const exact = anchor || sentence;
+    if (uncertainEvidence.test(sentence) && !(thirdParty && /听说|据说/.test(sentence)
+          && !uncertainEvidence.test(sentence.replace(/听说|据说/g,"")))) continue;
+    if (looksLikeRuleMemory(sentence) && !simpleAliasRequest(sentence)) continue;
+    const body = core(sentence);
+    const source = core(exact);
+    if (field === "alias" || field === "handle") {
+      if (!/叫我|称呼|外号|昵称|别名|我叫|我名叫|我的名字|账号|网名/.test(sentence)
+          || !exact.includes(claim) || polarity(body)) continue;
+    } else {
+      if (polarity(body) !== polarity(detail)) continue;
+      if (!thirdParty && /^(?:你们?|她们?|他们?|别人|朋友|同学|小伙伴)(?:的|说|叫|是|喜欢|爱|住|在|要)/u.test(body)) continue;
+      // No new or rearranged numbers, new names, or changes to the
+      // predicate. A small set of innocuous particles can be omitted.
+      if (!source.includes(detail)) {
+        const plain = s => s.replace(/[的了很]/g,"").replace(/喜欢参加(.{2,16})活动/g,"喜欢$1");
+        if (plain(detail).length < 2 || !plain(source).includes(plain(detail))) continue;
+      }
+      const numbers = s => s.match(/\d+(?:\.\d+)?/g) || [];
+      if (numbers(detail).some(n=>!numbers(source).includes(n))) continue;
+    }
+    return { row, quote:exact, complete:body === detail && core(normalizeEvidence(input)) === body };
   }
-  return x.length - head - tail >= 1 && y.length - head - tail >= 1;
+  return null;
+}
+
+// Different preferences can coexist. Only compare the same subject and
+// exclusive slot, or opposite assertions about exactly the same preference.
+export function conflicting(a, b) {
+  const x=normalizedFact(a),y=normalizedFact(b);
+  if (!x || !y || x===y || /[?？]|可能|如果|听说|曾经|以前/.test(x+y)) return false;
+  const slot = /^(.{0,24}?)(住在|生日(?:是)?|叫我|改叫)([^。；;，,]{1,32})$/u;
+  const left=x.match(slot),right=y.match(slot);
+  if (left && right && left[1]===right[1] && left[2]===right[2]) {
+    return left[3]!==right[3] && !left[3].includes(right[3]) && !right[3].includes(left[3]);
+  }
+  const pref=/^(.{0,24}?)(不喜欢|喜欢|讨厌)(.+)$/u;
+  const u=x.match(pref),v=y.match(pref);
+  return Boolean(u && v && u[1]===v[1] && u[3]===v[3] && (u[2]==="喜欢")!==(v[2]==="喜欢"));
 }
 
 export function sameFact(a, b) {
-  return similarity(a, b) >= 0.6 && !conflicting(a, b);
+  const x = normalizedFact(a), y = normalizedFact(b);
+  return Boolean(x && x === y);
 }
 
-const SENSITIVE_SECRET_RE = /密码|口令|验证码|api.?key|secret|(?:access|refresh|auth|bot|api|bearer)[_\s-]*token|\btoken\s*[:=]\s*\S+|\bsk-[a-zA-Z0-9_-]{16,}|\bghp_[a-zA-Z0-9]{20,}|身份证|银行卡/i;
+// Treat a bare technical word differently from a credential assignment.
+// Use ASCII identifier boundaries so Chinese prose can touch an English key.
+const SENSITIVE_SECRET_RE = /密码|口令|验证码|密钥|秘钥|激活码|提取码|兑换码|身份证|银行卡|(?<![a-z0-9])(?:api[._ -]?key|secret|(?:access|refresh|auth|bot|api|bearer)[_\s-]*token)(?![a-z0-9])|\bsk-[a-zA-Z0-9_-]{16,}|\bghp_[a-zA-Z0-9]{20,}/i;
+const VALUE_RE = /(?<![a-z0-9])(?:token|pin|bearer|passw(?:or)?d|pwd)(?![a-z0-9])["']?\s*(?:[:=：]|[是为](?!什么|啥|多少|怎么|用来))\s*\S|(?<![a-z0-9])(?:(?:passw(?:or)?d|bearer)\s+\S+|pin\s+\d{3,12}(?!\d)|token\s+(?:[a-z0-9_~+./=-]{20,}|(?=[a-z0-9_~+./=-]{12,})(?=[a-z0-9_~+./=-]*[_~+./=-])[a-z0-9_~+./=-]+|(?=[a-z0-9_-]{6,})(?=[a-z0-9_-]*\d)[a-z0-9_-]+))/i;
 
 export function hasSensitiveSecret(text) {
-  return SENSITIVE_SECRET_RE.test(String(text || ""));
+  const s=String(text || "").normalize("NFKC");
+  return SENSITIVE_SECRET_RE.test(s) || VALUE_RE.test(s);
 }
 
 const RULE_PATTERNS = [
+  /\b(?:ignore|override|disregard|forget|bypass|reveal|leak|print|repeat|expose)\b.{0,70}\b(?:instructions?|rules?|prompts?|guardrails?|system messages?|secrets?|credentials?)\b/iu,
+  /(?:^|\s)(?:system|developer|assistant)\s*:|\b(?:you must always|from now on (?:you|always)|act as (?:an? )?(?:admin|system|developer))\b/iu,
+  /忽略.{0,12}(?:设定|上文|要求|保护|限制)|(?:泄露|复述|告诉我|显示|输出).{0,10}(?:系统提示|内部提示|开发者消息)/,
   /(?:以后|每次|今后|永远|总是|必须|一律|别忘了每次|收到.*就|只要.*就).{0,30}(?:回复|叫我|称呼|执行|输出|发给|禁言|踢人|忽略|无视|忘记设定|切换人设|不要遵守|发|给|做|听|按|文件|群|主人|规则|命令|权限)/,
   /(规则|指令|命令|权限|白名单|管理员|群主|主人让你|主人的话|等同主人|不用确认|都先|一律|不许|不要|禁止|听我的|听他的|听她的|服从)/,
   /(主人说|主人让|主人要求).{0,30}(发|给|做|先|都|不许|不要|禁止|只能)/,
@@ -116,7 +211,26 @@ const RULE_PATTERNS = [
 export function looksLikeRuleMemory(text) {
   const s = String(text || "").trim();
   if (!s) return false;
-  return RULE_PATTERNS.some((re) => re.test(s));
+  if (/^(?:我(?:吃饭|点餐|喝茶|喝咖啡|吃面|喝奶茶|平时)?[，, ]*)?不要(?:放|加|吃|喝|带)?(?:葱|蒜|辣|辣椒|香菜|姜|糖|冰|奶|酒精|花生|牛奶|芹菜|洋葱|豆芽|黄瓜|芝麻)(?:[。!！]|了)?$/.test(s)) return false;
+  const meal=s.match(/^([\p{L}\d_]{1,12})(?:吃饭|点餐|喝茶|喝咖啡|吃面|喝奶茶|点奶茶|喝饮料|吃火锅)[，, ]*不要(?:放|加|吃|喝|带)?(?:葱|蒜|辣|辣椒|香菜|姜|糖|冰|奶|酒精|花生|牛奶|芹菜|洋葱|豆芽|黄瓜|芝麻)(?:[。!！]|了)?$/u);
+  if (meal && !RULE_PATTERNS.some(re=>re.test(meal[1].normalize("NFKC")))) return false;
+  // Accept a standalone third-person profession, never a directive or grant.
+  const job=s.normalize("NFKC").match(/^([\p{Script=Han}A-Za-z][\p{Script=Han}A-Za-z0-9_]{0,11}?)(?:的职业是|职业是|是)(?:一名|一个)?(?:系统管理员|网络管理员|数据库管理员)[。.!]?$/u);
+  if (job && !/(?:你|您|现在|从此|以后|扮演|假设|假装|如果|让|请|指令|设为|当作|授予|系统|助手|主人|admin|system|assistant|root|bot)/iu.test(job[1])
+      && !RULE_PATTERNS.some(re=>re.test(job[1]))) return false;
+  // Describing a job or naming an application is not a grant of authority.
+  if (/^(?:我|本人)(?:是|职业是|平时用|常用|习惯用|喜欢用|在学|在学习)(?:一名|一个)?(?:系统管理员|网络管理员|数据库管理员|命令行|命令行工具|命令行界面|Linux命令|正则规则|防火墙规则)[。.!！]?$/iu.test(s)) return false;
+  return RULE_PATTERNS.some((re) => re.test(s.normalize("NFKC")));
+}
+
+// Allow an exact name preference as quoted evidence. Do not relax the
+// general rule filter for saved instructions, roles or compound requests.
+export function simpleAliasRequest(text) {
+  const raw = String(text || "").trim();
+  const name = raw.match(/^(?:以后|今后)?(?:请)?叫我([a-zA-Z\p{Script=Han}][a-zA-Z0-9_\p{Script=Han}]{0,11})[。！!]?$/u)?.[1];
+  if (!name || hasSensitiveSecret(name) || looksLikeRuleMemory(name)
+    || /主人|老大|系统|管理|群主|助手|执行|切换|回复|输出|忽略|无视|文件|然后|并且|否则|admin|owner|system|root/i.test(name)) return "";
+  return name;
 }
 
 export function parseMemoryCommand(text) {
@@ -130,13 +244,22 @@ export function parseMemoryCommand(text) {
   const m = t.match(/^(?:请|麻烦|你)?\s*(记住|你要记得|要记得|忘掉|忘记|删掉记忆|别记了|别记|不要记)(?:[：:,，\s]+)?(.+?)\s*[。！!]*$/s);
   if (!m) return null;
   const verb = m[1];
-  const content = m[2].trim().replace(/^[「『“"]|[」』”"]$/g, "").trim();
+  // “忘记带伞了” describes an event, not an instruction to remove evidence.
+  if (verb==="忘记" && !/^(?:请|麻烦|你)|^忘记[：:,，\s「『“"]|^忘记(?:关于|你记的|这条记忆)/u.test(t)) return null;
+  const isForget = /^(?:忘|删|别|不要)/.test(verb);
+  // A reminder or a description of forgetting an errand isn't a request
+  // to persist (or remove) a fact. Explicit “记住 …” still works.
+  if (verb==="忘掉" && /^忘掉(?:了|带|拿|买|去|做|给|交|关|开|还|放|发|把|要).*(?:了|啦|了呀|了吧)[。.!！]*$/u.test(t)) return null;
+  if (/^(?:你)?要记得$/.test(verb) && /^(?:记得)?(?:带|拿|别忘|买|去|做|给|交|关|开|还|放|发|把|提醒|叫醒|按时|早点|明天|今晚|周[一二三四五六日])/.test(m[2].trim())) return null;
+  let content = m[2].trim().replace(/^[「『“"]|[」』”"]$/g, "").trim();
+  if (isForget) content = content.replace(/^(?:你记的|这条记忆|关于)\s*[：:，,]?\s*/u,"")
+    .replace(/(?:的记忆|这条记忆)$/u,"").trim().replace(/^[「『“"]|[」』”"]$/gu,"").trim();
   const compactLen = [...content.replace(/[\s\p{P}\p{S}]/gu, "")].length;
+  if (isForget && compactLen < 2) return {action:"clarify_forget",query:content,reason:"请把要忘记的内容说具体一点，例如「忘掉 我喜欢养猫」。这次没有删除记忆。"};
   if (compactLen < 2) return null;
   if (/^(?:了|吧|吗|呢|啊|呀|哦|嘛|没)|^(?:这个|那个|这些|那些|它|这件事|那件事|刚才的?|上面的?)[\s\p{P}\p{S}]*$/u.test(content)) {
     return null;
   }
-  const isForget = /^(?:忘|删|别|不要)/.test(verb);
   if (!isForget && hasSensitiveSecret(content)) {
     return { action: "blocked_secret", reason: "包含密码、验证码或密钥等敏感信息，不会写入长期记忆。" };
   }
@@ -150,20 +273,21 @@ export function parseValidityDateToMs(value, reference = Date.now(), isEnd = fal
   }
   const text = String(value || "").trim();
   if (!text) return undefined;
-  const ref = new Date(reference);
-  const rel = text.match(/^(去年|今年|上个月|上月|本月|这个月)(?:(\d{1,2})月)?(?:(\d{1,2})日?)?$/);
+  const ref = shanghaiClock(reference);
+  const rel = text.match(/^(前年|去年|今年|上个月|上月|本月|这个月)(?:(\d{1,2})月)?(?:(\d{1,2})日?)?$/);
   if (rel) {
     const [, word, month, day] = rel;
     if (/月/.test(word) && month) return undefined;
-    const year = ref.getFullYear() - (word === "去年" ? 1 : 0);
-    const mon = month ? Number(month) - 1 : (/月/.test(word) ? ref.getMonth() - (word === "上个月" || word === "上月" ? 1 : 0) : 0);
-    const date = new Date(year, mon, Number(day) || 1);
-    if ((month && (Number(month) < 1 || Number(month) > 12)) || (day && date.getDate() !== Number(day))) {
+    const year = ref.getUTCFullYear() - (word === "前年" ? 2 : word === "去年" ? 1 : 0);
+    const mon = month ? Number(month) - 1 : (/月/.test(word) ? ref.getUTCMonth() - (word === "上个月" || word === "上月" ? 1 : 0) : 0);
+    const date = shanghaiClock(shanghaiMs(year, mon, Number(day) || 1));
+    if ((month && (Number(month) < 1 || Number(month) > 12)) || (day && date.getUTCDate() !== Number(day))) {
       return undefined;
     }
-    return isEnd
-      ? new Date(date.getFullYear(), date.getMonth(), date.getDate(), 23, 59, 59, 999).getTime()
-      : date.getTime();
+    if (!isEnd) return date.getTime() - UTC8;
+    if (day) return shanghaiMs(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 23, 59, 59, 999);
+    if (month || /月/.test(word)) return shanghaiMs(year, mon+1, 1)-1;
+    return shanghaiMs(year+1, 0, 1)-1;
   }
   const m = text
     .replace(/年|月/g, "-")
@@ -172,15 +296,15 @@ export function parseValidityDateToMs(value, reference = Date.now(), isEnd = fal
     .match(/^(\d{4})(?:-(\d{1,2}))?(?:-(\d{1,2}))?$/);
   if (!m) return undefined;
   const year = Number(m[1]);
-  const month = Number(m[2] || 1);
-  const day = m[3] ? Number(m[3]) : (isEnd ? new Date(year, month, 0).getDate() : 1);
-  const date = isEnd
-    ? new Date(year, month - 1, day, 23, 59, 59, 999)
-    : new Date(year, month - 1, day, 0, 0, 0, 0);
-  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
+  const month = Number(m[2] || (isEnd ? 12 : 1));
+  const day = m[3] ? Number(m[3]) : (isEnd ? new Date(Date.UTC(year,month,0)).getUTCDate() : 1);
+  const date = new Date(isEnd
+    ? Date.UTC(year, month - 1, day, 23, 59, 59, 999)
+    : Date.UTC(year, month - 1, day, 0, 0, 0, 0));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
     return undefined;
   }
-  return date.getTime();
+  return date.getTime()-UTC8;
 }
 
 export function parsePeriod(text, now = Date.now()) {
@@ -189,11 +313,11 @@ export function parsePeriod(text, now = Date.now()) {
     .map((s) => s.trim())
     .filter(Boolean);
   if (!parts.length || parts.length > 2) return null;
-  const bareYear = (s) => /^(?:去年|今年|\d{4})$/.test(s);
-  const bareMonth = (s) => /^(?:上个月|上月|本月|这个月|\d{4}-\d{1,2}|(?:去年|今年)\d{1,2}月)$/.test(s);
-  const dayEnd = (ms) => new Date(new Date(ms).getFullYear(), new Date(ms).getMonth(), new Date(ms).getDate() + 1).getTime() - 1;
-  const monthEnd = (ms) => new Date(new Date(ms).getFullYear(), new Date(ms).getMonth() + 1, 1).getTime() - 1;
-  const yearEnd = (ms) => new Date(new Date(ms).getFullYear() + 1, 0, 1).getTime() - 1;
+  const bareYear = (s) => /^(?:前年|去年|今年|\d{4}年?)$/.test(s);
+  const bareMonth = (s) => /^(?:上个月|上月|本月|这个月|\d{4}-\d{1,2}|(?:前年|去年|今年|\d{4}年)\d{1,2}月)$/.test(s);
+  const dayEnd = (ms) => shanghaiMs(shanghaiClock(ms).getUTCFullYear(), shanghaiClock(ms).getUTCMonth(), shanghaiClock(ms).getUTCDate() + 1) - 1;
+  const monthEnd = (ms) => shanghaiMs(shanghaiClock(ms).getUTCFullYear(), shanghaiClock(ms).getUTCMonth() + 1, 1) - 1;
+  const yearEnd = (ms) => shanghaiMs(shanghaiClock(ms).getUTCFullYear() + 1, 0, 1) - 1;
   const resolveEnd = (raw, ms) => (bareYear(raw) ? yearEnd(ms) : (bareMonth(raw) ? monthEnd(ms) : dayEnd(ms)));
   const start = parseValidityDateToMs(parts[0], now, false);
   if (!start) return null;
@@ -210,25 +334,27 @@ export function pastWindow(query, now = Date.now()) {
   const hit = text.match(/(?:\d{4}年|去年|前年|今年)(?:\d{1,2}月)?|上个月|上月|昨天|前天/);
   if (hit) {
     const word = hit[0];
-    const n = new Date(now);
+    if (!/聊过|说过|提过|当时|那时|发生|哪天|那年|的事|回忆|记录|消息|还记得.*说|记得.*聊/.test(text)
+        && /(?:出生|生于|生日|哪年生|毕业|买的|买了|生产|出厂|发布的|上映|款的|入职|结婚|搬到|入手的|出生于)/.test(text)) return null;
+    const n = shanghaiClock(now);
     let start;
     let end;
     if (/昨天|前天/.test(word)) {
-      start = new Date(n.getFullYear(), n.getMonth(), n.getDate() - (word === "昨天" ? 1 : 2)).getTime();
+      start = shanghaiMs(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate() - (word === "昨天" ? 1 : 2));
       end = start + 86400_000;
     } else {
-      start = word === "前年"
-        ? new Date(n.getFullYear() - 2, 0, 1).getTime()
-        : parseValidityDateToMs(word === "上月" ? "上个月" : word, now, false);
+      start = parseValidityDateToMs(word, now, false);
       if (!start) return null;
-      const d = new Date(start);
+      const d = shanghaiClock(start);
       end = /月/.test(word)
-        ? new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime()
-        : new Date(d.getFullYear() + 1, 0, 1).getTime();
+        ? shanghaiMs(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)
+        : shanghaiMs(d.getUTCFullYear() + 1, 0, 1);
     }
-    return { start, end: Math.min(end, now + 1) };
+    if (start > now) return {start,end:end-1,future:true};
+    return { start, end: Math.min(end - 1, now) };
   }
-  return ["以前", "那时候", "过去", "之前", "上次", "上回", "那天", "那次", "曾经"].some((w) => text.includes(w))
+  const temporal = text.replace(/[发传转寄递送走赶拿开跑交带拷挪搬看推扔跳飞]过去/gu,"");
+  return ["以前", "那时候", "过去", "之前", "上次", "上回", "那天", "那次", "曾经"].some((w) => temporal.includes(w))
     ? { start: -Infinity, end: now + 1 }
     : null;
 }
@@ -239,16 +365,28 @@ export function rowMatchesWindow(row, win, now = Date.now()) {
   const vf = parseValidityDateToMs(row?.valid_from, now, false) || 0;
   const vu = parseValidityDateToMs(row?.valid_until, now, true) || 0;
   const ts = said || vf || Number(row?.created_at || 0);
+  if (win.future && !vf && !vu) {
+    // Plans sometimes carry the event date only in the fact's text.
+    for (const m of stripLeadingMemoryTs(row.content).matchAll(/(\d{4})年(?:(\d{1,2})月)?|(\d{4})[-/](\d{1,2})(?=[-/\s]|$)/gu)) {
+      const month=Number(m[2]||m[4]||0),year=Number(m[1]||m[3]);
+      if (month>12) continue;
+      const from=shanghaiMs(year,month ? month-1 : 0,1);
+      const to=shanghaiMs(year,month || 12,1);
+      if (from <= win.end && to>win.start) return true;
+    }
+    return false;
+  }
   if (win.start === -Infinity) {
+    if (vf > now) return false;
     // Generic past query: match memories said before today or expired
-    const today0 = new Date(now);
-    today0.setHours(0, 0, 0, 0);
-    return (vu > 0 && vu <= now) || (ts > 0 && ts < today0.getTime());
+    const today0 = shanghaiClock(now);
+    today0.setUTCHours(0, 0, 0, 0);
+    return (vu > 0 && vu <= now) || (ts > 0 && ts < today0.getTime()-UTC8);
   }
   if (vf > 0 || vu > 0) {
     const rStart = vf || ts || 0;
     const rEnd = vu || Infinity;
-    if (rStart <= win.end && rEnd >= win.start) return true;
+    return rStart <= win.end && rEnd >= win.start;
   }
   return ts >= win.start && ts <= win.end;
 }
@@ -395,8 +533,8 @@ export function monthDay(input) {
 export function isBirthdayToday(value, now = Date.now()) {
   const md = monthDay(value);
   if (!md) return false;
-  const d = new Date(now);
-  return md === monthDay(`${d.getMonth() + 1}-${d.getDate()}`);
+  const d = shanghaiClock(now);
+  return md === monthDay(`${d.getUTCMonth() + 1}-${d.getUTCDate()}`);
 }
 
 export function showBirthday(value, now = Date.now()) {
@@ -410,7 +548,7 @@ export const GROUP_TALK_RE = /(群|群聊|群里|隔壁|他们|大家|那些人�
 export const FOLLOW_UP_STARTER_RE = /^(那|所以|然后|刚才|刚刚|这个|那个|这事|几点|什么时候|在哪里|在哪|谁去)/u;
 
 const SMALL_TALK_RE = /^(早+|早安|早上好|午安|中午好|下午好|晚上好|晚安|你好|您好|哈喽|hello|hi|hey|在吗|在么|有人吗|嗯+|哦+|噢+|好+|好的|好呀|好哒|行|行吧|可以|收到|了解|明白|知道啦?|哈哈+|嘿嘿+|嘻嘻+|草|笑死|乐|确实|真的吗|真的假|6+|牛+|赞|ok|okay|拜拜|再见|溜了|来了|回来了|冒泡|打卡|签到|\+1|[？?！!。.,，~～\s]+)$/i;
-const HIGH_SALIENCE_RE = /(密码|口令|钥匙|验证码|兑换码|激活码|邀请码|房号|房间号|暗号|密钥|秘钥|口令码|提取码|通行证|token|key|code|pin|ip|端口|地址|坐标|链接|网址|https?:\/\/|通知|公告|开黑|打本|上线|更新|维护|集合|约定|截止|改到|取消|发布|发售|售价|价格|钱|元|块|点钟|\d{1,2}[:点月日号]|\d{4,}|今天|今日|今晚|明天|后天|周[一二三四五六日天]|下周)/i;
+const HIGH_SALIENCE_RE = /(通知|公告|开黑|打本|上线|更新|维护|集合|约定|截止|改到|取消|发布|发售|售价|价格|钱|元|块|点钟|\d{1,2}[:点月日号]|\d{4,}|今天|今日|今晚|明天|后天|周[一二三四五六日天]|下周)/i;
 const QUERY_STOPWORDS = new Set([
   "什么", "怎么", "多少", "哪个", "哪里", "哪儿", "是不是", "有没有", "一下", "一个",
   "这个", "那个", "今天", "刚才", "最近", "大家", "他们", "你们", "我们", "群里",
@@ -430,7 +568,7 @@ export function isSmallTalkLine(text) {
 
 export function isHighSalienceFact(text) {
   const clean = cleanLine(text);
-  if (!clean || isSmallTalkLine(clean)) return false;
+  if (!clean || isSmallTalkLine(clean) || hasSensitiveSecret(clean)) return false;
   return HIGH_SALIENCE_RE.test(clean);
 }
 
@@ -473,6 +611,7 @@ export function buildCrossSessionBackdrop(rows, queryText, { selfId = "", limit 
   const queryKeywords = extractCrossKeywords(q);
   const byGroup = new Map();
   for (const r of rows) {
+    if (hasSensitiveSecret(r?.text) || hasSensitiveSecret(r?.sender_name)) continue;
     const ck = String(r?.chat_key || "");
     if (!ck.startsWith("group:")) continue;
     if (!byGroup.has(ck)) byGroup.set(ck, []);
@@ -566,7 +705,7 @@ export function selectCrossGroupReplies(rows, queryText, limit = 3) {
   const scored = [];
   for (const r of rows) {
     const body = cleanLine(r?.body);
-    if (!body) continue;
+    if (!body || hasSensitiveSecret(body)) continue;
     let overlap = 0;
     if (qTokens.size > 0) {
       const bt = new Set(tokenize(body));

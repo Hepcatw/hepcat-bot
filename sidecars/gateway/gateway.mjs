@@ -1,3 +1,4 @@
+import { refreshSeenMemory, forgetSeenMemory } from "../../shared/seen-memory.mjs";
 import { execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -6,19 +7,24 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { readMimicStyleDelta, isMimicTargetRecentlyActive } from "../../shared/mimic.mjs";
 import { AcpClient } from "../../shared/acp-client.mjs";
-import { getDataDir, loadConfig, resolveOneBotConnection } from "../../shared/config.mjs";
+import { getDataDir, loadConfig, saveConfig, resolveOneBotConnection } from "../../shared/config.mjs";
 import { truncateText as safeTruncate } from "../../shared/md-to-plain.mjs";
 import {
   appendChatLog,
-  clearChatSessionSeenState,
-  deleteChatSession,
+  getChatRevision,
+  recordRecallLog,
+  getMemoryChanges,
+  isNoMemoryUser,
+  warmMemoryIndex,
+  retireChatSession,
   estimateTokensRough,
   forgetMemoriesByQuery,
   getAppMeta,
   getAffinity,
+  getDb,
   getChatSession,
-  getRecentChatLog,
   getUserProfile,
   invalidateBotGroupReply,
   listChatParticipantIds,
@@ -27,15 +33,14 @@ import {
   purgeChatLogMessages,
   recordBotGroupReply,
   recordTokenUsage,
-  saveChatSessionSeenState,
   saveMemory,
-  listChatSessions,
   setAffinity,
   setAppMeta,
   setNoMemoryUser,
   touchMemories,
   upsertChatSession,
-  getLastChatContextTokens,
+  getLastChatContextTokens as getTrackedChatContextTokens,
+  saveChatContextTokens,
 } from "../../shared/memory.mjs";
 import {
   buildImageSegment,
@@ -51,12 +56,15 @@ import {
   setMsgEmojiLike,
 } from "../../shared/onebot.mjs";
 import { sendFormattedQQMessage, stripInlineMemoryTags } from "../../shared/outbound.mjs";
-import { stripAffinityTags } from "../../shared/memory-v2-helpers.mjs";
+import { createAffinityEvidence, quoteAuthorRows, sentAddresses } from "./lib/affinity-evidence.mjs";
+import { memoryScopeAllowed, memoryUserAllowed, memoryExcludedIds, mixedProfileEvidence } from "../../shared/memory-access.mjs";
+import { stripAffinityTags, normalizeAffinity } from "../../shared/memory-v2-helpers.mjs";
+import { inSavepoint } from "../../shared/sqlite-helpers.mjs";
 import {
   fetchOpenMeteoWeather,
   needsOwnerCodingTools,
 } from "../../shared/local-extras.mjs";
-import { pickStickerByTag, stealStickerFromUrl } from "../../shared/stickers.mjs";
+import { getDrawStartStickerPath, pickStickerByTag, stealStickerFromUrl } from "../../shared/stickers.mjs";
 import { getPersona } from "../../shared/personas.mjs";
 import {
   blockUser,
@@ -68,7 +76,6 @@ import { ensureSharedMlDaemon } from "../../shared/local-vector.mjs";
 import { evaluateSmartDebounceDelay } from "../../shared/smart-debounce.mjs";
 import { createGatewayReports } from "./lib/reports.mjs";
 import { createOwnerSlashCommandHandler } from "./lib/commands.mjs";
-import { createMcBridge, MC_CHAT_KEY } from "./lib/mc-bridge.mjs";
 import { createContextPromptBuilder } from "./lib/context-prompt.mjs";
 import { createThinkingRouter } from "./lib/router.mjs";
 import { createScheduledTasks } from "./lib/tasks.mjs";
@@ -76,15 +83,20 @@ import { createWeeklyMemoryAuditor } from "./lib/weekly-audit.mjs";
 import { createGroupChimeEngine, FOLLOW_UP_WINDOW_MS } from "./lib/chime-engine.mjs";
 import {
   computeTaskFingerprint,
+  claimGroupDispatch,
+  pendingTierRank,
   evaluatePrivateTaskDedup,
   extractTierFromModel,
   getTierRank,
 } from "./lib/task-dedup.mjs";
 import {
   evaluateSessionRotation,
+  CHAT_IDLE_MS,
+  chatIdleReason,
   PRIVATE_FAT_CTX_TOKENS,
   PRIVATE_HARD_MAX_TURNS,
 } from "./lib/session-rotation.mjs";
+import { createSessionReset, rememberLiveTurn } from "./lib/session-reset.mjs";
 import {
   formatMediaBypassBlock,
   shouldUseMediaBypass,
@@ -97,6 +109,9 @@ const PLUGIN_ROOT = path.resolve(__gatewayDir, "..", "..");
 
 let ownerAcpClient = null;
 let chatAcpClient = null;
+let bgAcpClient = null;
+let bgAcpIdleTimer = null;
+const BG_ACP_IDLE_CLOSE_MS = 2 * 60 * 1000;
 function resolveAgyBinary() {
   const fromEnv = (process.env.HEPCAT_AGY_BIN || "").trim();
   if (fromEnv) return fromEnv;
@@ -121,7 +136,36 @@ function resolveAcpAddDirs() {
   return raw.split(path.delimiter).map((s) => s.trim()).filter(Boolean);
 }
 
-function getAcpClient({ isOwnerPrivate = false } = {}) {
+function touchBgAcpIdleTimer() {
+  if (bgAcpIdleTimer) clearTimeout(bgAcpIdleTimer);
+  bgAcpIdleTimer = setTimeout(() => {
+    bgAcpIdleTimer = null;
+    if (!bgAcpClient) return;
+    // A multi-batch job may still own the client between calls. Only retire
+    // the idle worker, keeping any later calls under the same idle watchdog.
+    if (!bgAcpClient.releaseIdleWorker()) {
+      touchBgAcpIdleTimer();
+    }
+  }, BG_ACP_IDLE_CLOSE_MS);
+  if (typeof bgAcpIdleTimer.unref === "function") bgAcpIdleTimer.unref();
+}
+
+function getAcpClient({ isOwnerPrivate = false, isBackground = false } = {}) {
+  if (isBackground) {
+    if (!bgAcpClient) {
+      try { syncCatWorkspace(); } catch {}
+      bgAcpClient = new AcpClient({
+        bin: resolveAgyBinary(),
+        agent: process.env.HEPCAT_ACP_BG_AGENT || "hepcat-bg",
+        onActivity: touchBgAcpIdleTimer,
+        cwd: getCatWorkspaceDir(),
+        addDirs: [],
+        log,
+      });
+    }
+    touchBgAcpIdleTimer();
+    return bgAcpClient;
+  }
   if (isOwnerPrivate) {
     if (!ownerAcpClient) {
       ownerAcpClient = new AcpClient({
@@ -146,32 +190,32 @@ function getAcpClient({ isOwnerPrivate = false } = {}) {
   return chatAcpClient;
 }
 
-function buildAcpMcpServers({ isOwnerPrivate = false } = {}) {
-  if (process.env.HEPCAT_ACP_ENABLE_MCP !== "1") return [];
-  if (!isOwnerPrivate) return [];
-  if (process.env.HEPCAT_ACP_DISABLE_MCP === "1") return [];
+function buildAcpMcpServers({ chatKey = "", isOwnerPrivate = false, isOwnerWorkMode = false, isBackground = false } = {}) {
+  if (!isOwnerPrivate || isBackground || process.env.HEPCAT_ACP_DISABLE_MCP === "1") return [];
+  const servers = [];
+  // Casual coding requests also use hepcat-owner. Only an explicit work
+  // session owned by the current account gets the extra stdio server.
+  if (isOwnerWorkMode) {
+    const owner = String(loadConfig().ownerQQ || "").trim();
+    if (!owner || chatKey !== `private:${owner}:work`) return [];
+    const entry = path.join(PLUGIN_ROOT, "tools", "agy-fast-work.mjs");
+    if (fs.existsSync(entry)) {
+      servers.push({ name: "agy-fast", command: process.execPath, args: [entry], env: [] });
+    }
+  }
+  // The pre-existing QQ MCP opt-in remains independent.
   const serverScript = path.join(PLUGIN_ROOT, "mcp", "server.mjs");
-  if (!fs.existsSync(serverScript)) return [];
-  return [
-    {
+  if (process.env.HEPCAT_ACP_ENABLE_MCP === "1" && fs.existsSync(serverScript)) {
+    servers.push({
       name: "hepcat-chat",
       command: process.execPath,
       args: [serverScript, "--mode=chat"],
       env: [{ name: "HEPCAT_DATA_DIR", value: getDataDir() }],
-    },
-  ];
-}
-
-const chatLastContextTokens = new Map(); // chatKey -> last prompt tokens (input + cachedRead)
-
-function getTrackedChatContextTokens(chatKey) {
-  if (chatLastContextTokens.has(chatKey)) {
-    return chatLastContextTokens.get(chatKey) || 0;
+    });
   }
-  const fromDb = getLastChatContextTokens(chatKey);
-  if (fromDb > 0) chatLastContextTokens.set(chatKey, fromDb);
-  return fromDb;
+  return servers;
 }
+
 const DRAW_DAILY_LIMIT = 3;
 const DEFAULT_DRAW_REF = "/root/.hepcat-bot/data/refs/gemini-zipzippipe.jpg";
 const TIER_CONTEXT_TTL_MS = 15 * 60 * 1000;
@@ -206,8 +250,9 @@ const REACTION_EMOJI_MAP = {
   "猪": "12951",
   "👍": "76",
   "赞": "76",
-  "🥺": "50",
-  "委屈": "50",
+  "🥺": "111",
+  "可怜": "111",
+  "委屈": "106",
   "😱": "26",
   "吓": "26",
   "🤬": "11",
@@ -229,18 +274,20 @@ function resolveReactionEmojiId(raw) {
   const key = String(raw || "").trim();
   if (!key) return "";
   if (/^\d+$/.test(key)) return key;
-  return REACTION_EMOJI_MAP[key] || "";
+  return REACTION_EMOJI_MAP[key] || REACTION_EMOJI_MAP[key.replace(/\uFE0F/g, "")] || "";
 }
 
-function triggerBackgroundDraw(drawSpec, targetType, targetId) {
+function triggerBackgroundDraw(drawSpec, targetType, targetId, opts = {}) {
   let prompt = String(drawSpec || "").trim();
   let useRef = false;
   if (/^ref\|/i.test(prompt)) {
     useRef = true;
     prompt = prompt.replace(/^ref\|/i, "").trim();
   }
-  if (!prompt || /^(?:英文画面描述|\.\.\.)$/.test(prompt)) return;
-  const cliArgs = ["--bg", prompt];
+  if (!prompt || /^(?:英文画面描述|\.\.\.)$/.test(prompt)) return false;
+  const cliArgs = ["--bg"];
+  if (opts?.skipStartSticker) cliArgs.push("--no-start-sticker");
+  cliArgs.push(prompt);
   if (useRef) cliArgs.push("--ref", DEFAULT_DRAW_REF);
   cliArgs.push(targetType === "group" ? "--send-group" : "--send-private", String(targetId));
   try {
@@ -250,8 +297,10 @@ function triggerBackgroundDraw(drawSpec, targetType, targetId) {
     });
     child.unref();
     log(`Triggered background draw (${targetType}:${targetId}, ref=${useRef}): ${prompt.slice(0, 80)}`);
+    return true;
   } catch (err) {
     log("Failed to spawn gen-image:", err?.message || String(err));
+    return false;
   }
 }
 const MAX_RECENT_CONTEXT_LINES = 5;
@@ -391,11 +440,26 @@ function recordGroupPingPongReply(groupId, trimmedItems, cfg) {
   return tripped;
 }
 const groupNoReplyStickerAt = new Map(); // groupId -> lastSentMs
+const liveChatSessions = new Map(); // Only sessions committed by this process.
 const GATEWAY_STARTED_TIME_STR = new Date().toTimeString().slice(0, 8);
 const restartNotifiedChats = new Set(); // chatKey -> notified once after this gateway startup
-let ownerStartupNotified = false;
+// A single maintenance restart can suppress the QQ notification. Do not
+// propagate this flag to later restarts requested by the owner.
+let ownerStartupNotified = process.env.HEPCAT_SILENT_START === "1";
+delete process.env.HEPCAT_SILENT_START;
+// The gateway's built-in deferred restart inherits the old process environment.
+// Consume an expiring, one-use flag from this installation's private data only.
+try {
+  const once = path.join(getDataDir(), ".maintenance-silent-once");
+  if (fs.existsSync(once) && fs.lstatSync(once).isFile()) {
+    const until = Number(fs.readFileSync(once, "utf8"));
+    fs.unlinkSync(once);
+    if (Date.now() < until && until <= Date.now()+600000) ownerStartupNotified = true;
+  }
+} catch { /* an unreadable marker must not disable normal notifications */ }
 let ownerStartupNotifyInFlight = false;
-const activeGroupDispatches = new Set(); // groupId currently running/queued in dispatchToAntigravity
+const activeGroupDispatches = new Map(); // groupId -> preparing, running and queued turn count
+let pauseGeneration = 0;
 const processedGroupMsgIds = new Map(); // groupId -> Set<string> (recent dispatched messageIds)
 const recentInboundMsgIds = new Map(); // `${chatKey}:${messageId}` -> timestamp (ingress dedup)
 const INBOUND_DEDUP_TTL_MS = 5 * 60 * 1000;
@@ -515,8 +579,8 @@ function createPersistedMap(metaKey, validateEntry = null) {
 
 const ownerPrivateMode = createPersistedMap(
   "owner_private_modes",
-  (_k, v) => v === "chat" || v === "work" || v === "mc",
-); // senderId -> "chat" | "work" | "mc"
+  (_k, v) => v === "chat" || v === "work",
+); // senderId -> "chat" | "work"
 
 function getOwnerPrivateMode(senderId) {
   return ownerPrivateMode.get(String(senderId)) || "chat";
@@ -527,7 +591,6 @@ function getOwnerPrivateChatKey(senderId, isOwner) {
   if (isOwner) {
     const mode = getOwnerPrivateMode(sid);
     if (mode === "work") return `private:${sid}:work`;
-    if (mode === "mc") return MC_CHAT_KEY;
   }
   return `private:${sid}`;
 }
@@ -538,53 +601,7 @@ const convSeenMemIds = new Map(); // convId -> Set<memories.id>
 const convSeenProfiles = new Map(); // convId -> Map<uid, profileText>
 const convSeenExtras = new Map(); // convId -> Map<extraKey, line>
 
-function hydrateSeenStateForConv(convId, seenState) {
-  if (!convId || !seenState || typeof seenState !== "object") return false;
-  // Only hydrate if this conversation hasn't been loaded into memory yet (e.g. after gateway restart)
-  if (convSeenLogIds.has(convId) || convSeenMemIds.has(convId) || convSeenProfiles.has(convId) || convSeenExtras.has(convId)) {
-    return false;
-  }
-  if (Array.isArray(seenState.logIds) && seenState.logIds.length > 0) {
-    convSeenLogIds.set(convId, new Set(seenState.logIds.map((v) => Number(v)).filter((v) => Number.isFinite(v) && v > 0)));
-  }
-  if (Array.isArray(seenState.memIds) && seenState.memIds.length > 0) {
-    convSeenMemIds.set(convId, new Set(seenState.memIds.map((v) => Number(v)).filter((v) => Number.isFinite(v) && v > 0)));
-  }
-  if (Array.isArray(seenState.profiles) && seenState.profiles.length > 0) {
-    const pm = new Map();
-    for (const pair of seenState.profiles) {
-      if (Array.isArray(pair) && pair.length >= 2 && pair[0] && typeof pair[1] === "string") {
-        pm.set(String(pair[0]), pair[1]);
-      }
-    }
-    if (pm.size > 0) convSeenProfiles.set(convId, pm);
-  }
-  if (Array.isArray(seenState.extras) && seenState.extras.length > 0) {
-    const em = new Map();
-    for (const pair of seenState.extras) {
-      if (Array.isArray(pair) && pair.length >= 2 && pair[0] && typeof pair[1] === "string") {
-        em.set(String(pair[0]), pair[1]);
-      }
-    }
-    if (em.size > 0) convSeenExtras.set(convId, em);
-  }
-  return true;
-}
 
-function persistSeenStateForConv(chatKey, convId) {
-  if (!chatKey || !convId) return;
-  const logSet = convSeenLogIds.get(convId);
-  const memSet = convSeenMemIds.get(convId);
-  const profMap = convSeenProfiles.get(convId);
-  const extraMap = convSeenExtras.get(convId);
-  const snapshot = {
-    logIds: logSet ? [...logSet].slice(-80) : [],
-    memIds: memSet ? [...memSet].slice(-120) : [],
-    profiles: profMap ? [...profMap.entries()].slice(-40) : [],
-    extras: extraMap ? [...extraMap.entries()].slice(-12) : [],
-  };
-  saveChatSessionSeenState(chatKey, convId, snapshot);
-}
 
 const {
   getSeenSet,
@@ -592,7 +609,7 @@ const {
   getSeenProfileMap,
   getSeenExtraMap,
   formatRecentTimestamp,
-  collectRecentContextLines,
+  buildProactiveContext,
   extractForwardLines,
   resolveExtraContext,
   truncateText,
@@ -616,8 +633,10 @@ const {
 const chimeEngine = createGroupChimeEngine({
   getSelfId: () => selfId,
   getUserProfile,
+  listUserProfiles,
   isNoiseOnlyMessage,
 });
+const affinityEvidence = createAffinityEvidence({getSelfId: () => selfId, chimeEngine, isMessageRecalled});
 const groupChimeInState = {
   delete: (gid) => chimeEngine.resetGroup(gid),
   clear: () => {},
@@ -709,8 +728,7 @@ function handleInboundMessageRecall({ targetType, targetId, messageId }) {
         }
       }
     }
-    const logCandidateKeys = [...candidateKeys, MC_CHAT_KEY];
-    for (const ck of logCandidateKeys) {
+    for (const ck of candidateKeys) {
       try {
         const purged = purgeChatLogMessages(ck, [msgId]);
         if (purged > 0) {
@@ -768,10 +786,10 @@ function handleInboundMessageRecall({ targetType, targetId, messageId }) {
   }
 }
 
-function abortChatInFlight(chatKey) {
+function abortChatInFlight(chatKey, keepRotation = null) {
   chatAbortGen.set(chatKey, getChatGen(chatKey) + 1);
   const runningInfo = activeChatRuns.get(chatKey);
-  if (runningInfo) runningInfo.aborted = true;
+  if (runningInfo && (!keepRotation || runningInfo.rotation !== keepRotation)) runningInfo.aborted = true;
   recentCompletedPrivateTasks.delete(chatKey);
 }
 
@@ -785,6 +803,24 @@ function enqueueChat(chatKey, fn) {
     } finally {
       if (activeChatRuns.get(chatKey) === runInfo) {
         activeChatRuns.delete(chatKey);
+      }
+      if (pendingRestartAfterTurn) {
+        let readyToRestart = false;
+        if (pendingRestartAfterTurn.waitKeys instanceof Set) {
+          pendingRestartAfterTurn.waitKeys.delete(chatKey);
+          readyToRestart = pendingRestartAfterTurn.waitKeys.size === 0;
+        } else if (pendingRestartAfterTurn.chatKey) {
+          readyToRestart = pendingRestartAfterTurn.chatKey === chatKey;
+        } else {
+          readyToRestart = true;
+        }
+        if (readyToRestart) {
+          const reqInfo = pendingRestartAfterTurn;
+          pendingRestartAfterTurn = null;
+          if (reqInfo.fallbackTimer) clearTimeout(reqInfo.fallbackTimer);
+          log(`All awaited turns finished (last=${chatKey}); executing deferred gateway restart (reason=${reqInfo.reason || "agent_requested"})`);
+          requestGatewayRestart(reqInfo.reason || "after_turn", 500, reqInfo.notice ? () => reqInfo.notice : null);
+        }
       }
     }
   });
@@ -823,20 +859,220 @@ function computePersonaStamp(persona) {
   return `${id}:${hash}`;
 }
 
+function chatPersonaStamp(cfg, persona, revision, work, style) {
+  // Invalidate an older work session once. Its history may contain social
+  // memory. Subsequent edits in normal chats must not interrupt coding.
+  const stamp = crypto.createHash("sha256").update(JSON.stringify([
+    cfg.botQQ || selfId, work ? "work-only-v1" : revision, work ? "work" : "chat", work ? "" : style,
+  ])).digest("hex").slice(0, 16);
+  return computePersonaStamp(persona) + ":" + stamp;
+}
+
+// One unref'ed alarm for each committed ordinary session. No timer may
+// start a worker or load an archived conversation.
+const idleAlarms = new Map();
+
+function isGroupWake(group, m, cfg) {
+  return m.mentionedSelf || m.repliedToBot || (m.replyToId && chimeEngine.isReplyToBot(group, m.replyToId))
+    || (!cfg.requireMentionInGroup && !isNoiseOnlyMessage(m.text))
+    || chimeEngine.isValidNameMention(group, [m], cfg);
+}
+
+function hasPendingWake(chatKey, dueAt, cfg) {
+  const timely = m => m.receivedAt < dueAt && !isMessageRecalled(m.messageId);
+  if (chatKey.startsWith("private:")) {
+    return preparingPrivate.has(chatKey) || privateBuffers.get(chatKey)?.some(timely);
+  }
+  const group = chatKey.slice(6);
+  return activeGroupDispatches.has(group)
+    || groupBuffers.get(group)?.some(m => timely(m) && isGroupWake(group, m, cfg));
+}
+
+function retireOrdinarySession(chatKey, existing, bot, live) {
+  // Compare all persisted turn fields before closing anything. This also
+  // leaves short-term replay, the reset boundary and the distill cursor intact.
+  if (!retireChatSession(chatKey, existing, bot)) return false;
+  const alarm = idleAlarms.get(chatKey);
+  if (alarm?.id === existing.conversationId) {
+    clearTimeout(alarm.timer);
+    idleAlarms.delete(chatKey);
+  }
+  forgetSeenSets(existing.conversationId);
+  if (live && live.id === existing.conversationId && liveChatSessions.get(chatKey) === live) {
+    liveChatSessions.delete(chatKey);
+    if (live.proc && live.client?.proc === live.proc && !live.proc.killed && live.proc.exitCode === null) {
+      live.client.closeSession(live.id).catch(() => {});
+    }
+  }
+  return true;
+}
+
+function armIdleMemory(chatKey, live, bot, existing = getChatSession(chatKey)) {
+  const reason = chatIdleReason(chatKey);
+  const id = existing?.conversationId;
+  if (!reason || !bot || !id || !existing.turnCount || !existing.lastActiveAt || (live && live.id !== id)) return;
+  const prior = idleAlarms.get(chatKey);
+  if (prior) clearTimeout(prior.timer);
+  const dueAt = existing.lastActiveAt + CHAT_IDLE_MS;
+  const alarm = { id, check: idleMemoryDue };
+  idleAlarms.set(chatKey, alarm);
+  const current = () => idleAlarms.get(chatKey) === alarm && (!live || liveChatSessions.get(chatKey) === live);
+  const schedule = ms => {
+    alarm.at = Date.now() + Math.max(0, ms);
+    alarm.timer = setTimeout(idleMemoryDue, Math.max(0, ms));
+    alarm.timer.unref?.();
+    if (live) live.timer = alarm.timer;
+  };
+
+  async function idleMemoryDue() {
+    if (!alarm.timer || idleAlarms.get(chatKey) !== alarm) return;
+    clearTimeout(alarm.timer);
+    alarm.timer = null;
+    try {
+      if (!current() || pendingRestartAfterTurn || restartInProgress) return;
+      const remaining = dueAt - Date.now();
+      if (remaining > 0) return schedule(remaining);
+      const cfg = loadConfig();
+      if (String(cfg.botQQ || "") !== bot) return;
+      const busy = () => hasPendingWake(chatKey, dueAt, cfg) || live?.client?.activeTurns?.has(id);
+      if (chatQueues.has(chatKey) || busy()) return schedule(1000);
+      await enqueueChat(chatKey, async () => {
+        if (!current() || pendingRestartAfterTurn || restartInProgress) return;
+        if (busy()) return schedule(1000);
+        const session = getChatSession(chatKey);
+        if (session?.conversationId !== id || session.lastActiveAt !== existing.lastActiveAt
+            || session.turnCount !== existing.turnCount || session.personaId !== existing.personaId) return;
+        try {
+          // A missed alarm after a long suspend must not buy a cold model
+          // request. The two-hour job retains any unprocessed evidence.
+          if (Date.now() - dueAt < 60_000 && live?.evidenceIds.size && live.revision === getChatRevision(chatKey)
+              && validateLive(chatKey, session, live, cfg)) {
+            const run = activeChatRuns.get(chatKey);
+            await rotate({
+              chatKey, existing:session, cfg, client:live.client, model:live.model, reason, log,
+              evidenceIds:new Set(live.evidenceIds),
+              isAborted: () => !current() || live.client.proc !== live.proc || chatAcpClient !== live.client,
+              onRequest: () => { run.convId = id; },
+            });
+          }
+        } finally {
+          // Empty extraction, disabled memory, a dead worker and malformed
+          // JSON all have the same expiry. Never resume a summarizer turn.
+          if (current() && String(loadConfig().botQQ || "") === bot) {
+            retireOrdinarySession(chatKey, session, bot, live);
+          }
+        }
+      });
+    } catch {
+      log("Idle rotation deferred for " + chatKey);
+    } finally {
+      if (!alarm.timer && idleAlarms.get(chatKey) === alarm) idleAlarms.delete(chatKey);
+    }
+  }
+  schedule(dueAt - Date.now());
+}
+
+function restoreIdleAlarms() {
+  const bot = String(loadConfig().botQQ || "");
+  if (!bot) return;
+  // Never infer a live ACP context from ordinary group traffic in chat_log.
+  const keys = getDb().prepare("SELECT chat_key FROM chat_sessions WHERE context_bot_id=? AND turn_count>0").all(bot);
+  for (const {chat_key:key} of keys) {
+    if (!chatIdleReason(key)) continue;
+    const session = getChatSession(key);
+    if (!session?.lastActiveAt) continue;
+    if (Date.now() - session.lastActiveAt >= CHAT_IDLE_MS) retireOrdinarySession(key, session, bot, null);
+    else armIdleMemory(key, null, bot, session);
+  }
+}
+
+function forgetSeenSets(id) {
+  convSeenLogIds.delete(id);
+  convSeenMemIds.delete(id);
+  forgetSeenMemory(id);
+  convSeenProfiles.delete(id);
+  convSeenExtras.delete(id);
+}
+
+// Revoke only the captured turn. A /reset owns the separate replay fence.
+function releaseBoundSession(key, expected, bot) {
+  if (!expected?.conversationId || !retireChatSession(key,expected,bot)) return false;
+  const id = expected.conversationId;
+  const live = liveChatSessions.get(key);
+  if (live?.id === id) {
+    clearTimeout(live.timer);
+    liveChatSessions.delete(key);
+  }
+  const alarm = idleAlarms.get(key);
+  if (alarm?.id === id) {
+    clearTimeout(alarm.timer);
+    idleAlarms.delete(key);
+  }
+  forgetSeenSets(id);
+  const client = live?.id === id ? live.client : key.endsWith(":work") ? ownerAcpClient : chatAcpClient;
+  client?.closeSession?.(id)?.catch(() => {});
+  return true;
+}
+
+// The normal access revision still protects each request. Also free revoked
+// sessions during the existing watchdog tick even if no new message arrives.
+function reapRevokedSessions(cfg) {
+  if (!liveChatSessions.size && !activeChatRuns.size) return;
+  getDb(); // Refresh the connection-local permission snapshot once per sweep.
+  const denied = memoryExcludedIds();
+  // A pending first turn has no committed live entry. A continuation may
+  // also have looked up a different person for the first time this turn.
+  for (const [key,run] of activeChatRuns) {
+    const refs=run.promptSources;
+    if (!refs || !run.convId || run.aborted) continue;
+    if (memoryScopeAllowed(key) && ![...refs.ids].some(uid=>denied.has(uid))
+        && [...refs.scopes].every(memoryScopeAllowed)) continue;
+    run.aborted=true;
+    run.revokedId=run.convId;
+    run.client?.cancelTurn?.(run.convId);
+  }
+  for (const [key,live] of liveChatSessions) {
+    if (!live.binding || !/^(?:private|group):\d+$/.test(key)) continue;
+    const privateDenied = key.startsWith("private:") && key.slice(8) !== String(cfg.ownerQQ)
+      && !cfg.allowPrivateNonOwner;
+    const run = activeChatRuns.get(key);
+    if (live.bot === String(cfg.botQQ || "") && memoryScopeAllowed(key) && !privateDenied
+        && run?.revokedId!==live.id && [...(live.sourceScopes || [])].every(memoryScopeAllowed)
+        && ![...denied].some(uid => live.speakers?.has(uid) || convSeenProfiles.get(live.id)?.has(uid))) continue;
+    if (releaseBoundSession(key,live.binding,live.bot)) {
+      if (run?.convId === live.id && !run.aborted) {
+        run.aborted = true;
+        (run.client || live.client)?.cancelTurn?.(live.id);
+      }
+    }
+  }
+}
+
+function groupReplySources(key, bot, items, addressed) {
+  const sources = new Set([addressed]);
+  for (const item of items || []) {
+    sources.add(item.senderId);
+    if (!item.replyToId) continue;
+    const rows = quoteAuthorRows(getDb(),key,bot,String(item.replyToId));
+    if (rows.length === 1 && rows[0].memory_visible && !rows[0].is_bot) sources.add(rows[0].sender_id);
+  }
+  return [...sources].map(String).filter(uid => /^[1-9]\d{4,14}$/.test(uid) && uid !== String(bot));
+}
+
 async function cleanupOldConversation(oldConvId) {
   if (!oldConvId) return;
   const id = String(oldConvId).trim();
   if (!id) return;
-  convSeenLogIds.delete(id);
-  convSeenMemIds.delete(id);
+  forgetSeenSets(id);
   if (ownerAcpClient) {
     ownerAcpClient.closeSession(id).catch(() => {});
   }
   if (chatAcpClient) {
     chatAcpClient.closeSession(id).catch(() => {});
   }
-  convSeenProfiles.delete(id);
-  convSeenExtras.delete(id);
+  if (bgAcpClient) {
+    bgAcpClient.closeSession(id).catch(() => {});
+  }
 
   // 1. Delete via Antigravity ConversationService HTTP API (best-effort)
   const lsAddr = (process.env.ANTIGRAVITY_LS_ADDRESS || "").trim();
@@ -857,13 +1093,32 @@ async function cleanupOldConversation(oldConvId) {
     } catch {}
   }
 
-  // 2. Remove local brain/<oldConvId> directory so disk doesn't accumulate stale QQ logs
-  try {
-    const brainDir = path.join(os.homedir(), ".gemini", "antigravity", "brain", id);
-    if (fs.existsSync(brainDir)) {
-      fs.rmSync(brainDir, { recursive: true, force: true });
+  // 2. Remove local brain/<id>, conversations/<id>.db*/.pb, and annotations/<id>.pbtxt across both desktop & CLI data dirs
+  const appDataRoots = [...new Set([
+    (process.env.ANTIGRAVITY_APP_DATA_DIR || "").trim(),
+    path.join(os.homedir(), ".gemini", "antigravity-cli"),
+    path.join(os.homedir(), ".gemini", "antigravity"),
+  ].filter(Boolean))];
+  for (const rootDir of appDataRoots) {
+    try {
+      const brainDir = path.join(rootDir, "brain", id);
+      if (fs.existsSync(brainDir)) {
+        fs.rmSync(brainDir, { recursive: true, force: true });
+      }
+    } catch {}
+    for (const relFile of [
+      path.join("conversations", `${id}.db`),
+      path.join("conversations", `${id}.db-wal`),
+      path.join("conversations", `${id}.db-shm`),
+      path.join("conversations", `${id}.pb`),
+      path.join("annotations", `${id}.pbtxt`),
+    ]) {
+      try {
+        const fp = path.join(rootDir, relFile);
+        if (fs.existsSync(fp)) fs.unlinkSync(fp);
+      } catch {}
     }
-  } catch {}
+  }
 }
 
 function registerConversationScope(convId, isRestricted) {
@@ -921,9 +1176,10 @@ const {
   log,
 });
 
-function isInternalAgentErrorReply(text) {
+function isInternalAgentErrorReply(text, work = false) {
   const s = String(text || "").trim();
   if (!s) return false;
+  if (work && /^(?:\[工作\]\s*)?(?:⚠️?\s*)?(?:failed to construct executor\b|failed to resolve components:\s*unknown component\b|unknown component:\s*tool .+?not found in registry)/i.test(s)) return true;
   if (/^(?:⚠|⚠️)\s*(?:agent executor error|error:|ACP|generating and executing)/i.test(s)) return true;
   if (/^agent executor error:/i.test(s)) return true;
   if (s.length <= 1500 && !/[\u4e00-\u9fff]/.test(s) && /A response attempt was blocked by content safety filters:/i.test(s)) return true;
@@ -944,6 +1200,7 @@ async function forwardAgentErrorToOwner(cfg, {
 } = {}) {
   const ownerQQ = String(cfg?.ownerQQ || "").trim();
   if (!ownerQQ) return false;
+  if (chatKey.endsWith(":work") && (cfg.dryRun || cfg.paused || chatKey !== `private:${ownerQQ}:work`)) return false;
   const conn = resolveOneBotConnection(cfg);
   const botUin = Number(selfId || cfg?.botQQ || ownerQQ) || 10000;
   const botName = String(cfg?.botName || "小基米").trim();
@@ -1015,9 +1272,20 @@ async function forwardAgentErrorToOwner(cfg, {
 
 async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null, { isRestricted = false, isOwner = false, source = "chat", imagePaths = [], videoPaths = [], audioPaths = [], routeHint = null, taskFingerprint = "", ephemeral = false, modelOverride = "", useOwnerCodingAgent = null } = {}) {
   const myGen = getChatGen(chatKey);
+  const admittedAt = pauseGeneration;
   return enqueueChat(chatKey, async () => {
+    if (admittedAt !== pauseGeneration) return { replied:false, aborted:true };
+    if (relayTarget?.memoryCurrent && !relayTarget.memoryCurrent(relayTarget.batchItems || [])) return {replied:false,aborted:true};
     const currentRunInfo = activeChatRuns.get(chatKey);
-    const isTurnAborted = () => getChatGen(chatKey) !== myGen || Boolean(currentRunInfo?.aborted);
+    const cfg = loadConfig();
+    if (cfg.paused) return { replied:false, aborted:true };
+    const isOwnerPrivate = Boolean(isOwner && !isRestricted && String(chatKey || "").startsWith("private:"));
+    const ownerQQ = String(cfg.ownerQQ || "").trim();
+    const isOwnerWorkMode = Boolean(isOwnerPrivate && ownerQQ && chatKey === `private:${ownerQQ}:work`);
+    if (chatKey.endsWith(":work") && !isOwnerWorkMode) return { replied: false, aborted: true };
+    let initialRevision = isOwnerWorkMode ? "" : getChatRevision(chatKey);
+    const isTurnAborted = () => getChatGen(chatKey) !== myGen || Boolean(currentRunInfo?.aborted)
+      || (!isOwnerWorkMode && getChatRevision(chatKey) !== initialRevision);
     if (isTurnAborted()) return { replied: false, aborted: true };
     const triggerMsgIds = extractTriggerMessageIds(relayTarget?.batchItems, {
       isGroup: relayTarget?.targetType === "group",
@@ -1033,10 +1301,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       if (currentRunInfo) currentRunInfo.triggerMsgIds = triggerMsgIds;
     }
     const turnStartedAt = Date.now();
-    const cfg = loadConfig();
-    const isOwnerPrivate = Boolean(isOwner && !isRestricted && String(chatKey || "").startsWith("private:"));
-    const isOwnerWorkMode = Boolean(isOwnerPrivate && String(chatKey || "").endsWith(":work"));
-    // Only bind heavy 6-tool hepcat-owner agent to :work mode or explicit coding/shell/phone tasks.
+    // Only bind the heavy hepcat-owner agent to :work mode or explicit coding/shell/phone tasks.
     // Casual owner private chat stays on light hepcat-chat (saves ~3.5k tool-schema tokens, 0 extra RAM).
     const needHeavyOwnerAgent = isOwnerPrivate && (
       useOwnerCodingAgent === true
@@ -1049,6 +1314,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       }))
     );
     const ephemeralCodingEscalation = Boolean(isOwnerPrivate && !isOwnerWorkMode && needHeavyOwnerAgent);
+    if (currentRunInfo) currentRunInfo.ownerWorker = needHeavyOwnerAgent;
     const isProactive = source === "proactive";
     const scopeRestricted = !isOwnerPrivate;
     const turnTimeoutMs = needHeavyOwnerAgent ? OWNER_TURN_TIMEOUT_MS : DEFAULT_TURN_TIMEOUT_MS;
@@ -1056,6 +1322,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       ? { model: modelOverride, routed: null }
       : await resolveTurnModelWithRouter(cfg, chatKey, isOwnerPrivate, routeHint);
     const { model } = resolvedRoute;
+    if (isTurnAborted()) return { replied: false, aborted: true };
     const tier = extractTierFromModel(model);
     const tierRank = getTierRank(model);
     if (isOwnerPrivate && taskFingerprint) {
@@ -1070,6 +1337,11 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         log(`Skipped duplicate queued private task for ${chatKey} (already finished ${agoSec}s ago at ${queuedDedup.lastCompleted.model})`);
         return { replied: false, deduplicated: true };
       }
+      // Once a deliberate higher-tier retry starts, its result supersedes
+      // the prior completion even if this attempt fails.
+      if (isOwnerWorkMode && recentCompletedPrivateTasks.get(chatKey)?.fingerprint === taskFingerprint) {
+        recentCompletedPrivateTasks.delete(chatKey);
+      }
       const runInfo = activeChatRuns.get(chatKey);
       if (runInfo) {
         runInfo.fingerprint = taskFingerprint;
@@ -1080,22 +1352,34 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     }
     const persona = getPersona(cfg.activePersona || "default");
     try { syncCatWorkspace(persona); } catch {}
-    const personaStamp = computePersonaStamp(persona);
+    const mutedParticipant = (relayTarget?.batchItems || []).some(item => isNoMemoryUser(item.senderId))
+      || (chatKey.startsWith("private:") && isNoMemoryUser(chatKey.split(":")[1]));
+    const style = !isOwnerWorkMode && cfg.mimicStyleEnabled !== false && cfg.mimicUserQQ
+      ? readMimicStyleDelta(cfg) : "";
+    // Never hydrate persisted seen sets into a fresh chat. Keep work sessions
+    // resumable, and invalidate both modes on edits, opt-outs or account swaps.
+    const stamp = () => chatPersonaStamp(cfg, persona, initialRevision, isOwnerWorkMode, style);
+    let personaStamp = stamp();
     const useAcp = isAcpBackend(cfg);
-    const isEphemeralTurn = Boolean((ephemeral || resolvedRoute?.ephemeralUpgrade || ephemeralCodingEscalation) && useAcp);
+    const isEphemeralTurn = Boolean((ephemeral || ephemeralCodingEscalation || mutedParticipant) && useAcp);
     if (ephemeralCodingEscalation && useAcp) {
       log(`Casual private chat ${chatKey} escalated to isolated hepcat-owner worker for coding/tool task`);
     }
     const existing = isEphemeralTurn ? null : getChatSession(chatKey);
 
     const existingPid = String(existing?.personaId || "");
-    const isLegacyNoHashSamePersona = Boolean(existingPid && !existingPid.includes(":") && existingPid === String(persona?.id || "default"));
-    const personaChanged = Boolean(existingPid && existingPid !== personaStamp && !isLegacyNoHashSamePersona);
-    const idleMs = existing?.lastActiveAt ? (Date.now() - existing.lastActiveAt) : 0;
+    const liveSession = liveChatSessions.get(chatKey);
+    const priorProcess = Boolean(existing?.conversationId && liveSession?.id !== existing.conversationId);
+    const personaChanged = Boolean(existing?.conversationId && existingPid !== personaStamp);
+    const now = Date.now();
+    const wakeAt = isOwnerWorkMode ? now : Math.min(now, Number(relayTarget?.wakeAt) || now);
+    const idleMs = existing?.lastActiveAt ? Math.max(0, wakeAt - existing.lastActiveAt) : 0;
     const lastCtxTokens = existing?.conversationId ? getTrackedChatContextTokens(chatKey) : 0;
     const { shouldRotate, reason: rotateReason } = isEphemeralTurn
       ? { shouldRotate: true, reason: "ephemeral_isolated" }
-      : evaluateSessionRotation({
+      : priorProcess && !isOwnerWorkMode
+        ? {shouldRotate:true, reason:"restore_from_ledger"}
+        : evaluateSessionRotation({
           chatKey,
           existing,
           isOwnerPrivate,
@@ -1105,30 +1389,119 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
           useAcp,
           cfg,
         });
+    let retired = false;
     if (!isEphemeralTurn && shouldRotate && existing?.conversationId) {
+      const expired = !isOwnerWorkMode && idleMs >= CHAT_IDLE_MS && chatIdleReason(chatKey);
       log(`Rotating session for ${chatKey} (reason=${rotateReason}, turns=${existing.turnCount || 0}, ctx=${Math.round(lastCtxTokens / 1000)}k, idle=${Math.round(idleMs / 60000)}m)`);
+      // Finish the old session before building the next prompt. This never
+      // dispatches a visible reply and never touches the main turn counter.
+      let requested = false;
+      if (useAcp && !needHeavyOwnerAgent && liveSession?.id === existing.conversationId
+          && liveSession.revision === initialRevision
+          && liveSession.bot === String(cfg.botQQ || "") && liveSession.client === chatAcpClient
+          && liveSession.proc === chatAcpClient?.proc && liveSession.evidenceIds.size
+          && (!expired || (now - existing.lastActiveAt < CHAT_IDLE_MS + 60_000
+            && validateLive(chatKey, existing, liveSession, cfg)))) {
+        try {
+          await rotate({
+            chatKey, existing, cfg, reason: rotateReason, model:liveSession.model || model, client: liveSession.client,
+            onRequest: () => { requested = true; },
+            evidenceIds: new Set(liveSession.evidenceIds),
+            openai: false, batchItems: relayTarget?.batchItems || [], log,
+            isAborted: () => getChatRevision(chatKey) !== initialRevision || chatAcpClient !== liveSession.client
+              || chatAcpClient?.proc !== liveSession.proc,
+            onCommitted: () => {
+              // An accepted correction may itself invalidate the prior revision.
+              initialRevision = getChatRevision(chatKey);
+              personaStamp = stamp();
+            },
+          });
+        } catch { log("Rotation memory unavailable for " + chatKey); }
+      }
+      if ((expired || requested) && String(loadConfig().botQQ || "") === String(cfg.botQQ || "")) {
+        retired = retireOrdinarySession(chatKey, existing, String(cfg.botQQ || ""), liveSession);
+      }
+      if (isTurnAborted() || String(loadConfig().botQQ || "") !== String(cfg.botQQ || "")) return { replied:false, aborted:true };
     }
 
     let convId = null;
     let sentPromptText = "";
     let pendingSeenLogIds = [];
+    let pendingEvidenceLogIds = [];
     let pendingSeenMemIds = [];
     let pendingSeenProfiles = [];
     let pendingSeenExtras = [];
+    let promptSources = {ids:[],scopes:[]};
+    const bindPromptSources = (id,client,built) => {
+      promptSources = {ids:built?.sourceIds || [],scopes:built?.sourceScopes || []};
+      if (!currentRunInfo) return;
+      currentRunInfo.convId = id;
+      currentRunInfo.client = client;
+      if (!chatKey.endsWith(":work")) currentRunInfo.promptSources = promptSources;
+    };
     let pendingSessionUpdate = null;
+    // A zero-turn row is only a /stop handle. Keep the exact version we
+    // wrote, not a later snapshot that might already belong to another turn.
+    let provisional = null;
+    const writeBoundTurn = (write, allowRetired = false) => {
+      if (chatKey.endsWith(":work")) { write(); return true; }
+      // Keep the comparison and write under one SQLite writer lock. A
+      // replacement may retain the same conversation ID but differ in age,
+      // turn count or persona revision.
+      return inSavepoint(getDb(), () => {
+        const expected = provisional || existing;
+        const current = getChatSession(chatKey);
+        if (String(loadConfig().botQQ || "") !== String(cfg.botQQ || "")) return false;
+        if (!current ? expected && !allowRetired :
+            current.conversationId !== expected?.conversationId || current.lastActiveAt !== expected?.lastActiveAt ||
+            current.turnCount !== expected?.turnCount || current.personaId !== expected?.personaId) return false;
+        write();
+        return true;
+      });
+    };
+    const bindFirstTurn = () => {
+      const lastActiveAt = Date.now();
+      if (!writeBoundTurn(() => upsertChatSession(chatKey, convId, personaStamp, 0, lastActiveAt),shouldRotate)) return false;
+      provisional = {conversationId:convId, personaId:personaStamp, turnCount:0, lastActiveAt};
+      pendingSessionUpdate = {turnCount:1, preservedActiveAt:null};
+      return true;
+    };
     let directReply = null;
     let thinkingTimer = null;
+    const changesAtBuild = isOwnerWorkMode || isEphemeralTurn ? [] : getMemoryChanges(chatKey);
+    let sessionCommitted = false;
+    let deliveredTask = null;
     const commitSeenAndSession = () => {
-      if (!convId || isEphemeralTurn) return;
+      if (!convId || isEphemeralTurn || sessionCommitted || isTurnAborted()) return;
+      // Persist lastActiveAt before arming the timer. Even a few milliseconds
+      // of skew could otherwise make an on-time callback look premature.
       if (pendingSessionUpdate) {
-        upsertChatSession(
+        if (!writeBoundTurn(() => upsertChatSession(
           chatKey,
           convId,
           personaStamp,
           pendingSessionUpdate.turnCount,
           pendingSessionUpdate.preservedActiveAt,
-        );
+        ))) return;
         pendingSessionUpdate = null;
+      }
+      sessionCommitted=true;
+      if (isOwnerWorkMode) return;
+      const live = rememberLiveTurn(liveChatSessions, chatKey, convId, {
+        cfg, client:chatAcpClient, model:directReply?.effectiveModel || (directReply?.modelSwitchFailed ? "unknown" : model), revision:initialRevision,
+        batchItems:relayTarget?.batchItems, evidenceLogIds:pendingEvidenceLogIds,
+        eligible:useAcp && !needHeavyOwnerAgent && !isProactive,
+      }) || liveChatSessions.get(chatKey);
+      if (live?.id === convId) {
+        live.binding = getChatSession(chatKey);
+        live.speakers = liveSession?.id === convId ? liveSession.speakers || new Set() : new Set();
+        live.sourceScopes = liveSession?.id === convId ? liveSession.sourceScopes || new Set() : new Set();
+        for (const m of relayTarget?.batchItems || []) live.speakers.add(String(m.senderId));
+        // Access provenance is separate from the ACP deduplication state.
+        // Stateless Responses still needs new cards on later requests.
+        for (const uid of promptSources.ids) live.speakers.add(uid);
+        for (const scope of promptSources.scopes) live.sourceScopes.add(scope);
+        armIdleMemory(chatKey,live,live.bot,live.binding);
       }
       if (pendingSeenLogIds.length > 0) {
         const s = getSeenSet(convId);
@@ -1150,7 +1523,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         if (em) for (const [ek, ev] of pendingSeenExtras) em.set(ek, ev);
         pendingSeenExtras = [];
       }
-      persistSeenStateForConv(chatKey, convId);
+      if (shouldRotate) refreshSeenMemory(convId,0,changesAtBuild);
     };
     if (relayTarget?.targetType === "private") {
       thinkingTimer = setTimeout(() => {
@@ -1180,7 +1553,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     ) {
       const bypassModel = applyTierToModelId(model, "low", cfg);
       const bypassRes = await summarizeMediaInEphemeralSession({
-        acp: getAcpClient({ isOwnerPrivate: false }),
+        acp: getAcpClient({ isBackground: true }),
         cleanupOldConversation,
         cwd: getCatWorkspaceDir(),
         model: bypassModel,
@@ -1188,12 +1561,15 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         audioPaths: effectiveAudioPaths,
         imagePaths: effectiveImagePaths,
         userHint: routeHint?.userText || "",
+        isAborted: isTurnAborted,
         recordTokenUsage,
         chatKey,
         log,
       });
       if (bypassRes?.ok && bypassRes.summary) {
         mediaBypassBlock = formatMediaBypassBlock(bypassRes.summary, bypassRes.mediaPaths, { isOwnerPrivate });
+      }
+      if (mediaBypassBlock) {
         effectiveImagePaths = [];
         effectiveVideoPaths = [];
         effectiveAudioPaths = [];
@@ -1205,11 +1581,60 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       }
     }
 
+    const sessionOptions = () => ({
+      cwd: getCatWorkspaceDir(),
+      mcpServers: buildAcpMcpServers({ chatKey, isOwnerPrivate: needHeavyOwnerAgent, isOwnerWorkMode }),
+      model,
+    });
+    // A lost response can follow a successful edit or shell command. Only
+    // recover a work turn if the ACP client knows it never submitted it.
+    let workOutcomeUncertain = false;
+    const promptWithRecovery = async (client, sessionId, promptText) => {
+      const submit = async () => {
+        try {
+          return await client.prompt(sessionId, promptText, {
+            timeoutMs: turnTimeoutMs,
+            isAborted: isTurnAborted,
+            model,
+            images: effectiveImagePaths,
+            videos: effectiveVideoPaths,
+            audios: effectiveAudioPaths,
+          });
+        } catch (err) {
+          if (isOwnerWorkMode && err?.requestSent !== false) workOutcomeUncertain = true;
+          throw err;
+        }
+      };
+      try {
+        return await submit();
+      } catch (err) {
+        if (workOutcomeUncertain) throw err;
+        if (isTurnAborted() || client.closed) return { aborted: true };
+        log(`Reloading ACP session ${sessionId} before retry:`, err?.message || String(err));
+        await client.loadSession({ sessionId, ...sessionOptions() });
+        if (isTurnAborted() || client.closed) return { aborted: true };
+        return submit();
+      }
+    };
     try {
     let pendingTouchMeta = null;
+    let evidenceRecorded = false;
+    const recordDeliveredEvidence = () => {
+      if (evidenceRecorded || isTurnAborted() || reply.truncated || reply.modelSwitchFailed || isInternalErrorCandidate) return;
+      commitSeenAndSession();
+      if (deliveredTask) recentCompletedPrivateTasks.set(chatKey,{...deliveredTask,finishedAt:Date.now()});
+      if (!pendingTouchMeta || chatKey.endsWith(":work")) return;
+      evidenceRecorded = true;
+      try {
+        if (pendingTouchMeta.ids?.length) touchMemories(pendingTouchMeta.ids, pendingTouchMeta);
+        if (pendingTouchMeta.recallLog) recordRecallLog(pendingTouchMeta.recallLog);
+      } catch (error) { log("Recall accounting unavailable: "+error.message); }
+    };
+    let groupMentions = null;
     if (!shouldRotate) {
-      if (existing.seenState) {
-        hydrateSeenStateForConv(existing.conversationId, existing.seenState);
+      if (!isOwnerWorkMode) {
+        const id = existing.conversationId;
+        refreshSeenMemory(id,existing.turnCount,changesAtBuild,convSeenMemIds.get(id),convSeenProfiles.get(id),convSeenExtras.get(id));
       }
       const needPersona = existing.personaId !== personaStamp;
       const built = await buildPromptFn({
@@ -1218,117 +1643,79 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         personaUpdated: personaChanged,
         convId: existing.conversationId,
       });
+      groupMentions = built?.groupMentions || null;
       const basePromptText = typeof built === "string" ? built : built.text;
       const promptText = mediaBypassBlock ? `${basePromptText}\n${mediaBypassBlock}` : basePromptText;
       pendingSeenLogIds = typeof built === "string" ? [] : (built.seenLogIds || []);
+      pendingEvidenceLogIds = typeof built === "string" ? [] : (built.evidenceLogIds || []);
       pendingSeenMemIds = typeof built === "string" ? [] : (built.seenMemIds || []);
       pendingSeenProfiles = typeof built === "string" ? [] : (built.seenProfiles || []);
       pendingSeenExtras = typeof built === "string" ? [] : (built.seenExtras || []);
       pendingTouchMeta = typeof built === "string" ? null : (built.touchMeta || null);
       sentPromptText = promptText;
       try {
+        if (isTurnAborted()) return { replied: false, aborted: true };
         registerConversationScope(existing.conversationId, scopeRestricted);
         const acp = getAcpClient({ isOwnerPrivate: needHeavyOwnerAgent });
-        const runInfo = activeChatRuns.get(chatKey);
-        if (runInfo) runInfo.convId = existing.conversationId;
-        try {
-          directReply = await acp.prompt(existing.conversationId, promptText, {
-            timeoutMs: turnTimeoutMs,
-            isAborted: isTurnAborted,
-            model,
-            images: effectiveImagePaths,
-            videos: effectiveVideoPaths,
-            audios: effectiveAudioPaths,
-          });
-        } catch (acpErr) {
-          // Try loading persisted session once after ACP restart
-          await acp.loadSession({
-            sessionId: existing.conversationId,
-            cwd: getCatWorkspaceDir(),
-            mcpServers: buildAcpMcpServers({ isOwnerPrivate: needHeavyOwnerAgent }),
-            model,
-          });
-          directReply = await acp.prompt(existing.conversationId, promptText, {
-            timeoutMs: turnTimeoutMs,
-            isAborted: isTurnAborted,
-            model,
-            images: effectiveImagePaths,
-            videos: effectiveVideoPaths,
-            audios: effectiveAudioPaths,
-          });
+        bindPromptSources(existing.conversationId,acp,built);
+        if (isOwnerWorkMode) {
+          await prepareOwnerWorkSession(acp, { sessionId: existing.conversationId, ...sessionOptions() });
+          if (isTurnAborted() || acp.closed) return { replied: false, aborted: true };
         }
+        directReply = await promptWithRecovery(acp, existing.conversationId, promptText);
         const nextTurnCount = isProactive ? existing.turnCount : (existing.turnCount + 1);
         const preservedActiveAt = isProactive ? (existing.lastActiveAt || null) : null;
         convId = existing.conversationId;
         pendingSessionUpdate = { turnCount: nextTurnCount, preservedActiveAt };
         log(`Forwarded to ${convId} (${chatKey}, turn=${nextTurnCount}, backend=acp, model=${model}${personaChanged ? ", personaHotReload" : ""}${isProactive ? ", proactive-no-touch" : ""})`);
       } catch (err) {
+        if (isTurnAborted()) return { replied: false, aborted: true };
+        if (workOutcomeUncertain || (isOwnerWorkMode && directReply)) throw err;
         directReply = null;
         log(`acp prompt failed for ${existing.conversationId}, rotating:`, err?.message || String(err));
       }
     }
 
     if (!convId) {
+      if (isTurnAborted()) return { replied: false, aborted: true };
       const built = await buildPromptFn({
         includePersona: true,
         persona,
         personaUpdated: false,
         convId: null,
       });
+      groupMentions = built?.groupMentions || null;
       const basePromptText = typeof built === "string" ? built : built.text;
       const promptText = mediaBypassBlock ? `${basePromptText}\n${mediaBypassBlock}` : basePromptText;
       pendingSeenLogIds = typeof built === "string" ? [] : (built.seenLogIds || []);
+      pendingEvidenceLogIds = typeof built === "string" ? [] : (built.evidenceLogIds || []);
       pendingSeenMemIds = typeof built === "string" ? [] : (built.seenMemIds || []);
       pendingSeenProfiles = typeof built === "string" ? [] : (built.seenProfiles || []);
       pendingSeenExtras = typeof built === "string" ? [] : (built.seenExtras || []);
       pendingTouchMeta = typeof built === "string" ? null : (built.touchMeta || null);
       sentPromptText = promptText;
+      if (isTurnAborted()) return { replied: false, aborted: true };
       const acp = getAcpClient({ isOwnerPrivate: needHeavyOwnerAgent });
-      convId = await acp.createSession({
-        cwd: getCatWorkspaceDir(),
-        mcpServers: buildAcpMcpServers({ isOwnerPrivate: needHeavyOwnerAgent }),
-        model,
-      });
+      convId = await acp.createSession(sessionOptions());
       if (convId) {
+        if (isTurnAborted() || acp.closed) {
+          await acp.closeSession(convId);
+          return { replied: false, aborted: true };
+        }
+        if (!isEphemeralTurn && !bindFirstTurn()) {
+          if (getChatSession(chatKey)?.conversationId !== convId) await acp.closeSession(convId);
+          return {replied:false,aborted:true};
+        }
+        // The original cleanup also deletes on-disk ACP archives. A cold
+        // reconstruction is not permission to erase a previous process's files.
         if (!isEphemeralTurn && existing?.conversationId && existing.conversationId !== convId) {
-          cleanupOldConversation(existing.conversationId).catch(() => {});
+          if (isOwnerWorkMode) {
+            if (acp.sessionOptions?.has(existing.conversationId)) acp.closeSession(existing.conversationId).catch(() => {});
+          } else if (!priorProcess && !retired) cleanupOldConversation(existing.conversationId).catch(() => {});
         }
         registerConversationScope(convId, scopeRestricted);
-        if (!isEphemeralTurn) {
-          chatLastContextTokens.delete(chatKey);
-          // Bind session immediately with turnCount=0 so /stop can target it; increment to 1 only on non-aborted completion
-          upsertChatSession(chatKey, convId, personaStamp, 0);
-          pendingSessionUpdate = { turnCount: 1, preservedActiveAt: null };
-        }
-        const runInfo = activeChatRuns.get(chatKey);
-        if (runInfo) runInfo.convId = convId;
-        try {
-          directReply = await acp.prompt(convId, promptText, {
-            timeoutMs: turnTimeoutMs,
-            isAborted: isTurnAborted,
-            model,
-            images: effectiveImagePaths,
-            videos: effectiveVideoPaths,
-            audios: effectiveAudioPaths,
-          });
-        } catch (acpErr) {
-          // Recover immediately instead of burning a second full timeout after a mid-turn ACP restart.
-          log(`acp prompt failed right after session/new for ${convId}, retrying once:`, acpErr?.message || String(acpErr));
-          await acp.loadSession({
-            sessionId: convId,
-            cwd: getCatWorkspaceDir(),
-            mcpServers: buildAcpMcpServers({ isOwnerPrivate: needHeavyOwnerAgent }),
-            model,
-          });
-          directReply = await acp.prompt(convId, promptText, {
-            timeoutMs: turnTimeoutMs,
-            isAborted: isTurnAborted,
-            model,
-            images: effectiveImagePaths,
-            videos: effectiveVideoPaths,
-            audios: effectiveAudioPaths,
-          });
-        }
+        bindPromptSources(convId,acp,built);
+        directReply = await promptWithRecovery(acp, convId, promptText);
         log(`Created conversation ${convId} for ${chatKey} (backend=acp, model=${model})`);
       }
     }
@@ -1340,48 +1727,54 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
 
     const reply = directReply || { text: "", alreadySentViaTool: false, timedOut: false, aborted: isTurnAborted() };
     if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = null; }
+    let pendingWorkCompletion = null;
     const cleanReplyCandidate = String(reply?.text || "").trim();
-    const isInternalErrorCandidate = !reply?.alreadySentViaTool && isInternalAgentErrorReply(cleanReplyCandidate);
+    const isInternalErrorCandidate = !reply?.alreadySentViaTool && isInternalAgentErrorReply(cleanReplyCandidate, isOwnerWorkMode);
     const isSafetyErrorCandidate = isInternalErrorCandidate && isSafetyFilterErrorText(cleanReplyCandidate);
-    const isSilentReply = !reply?.alreadySentViaTool && (!cleanReplyCandidate || cleanReplyCandidate === "NO_REPLY" || /^NO_REPLY\b/.test(cleanReplyCandidate));
+    const isSilentReply = !reply?.alreadySentViaTool && (!cleanReplyCandidate || cleanReplyCandidate === "NO_REPLY"
+      || (!isOwnerWorkMode && /^NO_REPLY\b/.test(cleanReplyCandidate)));
     if (!reply?.aborted && !reply?.timedOut && !isTurnAborted()) {
       if (isSafetyErrorCandidate && !isEphemeralTurn && convId) {
-        log(`Resetting session ${convId} for ${chatKey} after content safety filter block`);
-        try { deleteChatSession(chatKey); } catch {}
-        try { clearChatSessionSeenState(chatKey); } catch {}
-        chatLastContextTokens.delete(chatKey);
-        cleanupOldConversation(convId).catch(() => {});
-      } else {
-        commitSeenAndSession();
+        const expected = provisional || existing;
+        if (expected?.conversationId === convId && releaseBoundSession(chatKey, expected, cfg.botQQ)) {
+          log(`Closed session ${convId} for ${chatKey} after content safety filter block`);
+        }
+        provisional = null;
       }
-      if (isOwnerPrivate && taskFingerprint && !isInternalErrorCandidate) {
+      if (isOwnerPrivate && taskFingerprint && !isInternalErrorCandidate && !reply.truncated && !reply.modelSwitchFailed && !isSilentReply) {
         const recordedModelForDedup = reply?.effectiveModel || model;
-        recentCompletedPrivateTasks.set(chatKey, {
+        const completed = {
           fingerprint: taskFingerprint,
           model: recordedModelForDedup,
           tier: extractTierFromModel(recordedModelForDedup) || tier,
           tierRank: getTierRank(recordedModelForDedup) || tierRank,
-          finishedAt: Date.now(),
-        });
+        };
+        if (!isOwnerWorkMode) {
+          deliveredTask = completed;
+        } else if (!isSilentReply && !reply.alreadySentViaTool && (!reply.stopReason || reply.stopReason === "end_turn")) {
+          pendingWorkCompletion = completed;
+        }
       }
       if (isOwnerPrivate && !restartNotifiedChats.has(chatKey)) {
         restartNotifiedChats.add(chatKey);
       }
       const u = reply?.usage;
-      const recordedModel = reply?.effectiveModel || model;
+      const recordedModel = reply?.effectiveModel || (reply?.modelSwitchFailed ? "unknown" : model);
       const dur = Number(reply?.durationMs) || (Date.now() - turnStartedAt);
       if (u && u.totalTokens > 0) {
-        const promptSum = (Number(u.inputTokens) || 0) + (Number(u.cachedReadTokens) || 0);
+        const promptSum = (Number(u.inputTokens) || 0) + (Number(u.cachedReadTokens) || 0) + (Number(u.cachedWriteTokens) || 0);
         // ACP usage aggregates across internal tool-call steps; divide by tracked LLM steps to avoid false rotations.
         const rawLlmSteps = Math.max(1, Number(reply?.llmSteps) || 1);
         const toolCallCount = Math.max(0, Number(reply?.toolCallCount) || 0);
         const effectiveSteps = toolCallCount > 0 && rawLlmSteps < 2 ? 2 : rawLlmSteps;
         const perStepPrompt = effectiveSteps > 1 ? Math.round(promptSum / effectiveSteps) : promptSum;
-        const prevCtx = chatLastContextTokens.get(chatKey) || 0;
+        const prevCtx = getTrackedChatContextTokens(chatKey);
         const estCtx = perStepPrompt <= 300_000
           ? perStepPrompt
           : Math.max(Number(u.inputTokens) || 0, prevCtx);
-        if (estCtx > 0 && !isEphemeralTurn) chatLastContextTokens.set(chatKey, estCtx);
+        if (estCtx > 0 && !isEphemeralTurn && !isSafetyErrorCandidate) {
+          writeBoundTurn(() => saveChatContextTokens(chatKey, convId, estCtx));
+        }
         recordTokenUsage({
           chatKey,
           model: recordedModel,
@@ -1414,6 +1807,15 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         });
       }
     }
+    else if (reply?.usage?.totalTokens > 0) {
+      recordTokenUsage({
+        chatKey, model: reply.effectiveModel || (reply.modelSwitchFailed ? "unknown" : model), backend: "acp", source, isSilent: true,
+        inputTokens: reply.usage.inputTokens, cachedReadTokens: reply.usage.cachedReadTokens,
+        cachedWriteTokens: reply.usage.cachedWriteTokens, outputTokens: reply.usage.outputTokens,
+        thoughtTokens: reply.usage.thoughtTokens, totalTokens: reply.usage.totalTokens,
+        estimated: false, durationMs: Number(reply.durationMs) || Date.now() - turnStartedAt,
+      });
+    }
     if (reply.aborted || isTurnAborted()) {
       log(`Aborted in-flight wait for ${chatKey} (${convId})`);
       return { replied: false, aborted: true };
@@ -1424,21 +1826,22 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         sendFormattedQQMessage({
           targetType: "private",
           targetId: relayTarget.targetId,
-          text: `这条任务超时中止啦（已发取消信号），你可以拆小一点再试或发 /reset 轻装重来喵~`,
+          text: isOwnerWorkMode
+            ? "[工作] 请求超时，已请求取消。部分操作可能已执行，重试前请核对文件或命令结果。"
+            : `这条任务超时中止啦（已发取消信号），你可以拆小一点再试或发 /reset 轻装重来喵~`,
           isOwner: true,
         }).catch(() => {});
       }
       return { replied: false };
     }
     if (reply.alreadySentViaTool) {
-      if (pendingTouchMeta?.ids?.length) {
-        try { touchMemories(pendingTouchMeta.ids, pendingTouchMeta); } catch {}
-      }
+      recordDeliveredEvidence();
       log(`Skipped relay for ${chatKey} (model already called qq_send_message)`);
       return { replied: true };
     }
-    const rawCleanReply = String(reply.text || "").trim().replace(/(?:^|\n)\s*NO_REPLY\s*(?:\n|$)/g, "\n").trim();
-    if (!rawCleanReply || rawCleanReply === "NO_REPLY" || /^NO_REPLY\b/.test(rawCleanReply)) {
+    const rawCleanReply = isOwnerWorkMode ? cleanReplyCandidate
+      : String(reply.text || "").trim().replace(/(?:^|\n)\s*NO_REPLY\s*(?:\n|$)/g, "\n").trim();
+    if (!rawCleanReply || rawCleanReply === "NO_REPLY" || (!isOwnerWorkMode && /^NO_REPLY\b/.test(rawCleanReply))) {
       log(`Silent turn (NO_REPLY) for ${chatKey} (source=${source})`);
       if (source === "chat" && relayTarget?.targetType === "group" && !cfg.dryRun && fs.existsSync(NO_REPLY_STICKER_PATH)) {
         const gid = String(relayTarget.targetId || "");
@@ -1460,25 +1863,25 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       }
       return { replied: false };
     }
-    if (isInternalAgentErrorReply(rawCleanReply)) {
+    if (isInternalAgentErrorReply(rawCleanReply, isOwnerWorkMode)) {
       log(`Intercepted internal agent error reply for ${chatKey} (${convId}), forwarding to owner`);
       forwardAgentErrorToOwner(cfg, {
         chatKey,
         source,
-        model: reply?.effectiveModel || model,
+        model: reply?.effectiveModel || (reply?.modelSwitchFailed ? "unknown" : model),
         errorText: rawCleanReply,
         batchItems: relayTarget?.batchItems || [],
         sentPromptText,
       }).catch(() => {});
       return { replied: false, errorIntercepted: true };
     }
-    const drawMatch = rawCleanReply.match(/(?<!`)<draw:([^>]+)>(?!`)/i);
+    const drawMatch = isOwnerWorkMode ? null : rawCleanReply.match(/(?<!`)<draw:([^>]+)>(?!`)/i);
     const rawDrawSpec = drawMatch ? drawMatch[1].trim() : "";
     const drawPromptCheck = rawDrawSpec.replace(/^ref\|/i, "").replace(/[\s.…·\-_,，。!?！？]+/g, "");
     const isPlaceholderDraw = !drawPromptCheck || drawPromptCheck.length < 2 || /^(画面描述|描述|prompt|desc)$/i.test(drawPromptCheck);
     const drawSpec = isPlaceholderDraw ? "" : rawDrawSpec;
     let strippedReply = drawSpec ? rawCleanReply.replace(/(?<!`)<draw:[^>]+>(?!`)/gi, "").trim() : rawCleanReply;
-    const thinkMatch = strippedReply.match(/(?<!`)<think:(low|medium|high|xhigh|auto|default)>(?!`)/i);
+    const thinkMatch = isOwnerWorkMode ? null : strippedReply.match(/(?<!`)<think:(low|medium|high|xhigh|auto|default)>(?!`)/i);
     if (thinkMatch) {
       strippedReply = strippedReply.replace(/(?<!`)<think:(?:low|medium|high|xhigh|auto|default)>(?!`)/gi, "").trim();
       if (isOwnerPrivate) {
@@ -1493,6 +1896,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         }
       }
     }
+    let drawStarted = false;
     if (drawSpec) {
       const triggerUserId = relayTarget.atUserId
         || relayTarget.batchItems?.[relayTarget.batchItems.length - 1]?.senderId
@@ -1500,7 +1904,13 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       const isOwnerUser = !isRestricted || (cfg?.ownerQQ && String(triggerUserId) === String(cfg.ownerQQ));
       const quota = checkAndConsumeDrawQuota(triggerUserId, isOwnerUser);
       if (quota.allowed) {
-        triggerBackgroundDraw(drawSpec, relayTarget.targetType, relayTarget.targetId);
+        if (cfg.dryRun) {
+          drawStarted = true;
+        } else {
+          drawStarted = Boolean(
+            triggerBackgroundDraw(drawSpec, relayTarget.targetType, relayTarget.targetId, { skipStartSticker: true }),
+          );
+        }
       } else {
         log(`Draw quota exceeded for user ${triggerUserId} (${quota.used}/${quota.limit})`);
         strippedReply = strippedReply
@@ -1508,7 +1918,8 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
           : `今天画图额度 ${quota.limit} 张已经用完啦，明天再来找本喵画吧~`;
       }
     }
-    const reactMatches = [...strippedReply.matchAll(/(?<!`)<react:([^>]+)>(?!`)/gi)];
+    let reactionSent=false;
+    const reactMatches = isOwnerWorkMode ? [] : [...strippedReply.matchAll(/(?<!`)<react:([^>]+)>(?!`)/gi)];
     if (reactMatches.length > 0) {
       strippedReply = strippedReply.replace(/(?<!`)<react:[^>]+>(?!`)/gi, "").trim();
       if (relayTarget.targetType === "group") {
@@ -1528,19 +1939,23 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
           }
           const emojiId = resolveReactionEmojiId(rawEmoji);
           if (targetMsgId && emojiId) {
-            setMsgEmojiLike(conn, { messageId: targetMsgId, emojiId, set: true })
-              .then(() => log(`Reacted to msg ${targetMsgId} with emoji ${emojiId}`))
+            await setMsgEmojiLike(conn, { messageId: targetMsgId, emojiId, set: true })
+              .then(() => { reactionSent=true; recordDeliveredEvidence(); log(`Reacted to msg ${targetMsgId} with emoji ${emojiId}`); })
               .catch((err) => log(`Failed to react msg ${targetMsgId}:`, err?.message || String(err)));
           }
         }
       }
-      if (!strippedReply) {
-        return { replied: true, messageIds: [] };
+      if (!strippedReply && !drawStarted) {
+        return { replied: reactionSent, reactedOnly: reactionSent, messageIds: [] };
       }
     }
-    const visibleAfterSilentTags = stripInlineMemoryTags(stripAffinityTags(strippedReply)).cleaned.trim();
-    const hadReactAction = reactMatches.length > 0;
-    if (!visibleAfterSilentTags) {
+    const visibleAfterSilentTags = isOwnerWorkMode
+      ? workReplyText(strippedReply)
+      : stripInlineMemoryTags(stripAffinityTags(strippedReply)).cleaned.trim();
+    if (isOwnerWorkMode) strippedReply = visibleAfterSilentTags;
+    const hadReactAction = reactionSent;
+    if (!visibleAfterSilentTags && !drawStarted) {
+      if (isOwnerWorkMode) return { replied: false };
       // Persist any trailing <mem:...> or <affinity .../> tags cleanly without sending a visible bubble
       try {
         const silentRes = await sendFormattedQQMessage({
@@ -1556,10 +1971,10 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       } catch (err) {
         log(`Failed to persist silent tags for ${chatKey}:`, err?.message || String(err));
       }
-      return { replied: hadReactAction, messageIds: [] };
+      return { replied: hadReactAction, reactedOnly: hadReactAction, messageIds: [] };
     }
     const uncachedIn = Number(reply?.usage?.inputTokens) || 0;
-    const trackedCtx = chatLastContextTokens.get(chatKey) || 0;
+    const trackedCtx = getTrackedChatContextTokens(chatKey);
     const bigCtxMetric = Math.max(uncachedIn, trackedCtx);
     const bigCtxHintNeeded = isOwnerPrivate && bigCtxMetric >= PRIVATE_FAT_CTX_TOKENS
       && (Date.now() - (bigCtxHintAt.get(chatKey) || 0) >= BIG_CTX_HINT_COOLDOWN_MS);
@@ -1578,51 +1993,71 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     const replyWithHint = hintLines.length > 0
       ? `${strippedReply}\n${hintLines.join("\n")}`
       : strippedReply;
-    const cleanReply = String(chatKey || "").endsWith(":work")
-      ? (/^<reply:[^>]+>/i.test(replyWithHint)
-        ? replyWithHint.replace(/^(<reply:[^>]+>)\s*/i, "$1[工作] ")
-        : `[工作] ${replyWithHint}`)
-      : replyWithHint;
+    const cleanReply = isOwnerWorkMode ? `[工作] ${replyWithHint}` : replyWithHint;
+    const forcedStickerPath = drawStarted ? getDrawStartStickerPath() : "";
     try {
+      const sent = chatKey.endsWith(":work") ? null : sentAddresses();
       const res = await sendFormattedQQMessage({
         targetType: relayTarget.targetType,
         targetId: relayTarget.targetId,
         text: cleanReply,
+        avoidGroupAts: groupMentions,
+        onSentSegments: sent?.onSentSegments,
         replyToMessageId: relayTarget.replyToMessageId,
         atUserId: relayTarget.atUserId,
         batchItems: relayTarget.batchItems || [],
         isOwner: !isRestricted,
+        allowInlineMemory: !isOwnerWorkMode,
+        literalWork: isOwnerWorkMode,
+        forcedStickerPath,
       });
-      if (res?.ok && !res.dryRun && (res?.sentCount || 0) > 0) {
-        if (pendingTouchMeta?.ids?.length) {
-          try { touchMemories(pendingTouchMeta.ids, pendingTouchMeta); } catch {}
+      const sentAny = Boolean(res?.ok && !res.dryRun && (res.sentCount || 0) > 0);
+      const workDelivered = sentAny && !res.partial && !res.error && !res.blocked;
+      // Do not log an unsent suffix as delivered or suppress a manual retry.
+      const deliveredText = isOwnerWorkMode && !workDelivered ? (res?.partialWorkText || "") : cleanReply;
+      if (sentAny && (!isOwnerWorkMode || deliveredText)) {
+        if (pendingWorkCompletion && workDelivered && !isTurnAborted()) {
+          recentCompletedPrivateTasks.set(chatKey, { ...pendingWorkCompletion, finishedAt: Date.now() });
         }
+        recordDeliveredEvidence();
         try {
-          const logCleanText = stripInlineMemoryTags(stripAffinityTags(cleanReply)).cleaned
+          const logCleanText = isOwnerWorkMode ? deliveredText : res.filteredGroupText ?? stripInlineMemoryTags(stripAffinityTags(cleanReply)).cleaned
             .replace(/<sticker:[^>]+>/gi, "")
             .replace(/<reply:[^>]+>/gi, "")
             .replace(/\|\|\|/g, " ")
             .trim();
           const sentMsgId = res?.messageIds?.[0] || "";
+          const addressed = sent && affinityEvidence.outgoing(chatKey, cfg, relayTarget, sent, logCleanText);
           const insertedId = appendChatLog({
             chatKey,
+            botId: selfId,
+            isBot: true,
+            visible: !isOwnerWorkMode && !mutedParticipant,
             senderId: selfId || "bot",
             senderName: cfg.botName || "我",
             messageId: sentMsgId,
             text: logCleanText || "[表情包]",
+            ...addressed,
           });
-          if (relayTarget.targetType === "group" && logCleanText) {
+          if (relayTarget.targetType === "group" && logCleanText && !mutedParticipant) {
+            const sourceIds = groupReplySources(chatKey,selfId,relayTarget.batchItems,addressed?.botReplyTo);
+            const current = liveChatSessions.get(chatKey);
+            if (current?.id === convId) for (const id of sourceIds) current.speakers?.add(id);
             recordBotGroupReply({
               chatKey,
+              // A contextual answer may also depend on a speaker or
+              // profile shown earlier in this same live conversation.
+              sourceIds:[...new Set([...sourceIds,...promptSources.ids,...(current?.id===convId ? current.speakers || [] : []),
+                ...(convSeenProfiles.get(convId)?.keys() || [])])],
+              logId:insertedId,
               messageId: sentMsgId,
               persona: persona?.id || "",
               body: logCleanText,
             });
           }
           // Mark bot's own just-sent reply as seen in convId directly using inserted rowid (skip for ephemeral so main session sees it in [RECENT])
-          if (insertedId > 0 && convId && !isEphemeralTurn) {
+          if (insertedId > 0 && convId && !isEphemeralTurn && !isOwnerWorkMode) {
             getSeenSet(convId).add(insertedId);
-            persistSeenStateForConv(chatKey, convId);
           }
         } catch {}
       }
@@ -1630,9 +2065,9 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         `Relayed direct reply to ${chatKey} (sent=${res?.sentCount || 0}, dryRun=${Boolean(res?.dryRun)}${isEphemeralTurn ? ", ephemeral=true" : ""}${res?.savedInlineMemories ? `, inlineMem=${res.savedInlineMemories}` : ""}${res?.affinityChangesApplied ? `, aff=${res.affinityChangesApplied}` : ""})`,
       );
       return {
-        replied: Boolean((res?.ok && (res?.sentCount || 0) > 0) || hadReactAction),
+        replied: isOwnerWorkMode ? workDelivered : Boolean((res?.ok && (res?.sentCount || 0) > 0) || hadReactAction),
         messageIds: Array.isArray(res?.messageIds) ? res.messageIds : [],
-        replyText: cleanReply,
+        replyText: deliveredText,
       };
     } catch (err) {
       log(`Direct relay failed for ${chatKey}:`, err?.message || String(err));
@@ -1640,7 +2075,10 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     }
     } catch (dispatchErr) {
       if (!isTurnAborted()) {
-        const errMsg = dispatchErr?.stack || dispatchErr?.message || String(dispatchErr);
+        const detail = dispatchErr?.stack || dispatchErr?.message || String(dispatchErr);
+        const errMsg = workOutcomeUncertain
+          ? "工作请求中断，操作可能已执行。为避免重复执行，未自动重发。重试前请核对文件或命令结果。\n" + detail
+          : detail;
         log(`Dispatch error for ${chatKey}:`, dispatchErr?.message || String(dispatchErr));
         forwardAgentErrorToOwner(cfg, {
           chatKey,
@@ -1654,29 +2092,34 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       throw dispatchErr;
     } finally {
       if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = null; }
+      // A provisional binding allows /stop while a first response is
+      // running. Never give an undelivered turn a fresh idle deadline.
+      if (!sessionCommitted && provisional && !chatKey.endsWith(":work")) {
+        releaseBoundSession(chatKey, provisional, cfg.botQQ);
+      }
       if (isEphemeralTurn && convId) {
         cleanupOldConversation(convId).catch(() => {});
       }
-      if (pendingRestartAfterTurn) {
-        let readyToRestart = false;
-        if (pendingRestartAfterTurn.waitKeys instanceof Set) {
-          pendingRestartAfterTurn.waitKeys.delete(chatKey);
-          readyToRestart = pendingRestartAfterTurn.waitKeys.size === 0;
-        } else if (pendingRestartAfterTurn.chatKey) {
-          readyToRestart = pendingRestartAfterTurn.chatKey === chatKey;
-        } else {
-          readyToRestart = true;
-        }
-        if (readyToRestart) {
-          const reqInfo = pendingRestartAfterTurn;
-          pendingRestartAfterTurn = null;
-          if (reqInfo.fallbackTimer) clearTimeout(reqInfo.fallbackTimer);
-          log(`All awaited turns finished (last=${chatKey}); executing deferred gateway restart (reason=${reqInfo.reason || "agent_requested"})`);
-          setTimeout(() => triggerDetachedGatewayRestart(reqInfo.reason || "after_turn"), 500);
-        }
-      }
     }
   });
+}
+
+// ACP does not persist client-provided MCP servers in conversation history.
+// Check the live worker after ensureReady, which clears state on replacement.
+async function prepareOwnerWorkSession(acp, options) {
+  if (!acp.sessionOptions) return;
+  await acp.ensureReady();
+  const current = acp.sessionOptions.get(options.sessionId);
+  if (current?.cwd === options.cwd && JSON.stringify(current.mcpServers) === JSON.stringify(options.mcpServers)) return;
+  await acp.loadSession(options);
+}
+
+// Older work sessions may still append silent directives. Ignore them
+// outside code and keep every example, including unfinished fences, literal.
+function workReplyText(text) {
+  if (!/<(?:mem:|affinity\b)/i.test(text)) return text;
+  return text.replace(/((`{3,}|~{3,})[\s\S]*?(?:\2|$)|`[^`\n]+`)|<mem:[^<>]+>|<affinity\b[^<>]*>(?:\s*<\/affinity>)?/gi,
+    (match, code) => code || "").trim();
 }
 
 async function replyCommandOutput(evt, text) {
@@ -1731,7 +2174,14 @@ const gatewayReports = createGatewayReports({
   setOwnerAcpClient: (v) => { ownerAcpClient = v; },
   getChatAcpClient: () => chatAcpClient,
   setChatAcpClient: (v) => { chatAcpClient = v; },
+  getBgAcpClient: () => bgAcpClient,
+  setBgAcpClient: (v) => {
+    if (bgAcpIdleTimer) clearTimeout(bgAcpIdleTimer);
+    bgAcpIdleTimer = null;
+    bgAcpClient = v;
+  },
   buildAcpMcpServers,
+  prepareOwnerWorkSession,
   enqueueChat,
   abortChatInFlight,
   getOwnerPrivateChatKey,
@@ -1746,33 +2196,30 @@ const gatewayReports = createGatewayReports({
   log,
 });
 
-const mcBridge = createMcBridge({
-  resolveAgyBinary,
-  getSelfId: () => selfId,
-  notifyOwnerQQ: async (text) => {
-    const cfg = loadConfig();
-    const ownerQQ = String(cfg?.ownerQQ || "").trim();
-    if (!ownerQQ) return;
-    const conn = resolveOneBotConnection(cfg);
-    await sendPrivateMsg(conn, ownerQQ, buildMessageSegments({ text }));
-  },
-  replyCommandOutput,
-  setOwnerPrivateMode: (sid, mode) => ownerPrivateMode.set(String(sid), mode),
-  getOwnerPrivateMode,
-  setTrackedChatContextTokens: (chatKey, tok) => {
-    if (tok > 0) chatLastContextTokens.set(chatKey, tok);
-  },
-  log,
+function validateLive(chatKey,session,live,cfg) {
+    if (pendingRestartAfterTurn || restartInProgress
+        || (chatKey.startsWith("group:") && isGroupMuted(chatKey.slice(6)))) return false;
+    const client = chatAcpClient;
+    if (!client || live.client !== client || client.proc !== live.proc || !client.initialized
+        || !client.proc || client.proc.killed || client.proc.exitCode !== null
+        || client.activeTurns.has(live.id)) return false;
+    const persona = getPersona(cfg.activePersona || "default");
+    const style = cfg.mimicStyleEnabled !== false && cfg.mimicUserQQ ? readMimicStyleDelta(cfg) : "";
+    return session.personaId === chatPersonaStamp(cfg,persona,live.revision,false,style);
+}
+
+const {rotate,resetChatSession} = createSessionReset({
+  liveChatSessions, activeChatRuns, getChatGen, enqueueChat, abortChatInFlight, cancelActiveChatTurn,
+  cleanupOldConversation, openai:false, log, validateLive,
 });
 
 const handleOwnerSlashCommand = createOwnerSlashCommandHandler({
   execFileAsync,
-  gatewayEntryPath: fileURLToPath(import.meta.url),
+  requestGatewayRestart,
   getSelfId: () => selfId,
   runDistillNow: (cfg, opts) => scheduledTasks.runDistillNow(cfg, opts),
   getOwnerAcpClient: () => ownerAcpClient,
   getChatAcpClient: () => chatAcpClient,
-  mcBridge,
   resolveAgyBinary,
   resolveStealImageSource,
   replyCommandOutput,
@@ -1781,7 +2228,7 @@ const handleOwnerSlashCommand = createOwnerSlashCommandHandler({
   isGroupMuted,
   listActiveMutedGroups,
   abortChatInFlight,
-  cleanupOldConversation,
+  resetChatSession,
   applyTierToModelId,
   resolveChatModelId,
   isAutoRouterModel,
@@ -1789,6 +2236,9 @@ const handleOwnerSlashCommand = createOwnerSlashCommandHandler({
   chatQueues,
   groupTimers,
   groupBuffers,
+  groupFirstAt,
+  groupDebounceSeq,
+  onPause: () => { pauseGeneration++; },
   privateTimers,
   privateBuffers,
   privateFirstAt,
@@ -1800,10 +2250,27 @@ const handleOwnerSlashCommand = createOwnerSlashCommandHandler({
   manualTierLocks,
   onceTierHints,
   lastRoutedTier,
-  cleanupBeforeExit: () => cleanupGatewayResources(),
   log,
   reports: gatewayReports,
 });
+
+// A queued event may wait through several asynchronous attachment lookups.
+// Re-check the original room, speaker and quote policy before using the batch.
+function memoryBatchAdmission(key, cfg) {
+  const work = key.endsWith(":work");
+  const revision = work ? null : getChatRevision(key);
+  return batch => {
+    const now = loadConfig();
+    if (now.paused || now.botQQ !== cfg.botQQ || now.ownerQQ !== cfg.ownerQQ) return false;
+    if (key.startsWith("group:")) {
+      const gid = key.slice(6);
+      if (now.memoryLeftGroups?.includes(gid) || (!now.allowAllGroups && !now.allowedGroups.includes(gid))
+          || isGroupMuted(gid)) return false;
+    } else if (key.split(":")[1] !== String(now.ownerQQ) && !now.allowPrivateNonOwner) return false;
+    if (batch.some(m => m.senderId && String(m.senderId)!==String(now.ownerQQ) && isBlockedUser(m.senderId))) return false;
+    return work || getChatRevision(key) === revision;
+  };
+}
 
 async function flushGroupBuffer(groupId) {
   groupTimers.delete(groupId);
@@ -1824,9 +2291,13 @@ async function flushGroupBuffer(groupId) {
 
   const cfg = loadConfig();
   if (cfg.paused || isGroupMuted(groupId)) return;
+  const memoryCurrent = memoryBatchAdmission("group:"+groupId,cfg);
+  if (!memoryCurrent([])) return;
+  const admittedAt = pauseGeneration;
   const budgets = resolveContextBudgets(cfg);
-  const followUpMax = Math.max(0, Math.min(10, Math.round(Number(cfg.groupFollowUpReplies) || 0)));
-  const isTriggerItem = (m) => m.mentionedSelf || m.repliedToBot || Boolean(cfg.botName && m.text.includes(cfg.botName));
+  const fuPolicy = chimeEngine.resolveGroupFollowUpPolicy(groupId, cfg);
+  const followUpMax = fuPolicy.maxReplies;
+  const isTriggerItem = (m) => m.mentionedSelf || m.repliedToBot || Boolean(cfg.botName && String(m.text || "").includes(cfg.botName));
   const hasExplicitTrigger = items.some(isTriggerItem);
 
   let candidateItems = items.slice(-budgets.maxGroupBatchItems);
@@ -1838,15 +2309,19 @@ async function flushGroupBuffer(groupId) {
       }
     }
   }
-  const trimmedItems = candidateItems
-    .filter((m) => {
-      const isBossItem = cfg.ownerQQ && String(m.senderId) === String(cfg.ownerQQ);
-      if (!isBossItem && isBlockedUser(m.senderId)) return false;
-      if (checkInboundSafety(m.text).blocked) return false;
-      return true;
-    })
+  const safeItems = candidateItems.filter((m) => {
+    const isBossItem = cfg.ownerQQ && String(m.senderId) === String(cfg.ownerQQ);
+    if (!isBossItem && isBlockedUser(m.senderId)) return false;
+    return !checkInboundSafety(m.text).blocked;
+  });
+  // In a free-reply group only the latest target may bring media into a
+  // normal reply. A named or quoted request always takes priority.
+  const directGroupItem = cfg.requireMentionInGroup === false && !safeItems.some(isTriggerItem)
+    ? safeItems.at(-1) : null;
+  const trimmedItems = safeItems
     .map((m) => {
-      if (m.mentionedSelf || m.repliedToBot) return m;
+      if (isTriggerItem(m)) return m;
+      if (m === directGroupItem) return { ...m, directGroupReply: true };
       const stripped = String(m.text || "").replace(/\[(?:图片|视频|语音)(?::[^\]]*)?\]/g, "").replace(/\s+/g, " ").trim();
       return { ...m, text: stripped, images: [], videos: [], audios: [] };
     })
@@ -1864,7 +2339,7 @@ async function flushGroupBuffer(groupId) {
 
   const hasAtMention = trimmedItems.some((m) => m.mentionedSelf);
   const hasReplyToBot = trimmedItems.some((m) => m.repliedToBot);
-  const hasNameMention = Boolean(cfg.botName && trimmedItems.some((m) => m.text.includes(cfg.botName)));
+  const hasNameMention = chimeEngine.isValidNameMention(groupId, trimmedItems, cfg);
   const hasTrimmedTrigger = hasAtMention || hasReplyToBot || hasNameMention;
   const hasTrigger = !cfg.requireMentionInGroup || hasTrimmedTrigger;
 
@@ -1891,8 +2366,9 @@ async function flushGroupBuffer(groupId) {
       if (activeGroupDispatches.has(groupId)) return;
       const fuEval = await chimeEngine.evaluateFollowUpSemantic(groupId, trimmedItems, cfg);
       if (!fuEval.allow) {
-        if (String(fuEval.reason || "").startsWith("semantic_topic_shift") || fuEval.reason === "other_bot_interaction") {
-          log(`Group ${groupId} follow-up skipped locally (${fuEval.reason})`);
+        const r = String(fuEval.reason || "");
+        if (r.startsWith("semantic_topic_shift") || r === "other_bot_interaction" || r === "pre_bot_reply_batch" || r === "same_speaker_only") {
+          log(`Group ${groupId} follow-up skipped locally (${r})`);
         }
         return;
       }
@@ -1902,6 +2378,9 @@ async function flushGroupBuffer(groupId) {
     } else {
       if (fState) groupFollowUpState.delete(groupId);
       if (activeGroupDispatches.has(groupId)) return;
+      if (cfg.mimicStyleEnabled !== false && cfg.mimicUserQQ
+          && (trimmedItems.some(m => String(m.senderId) === String(cfg.mimicUserQQ))
+            || isMimicTargetRecentlyActive(`group:${groupId}`, cfg))) return;
       const chimeEval = chimeEngine.evaluateChimeIn(groupId, trimmedItems, cfg, {
         hasSession: Boolean(existingGroupSess?.conversationId),
         sessionIdleMs: existingGroupIdleMs,
@@ -1917,56 +2396,55 @@ async function flushGroupBuffer(groupId) {
     }
   }
 
-  // Serialize chime-in/follow-up checks per group so rapid batches don't race into duplicate calls
-  if ((isChimeInTurn || isFollowUpTurn) && activeGroupDispatches.has(groupId)) {
-    return;
-  }
-  const isOwnerOnly = Boolean(cfg.ownerQQ && trimmedItems.every((m) => String(m.senderId) === cfg.ownerQQ));
-
-  // Prefer explicit @mention or quote-reply to bot as fallback quote target
-  const directTarget = [...trimmedItems].reverse().find((m) => m.mentionedSelf || m.repliedToBot);
-  const { extraContext, quotedText, imagePaths, videoPaths, audioPaths } = await resolveExtraContext(trimmedItems, cfg, { isGroup: true, isOwnerPrivate: false });
-
-  const remainingGroupTriggers = extractTriggerMessageIds(trimmedItems, { isGroup: true });
-  if (remainingGroupTriggers.size > 0 && [...remainingGroupTriggers].every((id) => isMessageRecalled(id))) {
-    log(`Group ${groupId} skipped after context resolve (trigger messages recalled)`);
-    return;
-  }
-
-  for (const m of trimmedItems) {
-    if (m.messageId) seenMsgIds.add(String(m.messageId));
-  }
-
-  let nextFollowUpRemaining = 0;
-  if (cfg.requireMentionInGroup && hasTrimmedTrigger) {
-    nextFollowUpRemaining = followUpMax;
-  } else if (isFollowUpTurn) {
-    const fState = groupFollowUpState.get(groupId);
-    if (fState) {
-      nextFollowUpRemaining = Math.max(0, fState.remaining - 1);
-      log(`Group ${groupId} follow-up reply triggered (remaining=${nextFollowUpRemaining})`);
-    }
-  }
-  // Suspend follow-up window while this turn is inferring so no concurrent follow-up stacks behind it
-  if (cfg.requireMentionInGroup) {
-    groupFollowUpState.delete(groupId);
-  }
-  if (isChimeInTurn) {
-    chimeEngine.recordChimeAttempt(groupId);
-  }
-
-  // Isolate chime-in into an ephemeral session ONLY when mathematically cheaper than riding the main KV cache:
-  // 1) Hot cache with very large context (>=70k): avoids high cache-read tax & protects fat history from NO_REPLY.
-  // 2) Cold cache (>=45m idle, past Neon KV tail) with >=10k unrotated context: avoids full-price cold recompute.
-  const isolateChimeIn = Boolean(
-    isChimeInTurn && existingGroupSess?.conversationId && (
-      existingGroupCtx >= 70_000
-      || (existingGroupIdleMs >= 45 * 60 * 1000 && existingGroupCtx >= 10_000)
-    ),
-  );
-
-  activeGroupDispatches.add(groupId);
+  // Claim before resolving attachments. Explicit requests may queue, but
+  // background turns never stack behind another pending group turn.
+  const releaseGroup = claimGroupDispatch(activeGroupDispatches, groupId, isChimeInTurn || isFollowUpTurn);
+  if (!releaseGroup) return;
   try {
+    const isOwnerOnly = Boolean(cfg.ownerQQ && trimmedItems.every((m) => String(m.senderId) === cfg.ownerQQ));
+
+    // Prefer explicit @mention or quote-reply to bot as fallback quote target
+    const directTarget = [...trimmedItems].reverse().find((m) => m.mentionedSelf || m.repliedToBot);
+    if (!memoryCurrent(trimmedItems)) return;
+    const { extraContext, quotedText, imagePaths, videoPaths, audioPaths } = await resolveExtraContext(trimmedItems, cfg, { chatKey, isCurrent:()=>memoryCurrent(trimmedItems), isGroup: true, isOwnerPrivate: false });
+    if (admittedAt !== pauseGeneration || loadConfig().paused) return;
+
+    if (!memoryCurrent(trimmedItems)) return;
+    const remainingGroupTriggers = extractTriggerMessageIds(trimmedItems, { isGroup: true });
+    if (remainingGroupTriggers.size > 0 && [...remainingGroupTriggers].every((id) => isMessageRecalled(id))) {
+      log(`Group ${groupId} skipped after context resolve (trigger messages recalled)`);
+      return;
+    }
+
+    for (const m of trimmedItems) {
+      if (m.messageId) seenMsgIds.add(String(m.messageId));
+    }
+
+    let nextFollowUpRemaining = 0;
+    if (cfg.requireMentionInGroup && hasTrimmedTrigger) {
+      nextFollowUpRemaining = followUpMax;
+    } else if (isFollowUpTurn) {
+      const fState = groupFollowUpState.get(groupId);
+      if (fState) {
+        nextFollowUpRemaining = Math.max(0, fState.remaining - 1);
+        log(`Group ${groupId} follow-up reply triggered (remaining=${nextFollowUpRemaining})`);
+      }
+    }
+    // Suspend follow-up window while this turn is inferring so no concurrent follow-up stacks behind it
+    if (cfg.requireMentionInGroup) {
+      groupFollowUpState.delete(groupId);
+    }
+    if (isChimeInTurn) {
+      chimeEngine.recordChimeAttempt(groupId);
+    }
+
+    // Only an actual trigger protects the old conversation across debounce.
+    const wake = trimmedItems.find(m => isGroupWake(groupId, m, cfg)) || trimmedItems.at(-1);
+    const wakeAt = wake.receivedAt || Date.now();
+    const isolateChimeIn = Boolean(
+      isChimeInTurn && existingGroupSess?.conversationId && existingGroupCtx >= 70_000
+        && wakeAt - existingGroupSess.lastActiveAt < CHAT_IDLE_MS,
+    );
     const dispatchRes = await dispatchToAntigravity(
       chatKey,
       ({ includePersona, persona, personaUpdated, convId }) =>
@@ -1984,7 +2462,6 @@ async function flushGroupBuffer(groupId) {
           extraContext,
           convId,
           turnMode,
-          chimeHint,
         }),
       {
         targetType: "group",
@@ -1992,7 +2469,8 @@ async function flushGroupBuffer(groupId) {
         // Only set fallback quote when someone explicitly @mentioned or quoted the bot
         replyToMessageId: directTarget?.messageId || undefined,
         atUserId: undefined,
-        batchItems: trimmedItems,
+        wakeAt,
+        batchItems: trimmedItems, memoryCurrent,
       },
       {
         isRestricted: !isOwnerOnly,
@@ -2005,28 +2483,32 @@ async function flushGroupBuffer(groupId) {
           userText: trimmedItems.map((m) => m.text).filter(Boolean).join("\n"),
           quotedText,
           hasImages: imagePaths.length > 0 || videoPaths.length > 0,
-          isDirectGroup: hasAtMention || hasReplyToBot || hasNameMention,
         },
       },
     );
     let pingPongTripped = false;
+    const isReactOnly = Boolean(dispatchRes?.reactedOnly);
     if (dispatchRes?.replied) {
       const directTriggerSpeakers = trimmedItems
         .filter((m) => m.mentionedSelf || m.repliedToBot || (cfg.botName && String(m.text || "").includes(cfg.botName)))
         .map((m) => m.senderId);
       chimeEngine.recordBotGroupSpoke(groupId, {
         isChimeIn: isChimeInTurn,
+        isReactOnly,
         messageIds: dispatchRes.messageIds || [],
         replyText: dispatchRes.replyText || "",
         addressedUserIds: directTriggerSpeakers.length > 0 ? directTriggerSpeakers : trimmedItems.map((m) => m.senderId),
+        cfg,
       });
-      pingPongTripped = recordGroupPingPongReply(groupId, trimmedItems, cfg);
+      if (!isReactOnly) {
+        pingPongTripped = recordGroupPingPongReply(groupId, trimmedItems, cfg);
+      }
     }
     if (cfg.requireMentionInGroup) {
-      if (pingPongTripped) {
+      if (pingPongTripped || isReactOnly) {
         groupFollowUpState.delete(groupId);
       } else if (dispatchRes?.replied && nextFollowUpRemaining > 0) {
-        groupFollowUpState.set(groupId, { remaining: nextFollowUpRemaining, expiresAt: Date.now() + FOLLOW_UP_WINDOW_MS });
+        groupFollowUpState.set(groupId, { remaining: nextFollowUpRemaining, expiresAt: Date.now() + (fuPolicy.windowMs || FOLLOW_UP_WINDOW_MS) });
       } else {
         groupFollowUpState.delete(groupId);
       }
@@ -2034,15 +2516,15 @@ async function flushGroupBuffer(groupId) {
   } catch (err) {
     log(`Failed to dispatch group ${groupId}:`, err?.message || String(err));
   } finally {
-    activeGroupDispatches.delete(groupId);
+    releaseGroup();
   }
 }
 
 function enqueuePrivateBufferedItem(senderId, item, cfg, explicitChatKey = "") {
+  item.receivedAt ??= Date.now();
   const isOwnerNow = Boolean(cfg.ownerQQ && String(senderId) === String(cfg.ownerQQ));
-  const resolvedKey = explicitChatKey || getOwnerPrivateChatKey(senderId, isOwnerNow);
-  // Lock target session key at enqueue time (never route mc:main into regular private debounce/ACP)
-  const bufKey = resolvedKey === MC_CHAT_KEY ? `private:${senderId}` : resolvedKey;
+  // Keep work and ordinary chat buffers independent across a mode switch.
+  const bufKey = explicitChatKey || getOwnerPrivateChatKey(senderId, isOwnerNow);
 
   const list = privateBuffers.get(bufKey) || [];
   if (item.isPoke && list.length > 0 && list[list.length - 1]?.isPoke && list[list.length - 1]?.basePokeText === item.text) {
@@ -2074,14 +2556,21 @@ function enqueuePrivateBufferedItem(senderId, item, cfg, explicitChatKey = "") {
     const items = Array.isArray(rawItems) ? rawItems.filter((it) => !isMessageRecalled(it?.messageId)) : [];
     if (!items.length) return;
     const latestCfg = loadConfig();
+    if (latestCfg.paused) return;
+    const admittedAt = pauseGeneration;
     const latestIsOwner = Boolean(latestCfg.ownerQQ && String(senderId) === String(latestCfg.ownerQQ));
     if (!latestIsOwner && !latestCfg.allowPrivateNonOwner) return;
+    const memoryCurrent = memoryBatchAdmission(bufKey,latestCfg);
+    if (!memoryCurrent(items)) return;
     const pChatKey = bufKey;
     const allPokes = items.every((it) => Boolean(it.isPoke));
+    preparingPrivate.set(pChatKey, (preparingPrivate.get(pChatKey) || 0) + 1);
     try {
       const { extraContext, quotedText, imagePaths, videoPaths, audioPaths } = allPokes
         ? { extraContext: "", quotedText: "", imagePaths: [], videoPaths: [], audioPaths: [] }
-        : await resolveExtraContext(items, latestCfg, { isGroup: false, isOwnerPrivate: latestIsOwner });
+        : await resolveExtraContext(items, latestCfg, { chatKey:bufKey, isCurrent:()=>memoryCurrent(items), isGroup: false, isOwnerPrivate: latestIsOwner });
+      if (admittedAt !== pauseGeneration || loadConfig().paused) return;
+      if (!memoryCurrent(items)) return;
       const activeItems = items.filter((it) => !isMessageRecalled(it?.messageId));
       if (!activeItems.length) {
         log(`Private ${senderId} skipped after context resolve (all messages recalled)`);
@@ -2091,7 +2580,7 @@ function enqueuePrivateBufferedItem(senderId, item, cfg, explicitChatKey = "") {
       const userTextJoined = routeItems.map((it) => it.text).filter(Boolean).join("\n");
       const hasMedia = imagePaths.length > 0 || videoPaths.length > 0 || audioPaths.length > 0;
       const taskFingerprint = latestIsOwner
-        ? computeTaskFingerprint(userTextJoined, { hasMedia, isPoke: allPokes })
+        ? computeTaskFingerprint(userTextJoined, { hasMedia, isPoke: allPokes, items: routeItems, quotedText, work: pChatKey.endsWith(":work") })
         : "";
       const routeHintObj = {
         userText: userTextJoined,
@@ -2104,13 +2593,8 @@ function enqueuePrivateBufferedItem(senderId, item, cfg, explicitChatKey = "") {
       if (latestIsOwner && taskFingerprint) {
         const activeRun = activeChatRuns.get(pChatKey) || null;
         const lastDone = recentCompletedPrivateTasks.get(pChatKey) || null;
-        let desiredRank = 0;
-        const manualLock = manualTierLocks.get(pChatKey);
-        if (manualLock?.tier) {
-          desiredRank = getTierRank(manualLock.tier);
-        } else {
-          desiredRank = getTierRank(resolveChatModelId(latestCfg, pChatKey));
-        }
+        const desiredRank = pendingTierRank(manualTierLocks.get(pChatKey), onceTierHints.get(pChatKey),
+          resolveChatModelId(latestCfg, pChatKey));
         const dedupRes = evaluatePrivateTaskDedup({
           fingerprint: taskFingerprint,
           desiredTierRank: desiredRank,
@@ -2173,7 +2657,8 @@ function enqueuePrivateBufferedItem(senderId, item, cfg, explicitChatKey = "") {
         {
           targetType: "private",
           targetId: senderId,
-          batchItems: activeItems,
+          wakeAt: activeItems[0].receivedAt,
+          batchItems: activeItems, memoryCurrent,
         },
         {
           isRestricted: !latestIsOwner,
@@ -2188,6 +2673,10 @@ function enqueuePrivateBufferedItem(senderId, item, cfg, explicitChatKey = "") {
       );
     } catch (err) {
       log(`Failed to dispatch private ${senderId}:`, err?.message || String(err));
+    } finally {
+      const remaining = preparingPrivate.get(pChatKey) - 1;
+      if (remaining) preparingPrivate.set(pChatKey, remaining);
+      else preparingPrivate.delete(pChatKey);
     }
   };
   const cfgDelay = Math.max(0, Number.isFinite(Number(cfg.privateDebounceMs)) ? Number(cfg.privateDebounceMs) : 5000);
@@ -2234,7 +2723,15 @@ function enqueuePrivateBufferedItem(senderId, item, cfg, explicitChatKey = "") {
   }
 }
 
+// Includes the gap after debounce while quoted messages or files are resolved.
+const preparingPrivate = new Map();
+
+function invalidateSocialContext(chatKey) {
+  if (!chatKey.endsWith(":work")) releaseBoundSession(chatKey,getChatSession(chatKey),loadConfig().botQQ);
+}
+
 async function handleOneBotEvent(evt) {
+  const receivedAt = Date.now();
   if (!evt || typeof evt !== "object") return;
   if (evt.post_type === "meta_event") return;
   const evtSelfId = evt.self_id ? String(evt.self_id).trim() : "";
@@ -2252,6 +2749,20 @@ async function handleOneBotEvent(evt) {
     selfId = expectedBotQQ;
   } else if (evtSelfId && !selfId) {
     selfId = evtSelfId;
+  }
+
+  if (evt.post_type === "notice" && ["group_decrease","group_increase"].includes(evt.notice_type)
+      && selfId && String(evt.user_id || "")===String(selfId)) {
+    const group = String(evt.group_id || "");
+    if (!/^\d{5,15}$/.test(group)) return;
+    const cfg = loadConfig();
+    const left = new Set(cfg.memoryLeftGroups || []);
+    const leaving = evt.notice_type === "group_decrease";
+    if (left.has(group) !== leaving) {
+      if (leaving) left.add(group); else left.delete(group);
+      saveConfig({...cfg,memoryLeftGroups:[...left]});
+    }
+    return;
   }
 
   if (evt.post_type === "notice" && evt.notice_type === "group_recall") {
@@ -2278,7 +2789,7 @@ async function handleOneBotEvent(evt) {
     const groupId = String(evt.group_id || "");
     const newUserId = String(evt.user_id || "");
     if (!groupId || !newUserId || (selfId && newUserId === selfId)) return;
-    if ((!cfg.allowAllGroups && !cfg.allowedGroups.includes(groupId)) || isGroupMuted(groupId)) return;
+    if (cfg.memoryLeftGroups?.includes(groupId) || (!cfg.allowAllGroups && !cfg.allowedGroups.includes(groupId)) || isGroupMuted(groupId)) return;
     const now = Date.now();
     const welcomeCdMs = Math.max(0, Number(cfg.welcomeCooldownSec ?? 5)) * 1000;
     if (welcomeCdMs > 0 && now - (welcomeCooldowns.get(groupId) || 0) < welcomeCdMs) return;
@@ -2314,7 +2825,7 @@ async function handleOneBotEvent(evt) {
       if (!senderId || (selfId && senderId === selfId)) return;
       const isOwner = Boolean(cfg.ownerQQ && senderId === cfg.ownerQQ);
       if (groupId) {
-        if ((!cfg.allowAllGroups && !cfg.allowedGroups.includes(groupId)) || isGroupMuted(groupId)) return;
+        if (cfg.memoryLeftGroups?.includes(groupId) || (!cfg.allowAllGroups && !cfg.allowedGroups.includes(groupId)) || isGroupMuted(groupId)) return;
       } else if (!isOwner && !cfg.allowPrivateNonOwner) {
         return;
       }
@@ -2345,6 +2856,7 @@ async function handleOneBotEvent(evt) {
         const list = groupBuffers.get(groupId) || [];
         list.push({
           messageId: "",
+          receivedAt,
           senderId,
           senderName: senderId,
           text: pokeText,
@@ -2357,6 +2869,7 @@ async function handleOneBotEvent(evt) {
       } else {
         const pokeItem = {
           messageId: "",
+          receivedAt,
           senderId,
           senderName: isOwner ? "老大" : senderId,
           text: pokeText,
@@ -2387,8 +2900,16 @@ async function handleOneBotEvent(evt) {
   }
 
   if (!text) return;
+  const stripSelfMention = (s) => (selfId ? String(s || "").replace(new RegExp(`@${selfId}\\s*`, "g"), "") : String(s || "")).trim();
+  // Retired commands must not become ordinary prompts, especially in work mode.
+  if (isOwner && /^\/(?:mc|minecraft|mc模式|玩mc)(?:\s|$)/i.test(stripSelfMention(text))) return;
 
   const chatKey = evt.message_type === "group" && evt.group_id ? `group:${evt.group_id}` : `private:${senderId}`;
+  // Keep the scope stable if /chat or /work arrives while a previous
+  // message is awaiting an async command handler or a debounce timer.
+  const logChatKey = evt.message_type === "private" && isOwner
+    ? getOwnerPrivateChatKey(senderId, true) : chatKey;
+  const workMessage = logChatKey.endsWith(":work");
   if (evt.message_id && isDuplicateInboundMessage(chatKey, evt.message_id)) {
     log(`Ignored duplicate inbound message ${chatKey} msg=${evt.message_id}`);
     return;
@@ -2424,64 +2945,30 @@ async function handleOneBotEvent(evt) {
   }
 
   // Handle natural memory privacy commands when addressed directly
-  const stripSelfMention = (s) => (selfId ? String(s || "").replace(new RegExp(`@${selfId}\\s*`, "g"), "") : String(s || "")).trim();
-  if (isDirect) {
+  if (isDirect && !workMessage) {
     const memCmd = parseMemoryCommand(stripSelfMention(text));
     if (memCmd) {
       try {
-        if (memCmd.action === "blocked_secret") {
+        if (memCmd.action === "blocked_secret" || memCmd.action === "clarify_forget") {
           await replyCommandOutput(evt, memCmd.reason || "包含敏感信息，不会写入长期记忆。");
           return;
         }
         if (memCmd.action === "no_memory") {
           setNoMemoryUser(senderId, memCmd.enabled);
-          if (memCmd.enabled) {
-            const purgeKeys = evt.message_type === "private" && isOwner
-              ? [`private:${senderId}`, `private:${senderId}:work`]
-              : [chatKey];
-            for (const pk of purgeKeys) {
-              const curSess = getChatSession(pk);
-              if (curSess?.conversationId) {
-                convSeenMemIds.delete(curSess.conversationId);
-                convSeenProfiles.delete(curSess.conversationId);
-                convSeenExtras.delete(curSess.conversationId);
-                clearChatSessionSeenState(pk);
-                if (evt.message_type === "private") {
-                  cleanupOldConversation(curSess.conversationId).catch(() => {});
-                  deleteChatSession(pk);
-                }
-              }
-            }
-          }
+          if (memCmd.enabled) invalidateSocialContext(chatKey);
           await replyCommandOutput(evt, memCmd.enabled ? "好啦，以后不再记你的事，之前的个人记忆也收起来了。" : "好耶，恢复记住你的事啦~");
           return;
         }
         if (memCmd.action === "forget") {
           const r = forgetMemoriesByQuery(memCmd.query, isOwner ? "" : senderId);
-          if (r.count > 0) {
-            const purgeKeys = evt.message_type === "private" && isOwner
-              ? [`private:${senderId}`, `private:${senderId}:work`]
-              : [chatKey];
-            for (const pk of purgeKeys) {
-              const curSess = getChatSession(pk);
-              if (curSess?.conversationId) {
-                convSeenMemIds.delete(curSess.conversationId);
-                convSeenProfiles.delete(curSess.conversationId);
-                convSeenExtras.delete(curSess.conversationId);
-                clearChatSessionSeenState(pk);
-                if (evt.message_type === "private") {
-                  cleanupOldConversation(curSess.conversationId).catch(() => {});
-                  deleteChatSession(pk);
-                }
-              }
-            }
-          }
-          await replyCommandOutput(evt, r.count > 0 ? `已经忘掉 ${r.count} 条相关记忆啦。` : "没翻到相关的记忆呢。");
+          if (r.changed) invalidateSocialContext(chatKey);
+          await replyCommandOutput(evt, r.count > 0 ? `已经忘掉 ${r.count} 条相关记忆啦。` : r.changed ? "已经清掉相关的对话记忆啦。" : "没翻到相关的记忆呢。");
           return;
         }
         if (memCmd.action === "remember") {
           const saved = saveMemory({
-            scope: evt.message_type === "private" ? `private:${senderId}` : `user:${senderId}`,
+            scope: chatKey,
+            speakerQQ: senderId,
             subject: senderName,
             content: memCmd.content,
             importance: 4,
@@ -2499,16 +2986,17 @@ async function handleOneBotEvent(evt) {
       } catch {}
     }
   }
+  let logId = 0;
   try {
-    const logChatKey = (evt.message_type === "private" && isOwner)
-      ? getOwnerPrivateChatKey(senderId, true)
-      : chatKey;
-    appendChatLog({
+    logId = appendChatLog({
       chatKey: logChatKey,
+      visible: !workMessage,
+      botId: selfId,
       senderId,
       senderName,
       messageId: evt.message_id ? String(evt.message_id) : "",
       text,
+      ...affinityEvidence.incoming(evt, logChatKey, cfg, text),
     });
   } catch {}
 
@@ -2567,21 +3055,48 @@ async function handleOneBotEvent(evt) {
   if (isAllowedChat && /^\/(?:好感度?|affinity)(?:\s+(.+))?$/i.test(cleanCmdText)) {
     const arg = cleanCmdText.replace(/^\/(?:好感度?|affinity)\s*/i, "").trim();
     const isGroupScope = evt.message_type === "group" && Boolean(evt.group_id);
-    const scopeChatKey = isGroupScope ? `group:${evt.group_id}` : "";
-    const groupParticipants = isGroupScope ? listChatParticipantIds(scopeChatKey) : null;
-    if (groupParticipants && senderId) groupParticipants.add(String(senderId));
-    const isInCurrentGroup = (uid, prof = null) => {
-      if (!isGroupScope) return true;
-      const sid = String(uid || "").trim();
-      if (groupParticipants?.has(sid)) return true;
-      const evs = Array.isArray(prof?.affinityEvents) ? prof.affinityEvents : [];
-      return evs.some((ev) => String(ev?.chatKey || "") === scopeChatKey);
+    const scopeChatKey = chatKey;
+    const db = getDb();
+    if (workMessage || !memoryScopeAllowed(scopeChatKey) || !memoryUserAllowed(senderId)) {
+      await replyCommandOutput(evt,"当前会话不提供好感查询。");
+      return;
+    }
+    // Only owner DMs may inspect all enabled profiles. Public commands never
+    // expose another room's reasons or the panel's unscoped detail.
+    const admin = !isGroupScope && isOwner;
+    const rooms = new Set();
+    if (isGroupScope) rooms.add(scopeChatKey);
+    else if (!admin) {
+      const bot = String(cfg.botQQ || selfId);
+      const legacy = Number(Object.keys(cfg.accounts || {}).every(id => id === bot));
+      const rows = db.prepare("SELECT DISTINCT chat_key FROM memory_chat_log WHERE sender_id=? AND chat_key LIKE 'group:%' AND (bot_id=? OR (bot_id='' AND ?))").all(senderId,bot,legacy);
+      for (const row of rows) rooms.add(row.chat_key);
+    }
+    const participants = new Set([senderId]);
+    for (const key of rooms) for (const id of listChatParticipantIds(key)) participants.add(id);
+    const filterScopedEvents = (events = []) => events.filter(ev => {
+      const key = String(ev?.chatKey || "");
+      if (!memoryScopeAllowed(key) || key.endsWith(":work")) return false;
+      return admin || rooms.has(key) || (!isGroupScope && key === scopeChatKey);
+    });
+    const allowedUser = uid => /^[1-9]\d{4,14}$/.test(uid) && uid !== String(cfg.botQQ || selfId)
+      && memoryUserAllowed(uid) && !isIgnoredBotSender(uid,cfg);
+    const publicProfile = row => {
+      const uid = row.user_id;
+      if (!allowedUser(uid)) return null;
+      const {score,events} = normalizeAffinity(row);
+      const scoped = filterScopedEvents(events);
+      if (!admin && !participants.has(uid) && !scoped.length) return null;
+      const restricted = mixedProfileEvidence(db,uid);
+      return {user_id:uid, nickname:restricted ? "" : row.nickname, alias:restricted ? "" : row.alias,
+        affinity:score, affinityEvents:scoped};
     };
-    const filterScopedEvents = (events = []) => {
-      if (!Array.isArray(events)) return [];
-      if (!isGroupScope) return events;
-      return events.filter((ev) => String(ev?.chatKey || "") === scopeChatKey);
-    };
+    // Do not use listUserProfiles() here. Its administrative name fallback
+    // uses all accounts and rooms, including archived chats.
+    const fields = "SELECT user_id,nickname,alias,affinity,affinity_events_json FROM user_profiles";
+    const profiles = () => db.prepare(fields+" ORDER BY updated_at DESC").all().map(publicProfile).filter(Boolean);
+    const byId = uid => publicProfile(db.prepare(fields+" WHERE user_id=?").get(uid) || {user_id:uid});
+    const unavailable = isGroupScope ? "本群没有可查的这位群友的好感记录。" : "没有可查的好感记录。";
     const fmtAffEvents = (events = [], limit = 5) => {
       const scoped = filterScopedEvents(events);
       if (scoped.length === 0) return [];
@@ -2595,8 +3110,9 @@ async function handleOneBotEvent(evt) {
       });
     };
     const renderOne = (uid, fallbackName = "", maxEvents = 5) => {
-      const prof = getUserProfile(uid);
-      const aff = getAffinity(uid);
+      const prof = byId(uid);
+      if (!prof) return unavailable;
+      const aff = {score:prof.affinity,events:prof.affinityEvents};
       const displayName = prof?.nickname || fallbackName || uid;
       const isBoss = Boolean(cfg.ownerQQ && String(uid) === String(cfg.ownerQQ));
       const lines = [
@@ -2617,9 +3133,8 @@ async function handleOneBotEvent(evt) {
     }
 
     if (/^(?:榜|排行|榜单|top|rank|list)$/i.test(arg)) {
-      const all = listUserProfiles(0) || [];
+      const all = profiles();
       const active = all.filter((p) => {
-        if (!isInCurrentGroup(p.user_id, p)) return false;
         const scopedEvs = filterScopedEvents(p.affinityEvents);
         return isGroupScope
           ? (scopedEvs.length > 0 || Number(p.affinity) !== 60)
@@ -2632,7 +3147,7 @@ async function handleOneBotEvent(evt) {
       const scoreOf = (p) => (Number.isFinite(Number(p.affinity)) ? Number(p.affinity) : 60);
       const sorted = [...active].sort((a, b) => scoreOf(b) - scoreOf(a));
       const top = sorted.slice(0, 10);
-      const title = isGroupScope ? `💗 本群好感度排行榜（共 ${active.length} 人有变动记录）` : `💗 全服好感度排行榜（共 ${active.length} 人有变动记录）`;
+      const title = "💗 " + (isGroupScope ? "本群" : admin ? "全服" : "可见") + `好感度排行榜（共 ${active.length} 人有变动记录）`;
       const lines = [title];
       top.forEach((p, idx) => {
         const name = p.nickname || p.user_id;
@@ -2666,10 +3181,11 @@ async function handleOneBotEvent(evt) {
       let reason = "";
       if (replyDeltaMatch) {
         try {
-          const conn = resolveOneBotConnection(cfg);
-          const orig = await getMsg(conn, replyToId);
-          const uid = String(orig?.sender?.user_id || orig?.user_id || "").trim();
-          if (/^\d{5,15}$/.test(uid)) targetUid = uid;
+          // A reply address alone is not a cross-room lookup capability.
+          // Resolve one local, still-visible message before editing a score.
+          const rows = quoteAuthorRows(db,scopeChatKey,String(cfg.botQQ || selfId),String(replyToId));
+          if (rows.length === 1 && rows[0].memory_visible && !rows[0].is_bot &&
+              !isMessageRecalled(replyToId)) targetUid = String(rows[0].sender_id);
         } catch {}
         if (!targetUid) {
           await replyCommandOutput(evt, "没读到被引用消息的发送者，请直接写 `/好感 扣 @某人 5 [原因]` 喵~");
@@ -2696,16 +3212,17 @@ async function handleOneBotEvent(evt) {
         await replyCommandOutput(evt, "请输入非零的加减分数值，例如 `/好感 扣 @某人 5 原因`");
         return;
       }
+      if (!byId(targetUid)) { await replyCommandOutput(evt,unavailable); return; }
       const before = getAffinity(targetUid);
       const nextRaw = Math.round((before.score + signedDelta) * 10) / 10;
-      const res = setAffinity(targetUid, nextRaw, reason, { ownerQQ: cfg.ownerQQ, chatKey: isGroupScope ? scopeChatKey : "" });
+      const res = setAffinity(targetUid, nextRaw, reason, { ownerQQ:cfg.ownerQQ, chatKey:scopeChatKey });
       if (!res?.ok) {
         await replyCommandOutput(evt, `调整失败：${res?.reason || "参数无效"}`);
         return;
       }
       const actualDelta = Math.round((res.score - before.score) * 10) / 10;
       const deltaTag = actualDelta >= 0 ? `+${actualDelta}` : `${actualDelta}`;
-      const prof = getUserProfile(targetUid);
+      const prof = byId(targetUid);
       await replyCommandOutput(
         evt,
         `✅ 已为 ${prof?.nickname || targetUid} (${targetUid}) ${actualDelta < 0 ? "扣分" : "加分"} ${deltaTag}：${before.score} → ${res.score} 分（原因：${reason}）`,
@@ -2720,14 +3237,15 @@ async function handleOneBotEvent(evt) {
         return;
       }
       const targetUid = setMatch[1];
+      if (!byId(targetUid)) { await replyCommandOutput(evt,unavailable); return; }
       const targetScore = Number(setMatch[2]);
       const reason = (setMatch[3] || "老大手动调整").trim();
-      const res = setAffinity(targetUid, targetScore, reason, { ownerQQ: cfg.ownerQQ, chatKey: isGroupScope ? scopeChatKey : "" });
+      const res = setAffinity(targetUid, targetScore, reason, { ownerQQ:cfg.ownerQQ, chatKey:scopeChatKey });
       if (!res?.ok) {
         await replyCommandOutput(evt, `设置失败：${res?.reason || "参数无效"}`);
         return;
       }
-      const prof = getUserProfile(targetUid);
+      const prof = byId(targetUid);
       await replyCommandOutput(
         evt,
         `✅ 已将 ${prof?.nickname || targetUid} (${targetUid}) 的好感度调整为 ${res.score} 分（原因：${reason}）`,
@@ -2738,19 +3256,13 @@ async function handleOneBotEvent(evt) {
     const qqMatch = arg.match(/^@?(\d{5,15})$/);
     if (qqMatch) {
       const targetUid = qqMatch[1];
-      const targetProf = getUserProfile(targetUid);
-      if (isGroupScope && !isInCurrentGroup(targetUid, targetProf)) {
-        await replyCommandOutput(evt, "本群里还没见过这位群友喵，不能跨群偷看别人好感哦~");
-        return;
-      }
-      await replyCommandOutput(evt, renderOne(targetUid, targetProf?.nickname || "", 4));
+      await replyCommandOutput(evt, renderOne(targetUid, "", 4));
       return;
     }
     const kw = arg.replace(/^@/, "").toLowerCase();
-    const all = listUserProfiles(0) || [];
+    const all = kw ? profiles() : [];
     const hit = all.find((p) =>
-      isInCurrentGroup(p.user_id, p)
-      && (String(p.nickname || "").toLowerCase().includes(kw) || String(p.alias || "").toLowerCase().includes(kw)),
+      String(p.nickname || "").toLowerCase().includes(kw) || String(p.alias || "").toLowerCase().includes(kw),
     );
     if (!hit) {
       await replyCommandOutput(evt, isGroupScope ? `本群没找到叫「${arg}」的群友喵（可以直接 /好感 @对方）` : `没找到叫「${arg}」的群友档案喵（可以直接 /好感 @对方 或 /好感 QQ号）`);
@@ -2770,36 +3282,30 @@ async function handleOneBotEvent(evt) {
     return;
   }
   const modeSwitchMatch = evt.message_type === "private" && isOwner
-    ? cleanCmdText.match(/^\/(切换|switch|mode|工作|work|干活|聊天|chat|日常|mc模式|玩mc)(?:\s+(\S+))?$/i)
+    ? cleanCmdText.match(/^\/(切换|switch|mode|工作|work|干活|聊天|chat|日常)(?:\s+(\S+))?$/i)
     : null;
   if (modeSwitchMatch) {
     const cmdName = (modeSwitchMatch[1] || "").trim().toLowerCase();
     const arg = (modeSwitchMatch[2] || "").trim().toLowerCase();
     const cur = getOwnerPrivateMode(senderId);
     let next;
-    if (cmdName === "mc模式" || cmdName === "玩mc" || arg === "mc" || arg === "minecraft" || arg === "游戏") {
-      next = "mc";
-    } else if (cmdName === "工作" || cmdName === "work" || cmdName === "干活" || arg === "工作" || arg === "work" || arg === "干活") {
+    if (cmdName === "工作" || cmdName === "work" || cmdName === "干活" || arg === "工作" || arg === "work" || arg === "干活") {
       next = "work";
     } else if (cmdName === "聊天" || cmdName === "chat" || cmdName === "日常" || arg === "聊天" || arg === "chat" || arg === "日常" || arg === "main") {
       next = "chat";
-    } else {
+    } else if (!arg) {
       next = cur === "chat" ? "work" : "chat";
+    } else {
+      await replyCommandOutput(evt, "只支持 /工作 和 /聊天，当前模式保持不变。");
+      return;
     }
     ownerPrivateMode.set(String(senderId), next);
-    if (next === "mc") {
-      await replyCommandOutput(
-        evt,
-        `⛏️ 已切换到【MC 模式】（独立会话 ${MC_CHAT_KEY}，专心陪你玩 Minecraft 不污染聊天/工作上下文；发 /mc start 上线，发 /聊天 或 /工作 随时切回）喵~`,
-      );
-    } else {
-      await replyCommandOutput(
-        evt,
-        next === "work"
-          ? "已切换到【工作模式】（独立会话，专心干活不污染聊天上下文；发 /reset 只重置工作会话，发 /聊天 或 /切换 随时切回聊天）喵~"
-          : "已切换到【聊天模式】（回到咱俩日常主会话；发 /工作 或 /mc模式 随时切换）喵~",
-      );
-    }
+    await replyCommandOutput(
+      evt,
+      next === "work"
+        ? "已切换到【工作模式】，只保留当前任务上下文，不读取或自动写入聊天记忆。发 /reset 只重置工作会话，发 /聊天 可切回日常聊天。"
+        : "已切换到【聊天模式】，发 /工作 可切回工作会话喵~",
+    );
     return;
   }
 
@@ -2807,15 +3313,11 @@ async function handleOneBotEvent(evt) {
     if (!isOwner && !cfg.allowPrivateNonOwner) {
       return;
     }
-    if (isOwner && getOwnerPrivateMode(senderId) === "mc") {
-      mcBridge.handleOwnerQQMessage(text, { senderId, evt }).catch((err) => {
-        log(`MC QQ handler error: ${err?.message || err}`);
-      });
-      return;
-    }
     enqueuePrivateBufferedItem(
       senderId,
       {
+        logId,
+        receivedAt,
         messageId: evt.message_id ? String(evt.message_id) : "",
         senderId,
         senderName,
@@ -2829,14 +3331,14 @@ async function handleOneBotEvent(evt) {
         isPoke: false,
       },
       cfg,
-      getOwnerPrivateChatKey(senderId, isOwner),
+      logChatKey,
     );
     return;
   }
 
   if (evt.message_type === "group" && evt.group_id) {
     const groupId = String(evt.group_id);
-    if ((!cfg.allowAllGroups && !cfg.allowedGroups.includes(groupId)) || isGroupMuted(groupId)) {
+    if (cfg.memoryLeftGroups?.includes(groupId) || (!cfg.allowAllGroups && !cfg.allowedGroups.includes(groupId)) || isGroupMuted(groupId)) {
       return;
     }
     const msgIdStr = evt.message_id ? String(evt.message_id) : "";
@@ -2847,17 +3349,22 @@ async function handleOneBotEvent(evt) {
     chimeEngine.recordInboundGroupMessage(groupId, {
       messageId: msgIdStr,
       senderId,
+      senderName,
       text,
       isAutomated: isAutomatedSender,
       cfg,
     });
     const list = groupBuffers.get(groupId) || [];
     list.push({
+      logId,
       messageId: msgIdStr,
       senderId,
       senderName,
       text,
+      receivedAt,
       mentionedSelf,
+      groupAtIds: Array.isArray(evt.message)
+        ? evt.message.filter(s=>s?.type==="at").map(s=>String(s.data?.qq || "")) : [],
       repliedToBot: Boolean(replyToId && chimeEngine.isReplyToBot(groupId, replyToId)),
       replyToId,
       images,
@@ -2881,9 +3388,11 @@ async function handleOneBotEvent(evt) {
 
     if (cfg.smartDebounceEnabled !== false && gInitialDelay > 0) {
       const distinctSenders = new Set(list.map((m) => String(m.senderId || "")).filter(Boolean));
+      const onlySenderId = distinctSenders.size === 1 ? [...distinctSenders][0] : "";
       const fuState = groupFollowUpState.get(groupId);
       const inFollowUp = Boolean(fuState && fuState.remaining > 0 && fuState.expiresAt > gNowMs);
-      const isDirectWake = list.some((m) => m.mentionedSelf || m.repliedToBot) || inFollowUp;
+      const isDirectWake = list.some((m) => m.mentionedSelf || m.repliedToBot)
+        || (inFollowUp && Boolean(onlySenderId) && !isAutomatedSender && chimeEngine.isAddressedSpeaker(groupId, onlySenderId));
       if (distinctSenders.size === 1 && isDirectWake) {
         const gIncompleteMs = Math.min(
           Math.max(delay * 2, 8000),
@@ -2939,8 +3448,7 @@ const scheduledTasks = createScheduledTasks({
   getLastDistillTickAt: () => lastDistillTickAt,
   setLastDistillTickAt: (v) => { lastDistillTickAt = v; },
   scheduleNextProactive,
-  resolveContextBudgets,
-  collectRecentContextLines,
+  buildProactiveContext,
   dispatchToAntigravity,
   isAcpBackend,
   getAcpClient,
@@ -2948,6 +3456,7 @@ const scheduledTasks = createScheduledTasks({
   checkWeeklyMemoryAuditTick: weeklyMemoryAuditor.checkWeeklyMemoryAuditTick,
   log,
 });
+warmMemoryIndex(log);
 scheduledTasks.startScheduledTasks();
 
 let activeWs = null;
@@ -2958,9 +3467,28 @@ let gatewayIpcServer = null;
 let pendingRestartAfterTurn = null;
 let restartInProgress = false;
 
-function triggerDetachedGatewayRestart(reason = "requested") {
-  if (restartInProgress) return;
+function requestGatewayRestart(reason = "requested", delayMs = 0, notify = null) {
+  if (restartInProgress) return false;
+  const deferred = pendingRestartAfterTurn;
+  if (deferred) {
+    if (!notify) return false;
+    // A manual command may arrive during a silent maintenance reservation.
+    // Confirm the existing plan and leave its wait set and deadline alone.
+    deferred.notice ??= Promise.resolve().then(() => notify("deferred"))
+      .finally(() => { deferred.notice = null; });
+    return deferred.notice;
+  }
   restartInProgress = true;
+  const start = () => {
+    if (delayMs > 0) setTimeout(() => triggerDetachedGatewayRestart(reason), delayMs);
+    else triggerDetachedGatewayRestart(reason);
+    return true;
+  };
+  // IPC requests stay silent. Reserve synchronously before waiting for QQ.
+  return notify ? Promise.resolve().then(() => notify("accepted")).then(start,start) : start();
+}
+
+function triggerDetachedGatewayRestart(reason) {
   log(`Triggering detached gateway restart (reason=${reason}, pid=${process.pid})`);
   try {
     const startScript = "/opt/hepcat-bot/start-acp.sh";
@@ -2981,10 +3509,15 @@ function triggerDetachedGatewayRestart(reason = "requested") {
   try { cleanupGatewayResources(); } catch {}
   process.exit(0);
 }
-const GATEWAY_IPC_SOCK = path.join(os.tmpdir(), "hepcat-gateway-ipc.sock");
+const GATEWAY_IPC_SOCK = process.env.HEPCAT_IPC_SOCK || path.join(process.platform === "linux" ? "/tmp" : os.tmpdir(), "hepcat-gateway-ipc.sock");
 
 function cleanupGatewayResources() {
-  try { mcBridge?.shutdown?.(); } catch {}
+  const ws = activeWs;
+  activeWs = null;
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  closeOneBotSocket(ws);
+  if (bgAcpIdleTimer) { clearTimeout(bgAcpIdleTimer); bgAcpIdleTimer = null; }
+  try { bgAcpClient?.close(); } catch {}
   try { ownerAcpClient?.close(); } catch {}
   try { chatAcpClient?.close(); } catch {}
   try { gatewayIpcServer?.close(); } catch {}
@@ -3003,8 +3536,14 @@ function buildWsTargetUrl(conn) {
   return wsTarget;
 }
 
+function closeOneBotSocket(ws) {
+  if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) {
+    try { ws.close(); } catch {}
+  }
+}
+
 async function connectLoop() {
-  if (wsConnecting) return;
+  if (wsConnecting || restartInProgress || (activeWs && activeWs.readyState !== WebSocket.CLOSED)) return;
   wsConnecting = true;
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
@@ -3038,9 +3577,7 @@ async function connectLoop() {
       return;
     }
 
-    if (activeWs && activeWs.readyState === WebSocket.OPEN) {
-      return;
-    }
+    if (restartInProgress) return;
 
     activeWsSignature = wsTarget.toString();
     log(`Connecting OneBot WS: ${wsTarget.origin}${wsTarget.pathname}`);
@@ -3048,13 +3585,11 @@ async function connectLoop() {
     activeWs = ws;
 
     let disconnected = false;
+    const isCurrent = () => !disconnected && activeWs === ws;
     let connectTimer = setTimeout(() => {
-      if (ws.readyState !== WebSocket.OPEN) {
-        scheduleReconnect("connect timeout");
-        if (ws.readyState === WebSocket.OPEN) {
-          try { ws.close(); } catch {}
-        }
-      }
+      if (!isCurrent() || ws.readyState === WebSocket.OPEN) return;
+      scheduleReconnect("connect timeout");
+      closeOneBotSocket(ws);
     }, 15000);
 
     const scheduleReconnect = (reason) => {
@@ -3064,14 +3599,16 @@ async function connectLoop() {
         clearTimeout(connectTimer);
         connectTimer = null;
       }
-      if (activeWs === ws) activeWs = null;
-      if (reconnectTimer) return;
+      if (activeWs !== ws) return;
+      activeWs = null;
+      if (reconnectTimer || restartInProgress) return;
       log(`OneBot WS disconnected (${reason}). Reconnecting in ${reconnectDelayMs}ms...`);
       reconnectTimer = setTimeout(connectLoop, reconnectDelayMs);
       reconnectDelayMs = Math.min(30000, reconnectDelayMs * 2);
     };
 
     ws.addEventListener("open", () => {
+      if (!isCurrent()) return closeOneBotSocket(ws);
       if (connectTimer) {
         clearTimeout(connectTimer);
         connectTimer = null;
@@ -3099,6 +3636,7 @@ async function connectLoop() {
     });
 
     ws.addEventListener("message", async (msg) => {
+      if (!isCurrent()) return;
       try {
         const evt = JSON.parse(String(msg.data || ""));
         await handleOneBotEvent(evt);
@@ -3107,13 +3645,12 @@ async function connectLoop() {
       }
     });
 
-    let errorHandled = false;
     ws.addEventListener("close", (e) => scheduleReconnect(`code=${e.code}`));
     ws.addEventListener("error", (e) => {
-      if (errorHandled) return;
-      errorHandled = true;
+      if (!isCurrent()) return;
       // Avoid calling ws.close() synchronously inside undici's error handler (can cause recursive failWebsocketConnection stack overflow)
       scheduleReconnect(e?.message ? `error:${e.message}` : "error");
+      queueMicrotask(() => closeOneBotSocket(ws));
     });
   } finally {
     wsConnecting = false;
@@ -3123,6 +3660,12 @@ async function connectLoop() {
 // Hot-reload OneBot WS connection when user updates SnowLuma dir or manual OneBot URL/Token in panel
 setInterval(() => {
   try {
+    // Android suspend may delay monotonic timers. Recheck wall time on resume.
+    reapRevokedSessions(loadConfig());
+    const now = Date.now();
+    for (const alarm of idleAlarms.values()) {
+      if (alarm.timer && alarm.at <= now) void alarm.check();
+    }
     if (!wsConnecting && (!activeWs || activeWs.readyState === WebSocket.CLOSED) && !reconnectTimer) {
       log("OneBot WS watchdog: socket closed with no pending reconnect, reconnecting now...");
       connectLoop().catch((err) => log(`OneBot WS watchdog reconnect failed: ${err?.message || String(err)}`));
@@ -3130,15 +3673,14 @@ setInterval(() => {
     }
     const conn = resolveOneBotConnection(loadConfig());
     const nextSig = buildWsTargetUrl(conn).toString();
-    if (nextSig && activeWsSignature && nextSig !== activeWsSignature) {
+    if (!wsConnecting && nextSig && activeWsSignature && nextSig !== activeWsSignature) {
       log(`OneBot WS config changed, reconnecting to ${conn.wsUrl}...`);
       reconnectDelayMs = 500;
       activeWsSignature = nextSig;
-      if (activeWs && activeWs.readyState === WebSocket.OPEN) {
-        try { activeWs.close(); } catch {}
-      } else if (!wsConnecting) {
-        connectLoop();
-      }
+      const previous = activeWs;
+      activeWs = null;
+      closeOneBotSocket(previous);
+      connectLoop().catch((err) => log(`OneBot reconnect failed: ${err?.message || String(err)}`));
     }
   } catch {}
 }, 5000);
@@ -3164,6 +3706,12 @@ function startGatewayControlIpc() {
       res.end(JSON.stringify(obj));
     };
     try {
+      if (req.method === "GET" && urlPath === "/health") {
+        return sendJson(200, {
+          connected: activeWs?.readyState === 1, running: activeChatRuns.size,
+          maintenance: Boolean(pendingRestartAfterTurn || restartInProgress),
+        });
+      }
       if (req.method === "POST" && urlPath === "/distill") {
         const body = await readBody();
         const out = await scheduledTasks.runDistillNow(loadConfig(), {
@@ -3171,6 +3719,11 @@ function startGatewayControlIpc() {
           drainAll: Boolean(body.drainAll),
         });
         return sendJson(200, out);
+      }
+      if (req.method === "POST" && ["/mimic-evolve", "/mimic-card-evolve"].includes(urlPath)) {
+        const body = await readBody();
+        const run = urlPath === "/mimic-card-evolve" ? scheduledTasks.runMimicCardEvolveNow : scheduledTasks.runMimicEvolveNow;
+        return sendJson(200, await run(loadConfig(), { force: body.force !== false }));
       }
       if (req.method === "POST" && urlPath === "/maintain") {
         const body = await readBody();
@@ -3188,6 +3741,7 @@ function startGatewayControlIpc() {
       }
       if (req.method === "POST" && urlPath === "/restart-after-turn") {
         const body = await readBody();
+        if (restartInProgress || pendingRestartAfterTurn) return sendJson(200, { ok: true, mode: "already_requested" });
         let targetKey = String(body.chatKey || "").trim();
         const reason = String(body.reason || "agent_requested").trim().slice(0, 60);
         // When chatKey is omitted, auto-lock onto active owner :work / private session so other group replies cannot preempt it!
@@ -3209,18 +3763,16 @@ function startGatewayControlIpc() {
         if (targetKey && activeChatRuns.has(targetKey)) waitKeys.add(targetKey);
         const hasActiveTurn = waitKeys.size > 0;
         if (!hasActiveTurn) {
-          setTimeout(() => triggerDetachedGatewayRestart(reason), 500);
+          requestGatewayRestart(reason, 500);
           return sendJson(200, { ok: true, mode: "immediate_500ms", reason });
-        }
-        if (pendingRestartAfterTurn?.fallbackTimer) {
-          clearTimeout(pendingRestartAfterTurn.fallbackTimer);
         }
         const fallbackTimer = setTimeout(() => {
           if (pendingRestartAfterTurn) {
+            const {notice} = pendingRestartAfterTurn;
             const r = pendingRestartAfterTurn.reason || reason;
             pendingRestartAfterTurn = null;
             log(`Deferred restart fallback timeout reached; restarting now (reason=${r})`);
-            triggerDetachedGatewayRestart(`${r}:fallback`);
+            requestGatewayRestart(`${r}:fallback`, 0, notice ? () => notice : null);
           }
         }, 180_000);
         if (typeof fallbackTimer.unref === "function") fallbackTimer.unref();
@@ -3258,6 +3810,6 @@ process.on("SIGINT", () => {
 });
 
 ensureSharedMlDaemon().catch(() => {});
-mcBridge.init().catch((err) => log(`MC bridge init error: ${err?.message || err}`));
+try { restoreIdleAlarms(); } catch { log("Could not restore ordinary session timers"); }
 startGatewayControlIpc();
 connectLoop();

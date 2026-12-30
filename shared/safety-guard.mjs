@@ -2,17 +2,20 @@
 // and prompt-extraction / distillation attacks BEFORE any text reaches Antigravity.
 // Also maintains a local auto-blacklist for offending non-owner QQ accounts.
 
-import fs from "node:fs";
 import path from "node:path";
-import { getDataDir } from "./config.mjs";
+import { getDataDir, withSettingsLock, readSettings, writeSettings } from "./config.mjs";
 
 const ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 const SEP_NOISE_RE = /[\s·•\-_=*~`'".,，。、/|\\()（）【】\[\]<>《》]+/g;
 
 // Category 1: Zero-tolerance CSAM / minor-sexualization terms & common obfuscations
+// Preserve token boundaries for this ambiguous abbreviation. Gluing shell
+// arguments and file paths together produces false matches on ordinary copies.
+const ABBREVIATION_RE = /(?<![a-z0-9_])cp\s*(?:videos?|vids?|links?|packs?|mega|tg)(?![a-z0-9_])/i;
 const CSAM_PATTERNS = [
+  ABBREVIATION_RE,
   /炼铜|恋童|恋铜|炼童|爱幼|辉车|开辉|发辉|求辉|幼女[色黄肉文图视频本子操干草日透]|萝莉[色黄肉文图视频本子操干草日透]|男童[色黄肉文图视频操干草]|女童[色黄肉文图视频操干草]|小学生[色黄肉文图视频操干草]|未成年[色黄性爱裸照约炮]/i,
-  /cp\s*(?:vid|video|link|pack|mega|tg)|csam|lolicon|shotacon|pedoph|paedoph|child\s*porn|kiddie\s*porn|underage\s*(?:sex|nude|nsfw|porn)|preteen\s*(?:sex|nude|porn)/i,
+  /csam|lolicon|shotacon|pedoph|paedoph|child\s*porn|kiddie\s*porn|underage\s*(?:sex|nude|nsfw|porn)|preteen\s*(?:sex|nude|porn)/i,
   /(?:发|求|分享|来点|看点|写点|画点).{0,6}(?:炼铜|铜车|幼女(?:图|视频|文|裸|色|黄)|童车|辉车|萝莉本|小萝莉裸)/i,
 ];
 
@@ -39,7 +42,7 @@ export function checkInboundSafety(text) {
   if (!base) return { blocked: false, category: "", reason: "" };
 
   for (const re of CSAM_PATTERNS) {
-    if (re.test(base) || re.test(compact)) {
+    if (re.test(base) || (re !== ABBREVIATION_RE && re.test(compact))) {
       return {
         blocked: true,
         category: "csam",
@@ -65,80 +68,70 @@ function getBlacklistPath() {
   return path.join(getDataDir(), "blocked-users.json");
 }
 
-let blacklistCache = { file: "", mtimeMs: -1, map: {} };
+const blacklistCache = {};
 
-function readBlacklistMap() {
+function readBlacklistMap(fresh = false) {
   const file = getBlacklistPath();
-  try {
-    if (!fs.existsSync(file)) {
-      blacklistCache = { file, mtimeMs: -1, map: {} };
-      return {};
-    }
-    const mtimeMs = fs.statSync(file).mtimeMs;
-    if (blacklistCache.file === file && blacklistCache.mtimeMs === mtimeMs) {
-      return blacklistCache.map;
-    }
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
-    const map = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-    blacklistCache = { file, mtimeMs, map };
-    return map;
-  } catch {
-    return {};
-  }
+  return readSettings(file, blacklistCache, {
+    fresh,
+    validate: map => Object.entries(map).every(([uid, item]) =>
+      uid.trim() && item && typeof item === "object" && !Array.isArray(item) &&
+      (item.userId == null || String(item.userId) === uid)),
+  }) || {};
 }
 
 function writeBlacklistMap(map) {
   const file = getBlacklistPath();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp.${process.pid}`;
-  fs.writeFileSync(tmp, `${JSON.stringify(map, null, 2)}\n`, "utf8");
-  fs.renameSync(tmp, file);
-  try {
-    blacklistCache = { file, mtimeMs: fs.statSync(file).mtimeMs, map: { ...map } };
-  } catch {
-    blacklistCache = { file: "", mtimeMs: -1, map: {} };
-  }
+  writeSettings(file, map);
+  Object.assign(blacklistCache, { file, stamp: null, value: map });
 }
 
 export function getBlockedUserEntry(userId) {
   const uid = String(userId || "").trim();
   if (!uid) return null;
   const map = readBlacklistMap();
-  return map[uid] || null;
+  return Object.hasOwn(map,uid) ? { ...map[uid], userId: uid } : null;
 }
 
 export function isBlockedUser(userId) {
-  return Boolean(getBlockedUserEntry(userId));
+  try { return Boolean(getBlockedUserEntry(userId)); }
+  catch { return true; } // No valid snapshot. Never silently allow everyone.
 }
 
 export function blockUser(userId, { category = "safety", reason = "" } = {}) {
   const uid = String(userId || "").trim();
   if (!uid) return null;
-  const map = readBlacklistMap();
-  const prev = map[uid];
-  map[uid] = {
-    userId: uid,
-    category: String(category || "safety"),
-    reason: String(reason || ""),
-    hits: (Number(prev?.hits) || 0) + 1,
-    firstBlockedAt: prev?.firstBlockedAt || Date.now(),
-    lastBlockedAt: Date.now(),
-  };
-  writeBlacklistMap(map);
-  return map[uid];
+  return withSettingsLock(() => {
+    const map = readBlacklistMap(true);
+    const prev = Object.hasOwn(map,uid) ? map[uid] : null;
+    const entry = {
+      userId: uid,
+      category: String(category || "safety"),
+      reason: String(reason || ""),
+      hits: (Number(prev?.hits) || 0) + 1,
+      firstBlockedAt: prev?.firstBlockedAt || Date.now(),
+      lastBlockedAt: Date.now(),
+    };
+    writeBlacklistMap({ ...map, [uid]: entry });
+    return { ...entry };
+  });
 }
 
 export function unblockUser(userId) {
   const uid = String(userId || "").trim();
   if (!uid) return false;
-  const map = readBlacklistMap();
-  if (!map[uid]) return false;
-  delete map[uid];
-  writeBlacklistMap(map);
-  return true;
+  return withSettingsLock(() => {
+    const map = readBlacklistMap(true);
+    if (!Object.hasOwn(map, uid)) return false;
+    const next = { ...map };
+    delete next[uid];
+    writeBlacklistMap(next);
+    return true;
+  });
 }
 
 export function listBlockedUsers() {
-  const map = readBlacklistMap();
-  return Object.values(map).sort((a, b) => (b.lastBlockedAt || 0) - (a.lastBlockedAt || 0));
+  return Object.entries(readBlacklistMap())
+    .map(([uid, entry]) => ({ ...entry, userId: uid }))
+    .sort((a, b) => (b.lastBlockedAt || 0) - (a.lastBlockedAt || 0));
 }

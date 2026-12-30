@@ -5,8 +5,12 @@ Stores credentials in /root/.hepcat-bot/bili/cookies.json (mode 0700 dir, 0600 f
 """
 
 import argparse
+from contextlib import contextmanager
 import hashlib
+import io
 import json
+import stat
+import tempfile
 import os
 import shutil
 import subprocess
@@ -42,8 +46,98 @@ UA = (
 
 
 def ensure_data_dir() -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    DATA_DIR.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if DATA_DIR.is_symlink() or not DATA_DIR.is_dir():
+        raise RuntimeError("登录数据目录无效")
     os.chmod(DATA_DIR, 0o700)
+
+
+def _write_private(dest: Path, payload: bytes) -> os.stat_result:
+    # mkstemp creates a new 0600 file. No credential bytes exist at wider
+    # permissions, even briefly. Publish on the same filesystem.
+    fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=".bilictl-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+            info = os.fstat(f.fileno())
+        os.replace(tmp, dest)
+        return info
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def _write_json(dest: Path, data: Dict[str, Any]) -> None:
+    _write_private(dest, json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def _remove_qr_image(pending: Dict[str, Any]) -> None:
+    # Older state lacks an identity. Never unlink an arbitrary replacement.
+    try:
+        out = Path(pending["image_path"])
+        info = out.lstat()
+        if (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                and [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns] == pending["image_id"]):
+            out.unlink()
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+
+
+@contextmanager
+def _qr_guard():
+    """Serialize local QR publication, logout and login commits, never the HTTP wait."""
+    ensure_data_dir()
+    if os.name == "nt":
+        import msvcrt
+        with (DATA_DIR / ".qr.lock").open("a+b") as f:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fd = os.open(DATA_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+
+def _finish_qr(key: Optional[str] = None) -> bool:
+    with _qr_guard():
+        return _finish_qr_locked(key)
+
+
+def _finish_qr_locked(key: Optional[str] = None) -> bool:
+    try:
+        info = PENDING_QR_FILE.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        pending = json.loads(PENDING_QR_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    except (ValueError, UnicodeError):
+        pending = None
+    if not isinstance(pending, dict):
+        if key is not None:
+            return False
+        pending = {}
+    if key is not None and pending.get("qrcode_key") != key:
+        return False
+    _remove_qr_image(pending)
+    try:
+        current = PENDING_QR_FILE.lstat()
+    except FileNotFoundError:
+        return False
+    if not os.path.samestat(info, current) or info.st_mtime_ns != current.st_mtime_ns:
+        return False
+    PENDING_QR_FILE.unlink(missing_ok=True)
+    return True
 
 
 def load_auth() -> Dict[str, Any]:
@@ -57,10 +151,7 @@ def load_auth() -> Dict[str, Any]:
 
 def save_auth(data: Dict[str, Any]) -> None:
     ensure_data_dir()
-    COOKIE_FILE.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    os.chmod(COOKIE_FILE, 0o600)
+    _write_json(COOKIE_FILE, data)
     # 同步导出 biliup CLI 兼容格式，避免 video upload 解析失败
     cookies = data.get("cookies") or {}
     if cookies.get("SESSDATA"):
@@ -88,10 +179,14 @@ def save_auth(data: Dict[str, Any]) -> None:
             "sso": [],
             "platform": "BiliTV",
         }
-        BILIUP_COOKIE_FILE.write_text(
-            json.dumps(biliup_data, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        os.chmod(BILIUP_COOKIE_FILE, 0o600)
+        try:
+            _write_json(BILIUP_COOKIE_FILE, biliup_data)
+        except BaseException:
+            # An older export must never outlive an account switch.
+            BILIUP_COOKIE_FILE.unlink(missing_ok=True)
+            raise
+    else:
+        BILIUP_COOKIE_FILE.unlink(missing_ok=True)
 
 
 def check_bili_resp(res: Dict[str, Any], action: str) -> Dict[str, Any]:
@@ -158,38 +253,39 @@ def require_auth() -> Dict[str, Any]:
     return auth
 
 
-def generate_qr_png(url: str, out_path: Path) -> None:
+def generate_qr_png(url: str, out_path: Path) -> os.stat_result:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    # 1. Prefer python qrcode if installed
+    # Keep the one-time login URL on this machine. The optional bundled
+    # wheel is pure Python and can be imported directly without installing it.
+    wheel = Path(__file__).resolve().parent / "vendor" / "segno-1.6.6-py3-none-any.whl"
+    if wheel.is_file():
+        if hashlib.sha256(wheel.read_bytes()).hexdigest() != "28c7d081ed0cf935e0411293a465efd4d500704072cdb039778a2ab8736190c7":
+            raise RuntimeError("本地二维码组件校验失败")
+        sys.path.insert(0, str(wheel))
     try:
-        import qrcode  # type: ignore
-
-        img = qrcode.make(url)
-        img.save(str(out_path))
-        return
+        import segno
     except ImportError:
-        pass
+        segno = None
+    finally:
+        if wheel.is_file() and sys.path[0] == str(wheel):
+            sys.path.pop(0)
+    image = io.BytesIO()
+    if segno:
+        segno.make_qr(url).save(image, kind="png", scale=8)
+    else:
+        try:
+            import qrcode
+            qrcode.make(url).save(image, format="PNG")
+        except ImportError:
+            if not shutil.which("qrencode"):
+                raise RuntimeError("需要本地二维码组件 segno、qrcode 或 qrencode") from None
+            image.write(subprocess.run(["qrencode", "-o", "-", "-s", "8"],
+                                       input=url.encode("utf-8"), stdout=subprocess.PIPE, check=True).stdout)
+    return _write_private(out_path, image.getvalue())
 
-    # 2. Try qrencode binary
-    if shutil.which("qrencode"):
-        subprocess.run(
-            ["qrencode", "-o", str(out_path), "-s", "8", url], check=True
-        )
-        return
 
-    # 3. Fallback: api.qrserver.com
-    r = requests.get(
-        "https://api.qrserver.com/v1/create-qr-code/",
-        params={"size": "400x400", "data": url},
-        timeout=15,
-    )
-    r.raise_for_status()
-    out_path.write_bytes(r.content)
-
-
-def _save_login_cookies(s: requests.Session, refresh_token: str) -> None:
+def _save_login_cookies(s: requests.Session, refresh_token: str, extra: Dict[str, str]) -> None:
     cookies = filter_cookies({c.name: c.value for c in s.cookies})
-    extra = fetch_buvid(s)
     cookies.update(extra)
     save_auth(
         {
@@ -200,7 +296,7 @@ def _save_login_cookies(s: requests.Session, refresh_token: str) -> None:
     )
 
 
-def _create_qr(out_path: Path) -> Dict[str, str]:
+def _create_qr(out_path: Path) -> str:
     s = make_session()
     r = s.get(
         "https://passport.bilibili.com/x/passport-login/web/qrcode/generate",
@@ -210,14 +306,19 @@ def _create_qr(out_path: Path) -> Dict[str, str]:
     data = check_bili_resp(r.json(), "获取二维码")
     qr_url = data["url"]
     qr_key = data["qrcode_key"]
-    generate_qr_png(qr_url, out_path)
     ensure_data_dir()
-    PENDING_QR_FILE.write_text(
-        json.dumps({"qrcode_key": qr_key, "url": qr_url, "created_at": int(time.time())}),
-        encoding="utf-8",
-    )
-    os.chmod(PENDING_QR_FILE, 0o600)
-    return {"url": qr_url, "qrcode_key": qr_key}
+    with _qr_guard():
+        _finish_qr_locked()
+        info = generate_qr_png(qr_url, out_path)
+        pending = {"qrcode_key": qr_key, "created_at": int(time.time()),
+                   "image_path": str(out_path.absolute()),
+                   "image_id": [info.st_dev, info.st_ino, info.st_size, out_path.lstat().st_mtime_ns]}
+        try:
+            _write_json(PENDING_QR_FILE, pending)
+        except BaseException:
+            _remove_qr_image(pending)
+            raise
+    return qr_key
 
 
 def _poll_once(qr_key: str) -> Dict[str, Any]:
@@ -230,18 +331,25 @@ def _poll_once(qr_key: str) -> Dict[str, Any]:
     r.raise_for_status()
     data = check_bili_resp(r.json(), "轮询扫码状态")
     code = data.get("code")
-    if code == 0:
-        _save_login_cookies(s, data.get("refresh_token", ""))
-        PENDING_QR_FILE.unlink(missing_ok=True)
+    if code in (0, 86038):
+        extra = fetch_buvid(s) if code == 0 else {}
+        with _qr_guard():
+            if not _finish_qr_locked(qr_key):
+                raise RuntimeError("登录二维码已经被替换或取消")
+            if code == 0:
+                _save_login_cookies(s, data.get("refresh_token", ""), extra)
     return data
 
 
 def cmd_login_start(args: argparse.Namespace) -> None:
     out_path = Path(args.out)
-    qr = _create_qr(out_path)
-    print(f"QR_SAVED: {out_path}")
-    print(f"QR_URL: {qr['url']}")
-    print(f"PENDING_FILE: {PENDING_QR_FILE}")
+    qr_key = _create_qr(out_path)
+    try:
+        print(f"QR_SAVED: {out_path}")
+        print(f"PENDING_FILE: {PENDING_QR_FILE}")
+    except BaseException:
+        _finish_qr(qr_key)
+        raise
 
 
 def cmd_login_poll(args: argparse.Namespace) -> None:
@@ -256,7 +364,6 @@ def cmd_login_poll(args: argparse.Namespace) -> None:
         cmd_status(args)
         return
     if code == 86038:
-        PENDING_QR_FILE.unlink(missing_ok=True)
         print("EXPIRED: 二维码已失效，请重新运行 `bilictl login-start`。", file=sys.stderr)
         sys.exit(2)
     if code == 86090:
@@ -268,40 +375,40 @@ def cmd_login_poll(args: argparse.Namespace) -> None:
 
 def cmd_login(args: argparse.Namespace) -> None:
     out_path = Path(args.out)
-    qr = _create_qr(out_path)
-    qr_key = qr["qrcode_key"]
-    print(f"QR_SAVED: {out_path}")
-    print(f"QR_URL: {qr['url']}")
-    print("WAITING: 请用 B 站 App 扫描二维码并确认登录...", flush=True)
+    qr_key = _create_qr(out_path)
+    try:
+        print(f"QR_SAVED: {out_path}")
+        print("WAITING: 请用 B 站 App 扫描二维码并确认登录...", flush=True)
+        deadline = time.time() + args.timeout
+        last_code = None
+        while time.time() < deadline:
+            time.sleep(2)
+            data = _poll_once(qr_key)
+            code = data.get("code")
+            if code == 0:
+                print("LOGIN_OK: 登录成功，凭据已保存至", COOKIE_FILE)
+                cmd_status(args)
+                return
+            elif code == 86090 and last_code != code:
+                print("SCANNED: 已扫码，请在手机上点击确认登录...", flush=True)
+            elif code == 86038:
+                print("ERROR: 二维码已失效，请重新运行 `bilictl login`。", file=sys.stderr)
+                sys.exit(2)
+            last_code = code
 
-    deadline = time.time() + args.timeout
-    last_code = None
-    while time.time() < deadline:
-        time.sleep(2)
-        data = _poll_once(qr_key)
-        code = data.get("code")
-        if code == 0:
-            print("LOGIN_OK: 登录成功，凭据已保存至", COOKIE_FILE)
-            cmd_status(args)
-            return
-        elif code == 86090 and last_code != code:
-            print("SCANNED: 已扫码，请在手机上点击确认登录...", flush=True)
-        elif code == 86038:
-            PENDING_QR_FILE.unlink(missing_ok=True)
-            print("ERROR: 二维码已失效，请重新运行 `bilictl login`。", file=sys.stderr)
-            sys.exit(2)
-        last_code = code
-
-    print("ERROR: 等待扫码超时。", file=sys.stderr)
-    sys.exit(3)
+        print("ERROR: 等待扫码超时。", file=sys.stderr)
+        sys.exit(3)
+    finally:
+        _finish_qr(qr_key)
 
 
 def cmd_logout(_: argparse.Namespace) -> None:
-    removed = False
-    for f in (COOKIE_FILE, BILIUP_COOKIE_FILE, PENDING_QR_FILE):
-        if f.exists():
-            f.unlink()
-            removed = True
+    with _qr_guard():
+        removed = _finish_qr_locked()
+        for f in (COOKIE_FILE, BILIUP_COOKIE_FILE):
+            if f.exists():
+                f.unlink()
+                removed = True
     if removed:
         print("LOGOUT_OK: 已清除本地 B 站登录态。")
     else:

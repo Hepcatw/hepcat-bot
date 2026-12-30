@@ -1,7 +1,9 @@
 // Shared outbound QQ message sender used by both gateway (direct-reply mode) and MCP qq_send_message.
+import fs from "node:fs";
+import { pathToFileURL } from "node:url";
 import { loadConfig, resolveOneBotConnection } from "./config.mjs";
 import { mdToPlain, splitForQQ } from "./md-to-plain.mjs";
-import { saveMemory } from "./memory.mjs";
+import { isNoMemoryUser, saveMemory } from "./memory.mjs";
 import { stripAffinityTags } from "./memory-v2-helpers.mjs";
 import { buildImageSegment, buildMessageSegments, sendGroupMsg, sendPrivateMsg } from "./onebot.mjs";
 import { hasExactStickerCodeword, pickStickerByTag } from "./stickers.mjs";
@@ -116,22 +118,31 @@ export async function sendFormattedQQMessage({
   replyToMessageId,
   atUserId,
   batchItems = [],
+  onSentSegments,
+  avoidGroupAts = null,
   isOwner = false,
+  allowInlineMemory = true,
+  literalWork = false,
+  forcedStickerPath = "",
 }) {
   const cleanType = String(targetType || "").trim();
   const cleanId = String(targetId || "").trim();
-  const textWithoutAffinity = stripAffinityTags(text);
-  const { cleaned: strippedText, memories: inlineMemories } = stripInlineMemoryTags(textWithoutAffinity);
+  const { cleaned: strippedText, memories: inlineMemories } = literalWork
+    ? { cleaned: String(text ?? ""), memories: [] }
+    : stripInlineMemoryTags(stripAffinityTags(text));
   const rawText = strippedText.trim();
   if (!cleanId) throw new Error("targetId is required");
 
   const cfg = loadConfig();
   const gate = checkTargetAllowed(cfg, cleanType, cleanId);
   if (!gate.ok) return { ok: false, blocked: true, reason: gate.reason };
+  if (literalWork && (cfg.paused || !isOwner || cleanType !== "private" || cleanId !== String(cfg.ownerQQ || "").trim())) {
+    return { ok: false, blocked: true, reason: "Work output requires an active owner DM." };
+  }
 
   // Persist inline <mem:...> tags silently FIRST so silent / <react:...> / NO_REPLY turns never lose memories
   let savedInlineMemories = 0;
-  if (inlineMemories.length > 0 && !cfg.dryRun) {
+  if (allowInlineMemory && inlineMemories.length > 0 && !cfg.dryRun && !batchItems?.some(item => isNoMemoryUser(item.senderId))) {
     const scope = cleanType === "private" ? `private:${cleanId}` : `group:${cleanId}`;
     const resolveGroupMemAuthor = (mem) => {
       if (!Array.isArray(batchItems) || batchItems.length === 0) return { aboutQQ: "", aboutName: "" };
@@ -180,7 +191,10 @@ export async function sendFormattedQQMessage({
   // in background distiller / owner manual commands. Keep affinityChangesApplied=0 for caller parity.
   const affinityChangesApplied = 0;
 
-  if (!rawText || rawText === "NO_REPLY" || /^NO_REPLY\b/.test(rawText)) {
+  const hasForcedSticker = !literalWork && Boolean(forcedStickerPath && fs.existsSync(forcedStickerPath));
+  const isSilentText = !rawText || rawText === "NO_REPLY" || (!literalWork && /^NO_REPLY\b/.test(rawText));
+
+  if (isSilentText && !hasForcedSticker) {
     return {
       ok: true,
       dryRun: Boolean(cfg.dryRun),
@@ -194,11 +208,13 @@ export async function sendFormattedQQMessage({
     };
   }
 
-  const parts = cfg.splitReplies !== false
-    ? rawText.split("|||").map((p) => p.trim()).filter((p) => p && p !== "NO_REPLY")
-    : [rawText];
+  const parts = isSilentText
+    ? []
+    : (!literalWork && cfg.splitReplies !== false
+      ? rawText.split("|||").map((p) => p.trim()).filter((p) => p && p !== "NO_REPLY")
+      : [rawText]);
 
-  if (parts.length === 0) {
+  if (parts.length === 0 && !hasForcedSticker) {
     return {
       ok: true,
       dryRun: Boolean(cfg.dryRun),
@@ -223,6 +239,14 @@ export async function sendFormattedQQMessage({
 
   for (let i = 0; i < parts.length; i++) {
     let part = parts[i];
+    if (literalWork) {
+      // Send only text segments. Keep Markdown, separators and protocol
+      // examples intact, splitting solely to stay within QQ's text limit.
+      for (const chunk of splitForQQ(part, 3800)) {
+        actions.push({ kind: "text", segments: buildMessageSegments({ text: chunk }) });
+      }
+      continue;
+    }
     // Extract explicit <reply:messageId> if model specified which message this bubble answers
     let explicitReplyId;
     const replyMatch = part.match(/<reply:(-?\d+)>/);
@@ -298,14 +322,35 @@ export async function sendFormattedQQMessage({
       }
     }
     const isStickerOnlyBubble = !part && stickerTags.length > 0;
-    for (const tag of stickerTags) {
-      // Pure sticker reply must bypass random drop probability so the turn is never silently swallowed
-      if (!isStickerOnlyBubble && Math.random() * 100 >= stickerProb) continue;
-      const picked = pickStickerByTag(tag);
-      if (picked) actions.push({ kind: "sticker", url: picked.url, segments: buildImageSegment(picked.url) });
+    if (!hasForcedSticker) {
+      for (const tag of stickerTags) {
+        // Pure sticker reply must bypass random drop probability so the turn is never silently swallowed
+        if (!isStickerOnlyBubble && Math.random() * 100 >= stickerProb) continue;
+        const picked = pickStickerByTag(tag);
+        if (picked) actions.push({ kind: "sticker", url: picked.url, segments: buildImageSegment(picked.url) });
+      }
     }
   }
 
+  if (hasForcedSticker) {
+    const forcedUrl = pathToFileURL(forcedStickerPath).href;
+    actions.push({ kind: "sticker", url: forcedUrl, segments: buildImageSegment(forcedUrl) });
+  }
+
+  // Act on the actual QQ segments after Markdown/CQ parsing. Preserve
+  // literal code, reply anchors and genuine targets. Do not guess a new @.
+  let filtered = false;
+  if (cleanType === "group" && avoidGroupAts?.size) {
+    for (let i=actions.length-1; i>=0; i--) {
+      const a = actions[i];
+      if (a.kind !== "text") continue;
+      const kept = a.segments.filter(s=>s.type!=="at" || !avoidGroupAts.has(String(s.data?.qq)));
+      if (kept.length===a.segments.length) continue;
+      filtered = true;
+      if (kept.some(s=>s.type==="at" || (s.type==="text" && s.data?.text?.trim()))) a.segments = kept;
+      else actions.splice(i,1);
+    }
+  }
   if (actions.length === 0) {
     return {
       ok: true,
@@ -330,11 +375,17 @@ export async function sendFormattedQQMessage({
     if (i > 0) await new Promise((r) => setTimeout(r, 420));
     try {
       results.push(await sendSegmentsToTarget(conn, cleanType, cleanId, actions[i].segments));
+      // A failed bubble must never be used as evidence that the bot replied.
+      try { onSentSegments?.(actions[i].segments); } catch {}
     } catch (err) {
       sendError = err;
       break;
     }
   }
+  // A suppressed mention must not re-enter history as the bot's own words.
+  const filteredGroupText = filtered ? actions.slice(0,results.length).map(a=>a.segments
+    .map(s=>s.type==="at" ? "@"+s.data.qq : s.type==="text" ? s.data.text : "").join("").trim())
+    .filter(Boolean).join(" ") : undefined;
   const messageIds = results
     .map((r) => String(r?.data?.message_id ?? r?.message_id ?? "").trim())
     .filter(Boolean);
@@ -343,6 +394,9 @@ export async function sendFormattedQQMessage({
       return {
         ok: true,
         partial: true,
+        ...(literalWork && { partialWorkText: actions.slice(0, results.length)
+          .flatMap(a => a.segments).map(s => s.data.text).join("") }),
+        filteredGroupText,
         dryRun: false,
         targetType: cleanType,
         targetId: cleanId,
@@ -356,5 +410,5 @@ export async function sendFormattedQQMessage({
     }
     throw sendError;
   }
-  return { ok: true, dryRun: false, targetType: cleanType, targetId: cleanId, sentCount: results.length, savedInlineMemories, affinityChangesApplied, messageIds, results };
+  return { ok: true, dryRun: false, targetType: cleanType, targetId: cleanId, sentCount: results.length, savedInlineMemories, affinityChangesApplied, messageIds, results, filteredGroupText };
 }

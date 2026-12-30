@@ -1,3 +1,4 @@
+import { runBackgroundPrompt } from "./background-usage.mjs";
 // Ephemeral media-bypass analyzer: watches full original videos / heavy audio / multi-image bursts
 // in an isolated low-tier temporary ACP session, extracts a high-fidelity structured text summary,
 // and injects only the text summary + local file paths into the persistent main session so heavy
@@ -71,24 +72,25 @@ export async function summarizeMediaInEphemeralSession({
   userHint = "",
   recordTokenUsage = null,
   chatKey = "global",
+  isAborted = null,
   log = () => {},
 } = {}) {
   if (!acp) return { ok: false, reason: "no_acp" };
-  let sid = "";
+  if (isAborted?.()) return { ok:false, reason:"aborted" };
   const startedAt = Date.now();
   const promptText = buildMediaBypassPrompt(userHint);
   try {
-    sid = await acp.createSession({
-      cwd,
-      mcpServers: [],
-      model,
-    });
-    const reply = await acp.prompt(sid, promptText, {
+    const reply = await runBackgroundPrompt(acp, sid => acp.prompt(sid, promptText, {
       timeoutMs: 90000,
       model,
+      isBackground: true,
+      isAborted,
       images: imagePaths,
       videos: videoPaths,
       audios: audioPaths,
+    }), {
+      skipBusy:true, isAborted, cleanupOldConversation,
+      sessionOptions:{cwd,mcpServers:[],model,isBackground:true},
     });
     const dur = Number(reply?.durationMs) || (Date.now() - startedAt);
     if (typeof recordTokenUsage === "function") {
@@ -96,7 +98,7 @@ export async function summarizeMediaInEphemeralSession({
       if (u && u.totalTokens > 0) {
         recordTokenUsage({
           chatKey,
-          model: reply?.effectiveModel || model,
+          model: reply?.effectiveModel || (reply?.modelSwitchFailed ? "unknown" : model),
           backend: "acp",
           source: "media_bypass",
           isSilent: false,
@@ -111,20 +113,20 @@ export async function summarizeMediaInEphemeralSession({
         });
       }
     }
-    const summary = String(reply?.text || "").trim();
-    if (!summary || reply?.timedOut || reply?.aborted) {
-      return { ok: false, reason: reply?.timedOut ? "timeout" : "empty_summary" };
-    }
+    // A streamed timeout can carry text with timedOut=false. Only a completed
+    // analysis may replace the original attachments in the foreground turn.
+    if (reply?.modelSwitchFailed || reply?.requestSent === false) return { ok:false, reason:"model_unavailable" };
+    if (reply?.timedOut) return { ok:false, reason:"timeout" };
+    if (reply?.truncated) return { ok:false, reason:"truncated" };
+    if (reply?.aborted || reply?.cancelled || reply?.canceled || isAborted?.()) return { ok:false, reason:"aborted" };
+    const summary = typeof reply?.text === "string" ? reply.text.trim() : "";
+    if (!summary || /^NO_REPLY\b/i.test(summary)) return { ok:false, reason:"empty_summary" };
     const allPaths = [...videoPaths, ...audioPaths, ...imagePaths].filter(Boolean);
     log(`Media bypass analyzed ${allPaths.length} file(s) for ${chatKey} in ${dur}ms (${summary.length} chars, model=${reply?.effectiveModel || model})`);
     return { ok: true, summary, mediaPaths: allPaths };
   } catch (err) {
     log(`Media bypass failed for ${chatKey}, falling back to inline:`, err?.message || String(err));
     return { ok: false, reason: err?.message || String(err) };
-  } finally {
-    if (sid && typeof cleanupOldConversation === "function") {
-      cleanupOldConversation(sid).catch(() => {});
-    }
   }
 }
 

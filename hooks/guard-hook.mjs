@@ -9,20 +9,35 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { botTempDir } from "../shared/config.mjs";
 
 const SIDECAR_DIR = path.join(os.homedir(), ".gemini", "antigravity", "sidecar_data", "hepcat-bot");
-const DATA_DIRS = [
+const DATA_DIRS = [...new Set([
+  process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR,
   process.env.HEPCAT_DATA_DIR,
   path.join(os.homedir(), ".hepcat-bot", "data"),
   path.join(SIDECAR_DIR, "gateway", "data"),
-].filter(Boolean);
+].filter(Boolean).map(d => path.resolve(d)))];
 const WORKSPACE_DIR = path.join(SIDECAR_DIR, "cat-workspace");
 const MOUNT_VERIFIED_FILE = path.join(WORKSPACE_DIR, ".mount-verified");
-const WORKSPACE_DIR_NORM = WORKSPACE_DIR.replace(/\\/g, "/").toLowerCase();
-const MEDIA_DIR_NORMS = DATA_DIRS.map((d) => path.join(d, "media").replace(/\\/g, "/").toLowerCase());
-const TEMP_MEDIA_DIR_NORM = path.join(os.tmpdir(), "hepcat-media").replace(/\\/g, "/").toLowerCase();
+function readPathKey(value) {
+  const absolute = path.resolve(value).replace(/\\/g, "/");
+  return process.platform === "win32" ? absolute.toLowerCase() : absolute;
+}
+const WORKSPACE_DIR_NORM = readPathKey(WORKSPACE_DIR);
+const MEDIA_DIR_NORMS = DATA_DIRS.map((d) => readPathKey(path.join(d, "media")));
+const TEMP_MEDIA_DIR_NORM = readPathKey(path.join(botTempDir(), "hepcat-media"));
 
+// Only a chat-mode server returns a projected, non-personal sticker list.
+// No user-supplied name or chat key establishes access to social data.
+const CHAT_READONLY_TOOLS = new Set(["qq_sticker_list"]);
+const CHAT_SERVERS = new Set(["hepcat-chat","hepcat-bot_chat"]);
 const BLOCKED_QQ_TOOLS = new Set([
+  "qq_chat_history", "qq_memory_search", "qq_profile_get", "qq_memory_list",
+  "qq_memory_related", "qq_memory_recalls", "qq_memory_affinity", "qq_memory_assoc_preview",
+  "qq_persona_wall_overview", "qq_persona_wall_person", "qq_persona_wall_notes",
+  "qq_open_panel", "qq_get_status", "qq_group_list", "qq_token_usage",
   "qq_group_admin",
   "qq_config_update",
   "qq_snowluma_start",
@@ -79,21 +94,23 @@ function readStdin() {
 }
 
 function readSessionMap(fileName) {
-  const merged = {};
+  const merged = Object.create(null);
   for (const dir of DATA_DIRS) {
     const file = path.join(dir, fileName);
     if (!fs.existsSync(file)) continue;
     try {
       const raw = fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
       const map = JSON.parse(raw);
-      if (map && typeof map === "object") Object.assign(merged, map);
-    } catch {}
+      if (!map || typeof map !== "object" || Array.isArray(map)) throw new Error("invalid scope file");
+      Object.assign(merged, map);
+    } catch { throw new Error("Unreadable QQ scope file"); }
   }
   return merged;
 }
 
 function isOwnerConversation(convId) {
-  return Boolean(convId) && Boolean(readSessionMap("owner-sessions.json")[String(convId)]);
+  const stamp = Number(readSessionMap("owner-sessions.json")[String(convId)]);
+  return Number.isFinite(stamp) && stamp > 0 && Date.now() - stamp < 7 * 86400_000;
 }
 
 function isRestrictedConversation(convId) {
@@ -102,6 +119,8 @@ function isRestrictedConversation(convId) {
 
 function extractShortToolName(name) {
   const prefixes = [
+    "mcp_hepcat-chat_", "mcp__hepcat-chat__",
+    "mcp_hepcat-bot_chat_", "mcp__hepcat-bot_chat__",
     "mcp_hepcat-bot_hepcat_",
     "mcp__hepcat-bot_hepcat__",
     "mcp_hepcat_",
@@ -120,9 +139,30 @@ function normalizePosix(raw) {
   return path.posix.normalize(s).toLowerCase();
 }
 
-function isProtectedWritePath(rawPath) {
-  const p = normalizePosix(rawPath);
-  if (!p) return false;
+function resolvedPath(rawPath, cwd) {
+  // Resolve existing ancestors before checking a new file. Never follow an
+  // unresolved link or treat an unreadable parent as a trusted path.
+  if (typeof rawPath !== "string" || !rawPath.trim() || rawPath.includes("\0")) throw new Error("missing path");
+  const raw = rawPath.replace(/\\/g, "/");
+  const base = fs.realpathSync(path.resolve(String(cwd || process.cwd())));
+  let p = path.isAbsolute(raw) ? path.parse(raw).root : base;
+  for (const part of raw.slice(path.parse(raw).root.length).split("/")) {
+    if (!part || part === ".") continue;
+    p = path.resolve(p, part);
+    try { fs.lstatSync(p); } catch (err) {
+      if (err.code === "ENOENT") continue;
+      throw err;
+    }
+    p = fs.realpathSync(p);
+  }
+  return p;
+}
+
+function isProtectedWritePath(rawPath, cwd) {
+  // Windows adds a drive prefix to absolute Android paths in local rehearsals.
+  // Match the same system root in both environments.
+  const p = normalizePosix(resolvedPath(rawPath, cwd)).replace(/^[a-z]:(?=\/)/,"");
+  if (!p || p === "/") return "/";
   for (const prefix of PROTECTED_WRITE_PREFIXES) {
     if (p === prefix || p.startsWith(`${prefix}/`)) return prefix;
   }
@@ -161,18 +201,150 @@ function checkCommandAntiBrick(cmd) {
   return "";
 }
 
-function checkAntiBrickGuard(toolName, toolArgs) {
-  const name = String(toolName || "").trim();
-  if (name === "run_command" || name === "bash" || name === "sh") {
-    const cmd = toolArgs?.CommandLine || toolArgs?.command || toolArgs?.cmd || "";
-    return checkCommandAntiBrick(cmd);
+function readOnlyChatCall(name, args, server) {
+  return CHAT_SERVERS.has(server) && CHAT_READONLY_TOOLS.has(name);
+}
+
+function directChatServer(name) {
+  return /^mcp(?:__|_)(hepcat-chat|hepcat-bot_chat)(?:__|_)/.exec(name)?.[1];
+}
+
+// Canonical methods are the same for a directly named tool and lazy dispatch.
+function agyFastMethod(name) {
+  return /^(?:mcp_agy-fast_)?(?:fast_)?(batch_search|quick_outline|read_slices|run_checks|apply_edits)$/.exec(name)?.[1] || "";
+}
+
+function argumentObject(raw) {
+  const value = typeof raw === "string" ? JSON.parse(raw) : raw;
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid arguments");
+  return value;
+}
+
+function argumentList(raw, max) {
+  const items = typeof raw === "string" ? JSON.parse(raw) : raw;
+  if (!Array.isArray(items) || !items.length || items.length > max) throw new Error("Invalid batch");
+  return items;
+}
+
+function agyPath(raw, base) {
+  if (typeof raw !== "string" || !raw.trim() || raw.includes("\0")) throw new Error("Invalid path");
+  const value = raw.trim();
+  const expanded = value === "~" ? os.homedir() :
+    /^~[\\/]/.test(value) ? path.join(os.homedir(), value.slice(2)) : value;
+  // Match the server's lexical resolution, then check existing real ancestors.
+  return path.resolve(base, expanded);
+}
+
+function agyDirectory(raw, base) {
+  if (raw != null && typeof raw !== "string") throw new Error("Invalid working directory");
+  const dir = agyPath(raw?.trim() || ".", base);
+  if (isProtectedWritePath(dir, process.cwd())) throw new Error("Protected working directory");
+  return dir;
+}
+
+function checkAgyCommand(raw, base, isBatch) {
+  let spec = raw;
+  if (typeof raw === "string") {
+    // run_checks decodes JSON command objects inside its command array.
+    // verify treats every string as shell text. Avoid interpreting JSON two ways.
+    if (raw.trimStart().startsWith("{")) {
+      if (!isBatch) return "Use a verify object or an explicit command.";
+      spec = argumentObject(raw);
+    } else {
+      spec = { command: raw };
+    }
   }
-  if (name === "mcp_agy-fast_fast_run_checks" || name === "run_checks") {
-    const cmds = Array.isArray(toolArgs?.commands) ? toolArgs.commands : [];
-    for (const c of cmds) {
-      const reason = checkCommandAntiBrick(c?.command || "");
+  if (!spec || typeof spec !== "object" || Array.isArray(spec)
+      || typeof spec.command !== "string" || !spec.command.trim() || spec.command.includes("\0")) {
+    return "Explicit check command required.";
+  }
+  if (spec.cwd != null) agyDirectory(spec.cwd, base);
+  return checkCommandAntiBrick(spec.command);
+}
+
+function checkAgyWrite(method, args, base) {
+  const dir = agyDirectory(args.cwd, base);
+  if (method === "run_checks") {
+    for (const item of argumentList(args.commands, 12)) {
+      const reason = checkAgyCommand(item, dir, true);
       if (reason) return reason;
     }
+    return "";
+  }
+  if (method !== "apply_edits") return "Unknown agy-fast write operation.";
+  for (const edit of argumentList(args.edits, 50)) {
+    if (!edit || typeof edit !== "object" || Array.isArray(edit)) return "Invalid edit entry.";
+    const target = Object.hasOwn(edit, "path") ? edit.path : edit.file_path;
+    // 0.4.1 uses the top-level cwd for every file. A legacy per-entry cwd
+    // may add a second check, but can never replace the effective path.
+    const bases = edit.cwd == null ? [dir] : [dir, agyDirectory(edit.cwd, dir)];
+    for (const root of bases) {
+      const hit = isProtectedWritePath(agyPath(target, root), process.cwd());
+      if (hit) return "Writing to a protected path is blocked by anti-brick guardrail.";
+    }
+  }
+  return args.verify == null ? "" : checkAgyCommand(args.verify, dir, false);
+}
+
+function wrappedMcpCall(input) {
+  const identity = (keys) => {
+    const fields = keys.filter(k => Object.hasOwn(input, k));
+    if (fields.length !== 1 || typeof input[fields[0]] !== "string") throw new Error("Invalid MCP identity");
+    return input[fields[0]].trim();
+  };
+  const server = identity(["ServerName", "serverName", "server_name"]);
+  const name = identity(["ToolName", "toolName", "tool_name"]);
+  if (!name || !server || name === "call_mcp_tool") throw new Error("Invalid MCP wrapper");
+  const fields = ["Arguments", "arguments", "ToolArguments", "toolArguments", "tool_arguments", "args", "input"]
+    .filter(k => Object.hasOwn(input, k));
+  if (fields.length > 1) throw new Error("Ambiguous MCP arguments");
+  let args = fields.length ? input[fields[0]] : {};
+  if (typeof args === "string") args = JSON.parse(args);
+  if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Expected MCP arguments");
+  const chat = ["hepcat-bot_hepcat", "hepcat-bot_chat", "hepcat", "hepcat-chat"].includes(server);
+  return { server, chat, name, args };
+}
+
+// The caller must authenticate the session separately. Any decode or
+// filesystem failure denies the operation before forwarding to the MCP.
+function checkAntiBrickGuard(toolName, toolArgs, trustedOwner = false, baseDir = process.cwd()) {
+  try {
+    if (typeof toolName !== "string" || !toolName.trim()) return "Invalid tool name.";
+    return validateToolOperation(toolName.trim(), argumentObject(toolArgs), trustedOwner === true, baseDir);
+  } catch {
+    return "Invalid tool parameters or unsafe working directory.";
+  }
+}
+
+function validateToolOperation(name, toolArgs, trustedOwner, baseDir) {
+  const cwd = toolArgs.cwd || toolArgs.Cwd || toolArgs.WorkingDirectory || toolArgs.working_directory || baseDir;
+  if (name === "call_mcp_tool") {
+    const call = wrappedMcpCall(toolArgs);
+    if (call.chat) return readOnlyChatCall(call.name, call.args, call.server) ? "" : "Unscoped QQ tool.";
+    const inner = call.name;
+    if (call.server === "agy-fast" || agyFastMethod(inner)) {
+      if (!trustedOwner || call.server !== "agy-fast" || !agyFastMethod(inner)) return "Unapproved agy-fast operation.";
+      const dispatchDir = toolArgs.cwd == null ? baseDir : agyPath(toolArgs.cwd, baseDir);
+      return checkAntiBrickGuard(inner, call.args, true, dispatchDir);
+    }
+    if (!["run_command", "bash", "sh", "write_file", "edit_file", "replace_file_content",
+          "multi_replace_file_content", "read_file", "view_file", "search_web"].includes(inner)) {
+      return "MCP operation has no approved safety policy.";
+    }
+    const innerDir = call.args.cwd || call.args.Cwd || call.args.WorkingDirectory || call.args.working_directory;
+    return checkAntiBrickGuard(inner, { ...call.args, cwd: innerDir ? path.resolve(cwd, innerDir) : cwd });
+  }
+  const method = agyFastMethod(name);
+  if (method) {
+    if (!trustedOwner) return "Owner session required for agy-fast.";
+    if (method === "batch_search" || method === "quick_outline" || method === "read_slices") return "";
+    return checkAgyWrite(method, toolArgs, baseDir);
+  }
+  if (/^(?:mcp_+agy-fast(?:_|$)|fast_)/.test(name)) return "Unknown agy-fast tool.";
+  if (name === "run_command" || name === "bash" || name === "sh") {
+    const cmd = toolArgs?.CommandLine || toolArgs?.command || toolArgs?.cmd || "";
+    if (typeof cmd !== "string" || !cmd.trim()) return "Explicit command required.";
+    return checkCommandAntiBrick(cmd);
   }
   if (
     name === "write_file" ||
@@ -181,19 +353,8 @@ function checkAntiBrickGuard(toolName, toolArgs) {
     name === "multi_replace_file_content"
   ) {
     const p = toolArgs?.Path || toolArgs?.path || toolArgs?.TargetFile || toolArgs?.AbsolutePath || "";
-    const hit = isProtectedWritePath(p);
+    const hit = isProtectedWritePath(p || toolArgs.file_path, cwd);
     if (hit) return `writing to protected path '${hit}' is blocked by anti-brick guardrail.`;
-  }
-  if (name === "mcp_agy-fast_fast_apply_edits" || name === "apply_edits") {
-    const edits = Array.isArray(toolArgs?.edits) ? toolArgs.edits : [];
-    for (const e of edits) {
-      const hit = isProtectedWritePath(e?.path || "");
-      if (hit) return `writing to protected path '${hit}' is blocked by anti-brick guardrail.`;
-    }
-    if (toolArgs?.verify) {
-      const reason = checkCommandAntiBrick(toolArgs.verify);
-      if (reason) return reason;
-    }
   }
   return "";
 }
@@ -203,28 +364,21 @@ function isAllowedInRestrictedSession(toolName, toolArgs) {
   if (name === "search_web") return true;
 
   if (name === "call_mcp_tool") {
-    const server = String(toolArgs?.ServerName || toolArgs?.serverName || toolArgs?.server_name || "");
-    const tname = String(toolArgs?.ToolName || toolArgs?.toolName || toolArgs?.tool_name || "");
-    if ((server === "hepcat-bot_hepcat" || server === "hepcat") && !BLOCKED_QQ_TOOLS.has(tname)) {
-      return true;
-    }
-    return false;
+    const call = wrappedMcpCall(toolArgs);
+    return call.chat && readOnlyChatCall(call.name, call.args, call.server);
   }
 
   const shortName = extractShortToolName(name);
   if (shortName) {
-    return !BLOCKED_QQ_TOOLS.has(shortName);
+    return readOnlyChatCall(shortName, toolArgs, directChatServer(name));
   }
 
   if (name === "read_file" || name === "view_file") {
     const rawPath = String(toolArgs?.Path || toolArgs?.path || toolArgs?.AbsolutePath || "").trim();
     if (!rawPath) return false;
-    let resolved = path.resolve(rawPath);
-    try {
-      if (fs.existsSync(resolved)) resolved = fs.realpathSync(resolved);
-    } catch {}
-    const p = resolved.replace(/\\/g, "/").toLowerCase();
-    if (p.includes("/.gemini/antigravity/mcp/hepcat-bot_hepcat/") || p.includes("/.gemini/antigravity/mcp/hepcat/")) {
+    const p = readPathKey(resolvedPath(rawPath, toolArgs.cwd || toolArgs.Cwd));
+    const mcp = readPathKey(path.join(os.homedir(), ".gemini", "antigravity", "mcp"));
+    if (p.startsWith(mcp + "/hepcat-bot_hepcat/") || p.startsWith(mcp + "/hepcat/")) {
       return true;
     }
     if (MEDIA_DIR_NORMS.some((m) => p.startsWith(`${m}/`)) || p.startsWith(`${TEMP_MEDIA_DIR_NORM}/`)) {
@@ -239,10 +393,12 @@ function isAllowedInRestrictedSession(toolName, toolArgs) {
   return false;
 }
 
+let sessionBase;
 let convId = "";
 let toolName = "";
 let toolArgs = {};
-try {
+const invokedAsHook = import.meta.main ?? (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url);
+if (invokedAsHook) try {
   // Record once that cat-workspace/.agents/hooks.json is actively loaded by Antigravity.
   try {
     if (!fs.existsSync(MOUNT_VERIFIED_FILE)) {
@@ -260,7 +416,16 @@ try {
 
   convId = payload?.conversationId || payload?.conversation_id || payload?.session_id || "";
   toolName = payload?.toolCall?.name || payload?.tool_name || payload?.toolName || "";
-  toolArgs = payload?.toolCall?.args || payload?.tool_input || payload?.toolInput || {};
+  toolArgs = argumentObject(payload?.toolCall?.args ?? payload?.tool_input ?? payload?.toolInput ?? {});
+  if (typeof convId !== "string" || !convId.trim() || typeof toolName !== "string" || !toolName.trim()
+      || !toolArgs || typeof toolArgs !== "object" || Array.isArray(toolArgs)) {
+    respond({ decision: "deny", reason: "Invalid QQ tool request." });
+  }
+  sessionBase = payload.cwd || payload.workingDirectory || process.cwd();
+  if (typeof sessionBase !== "string" || (toolArgs.cwd != null && typeof toolArgs.cwd !== "string"))
+    respond({ decision: "deny", reason: "Invalid tool working directory." });
+  if (!toolArgs.cwd && !toolArgs.Cwd && !agyFastMethod(toolName) && toolName !== "call_mcp_tool")
+    toolArgs = { ...toolArgs, cwd: sessionBase };
 
   // Check restricted scope FIRST so a stale owner entry in another data dir can never escalate privileges.
   if (isRestrictedConversation(convId)) {
@@ -289,7 +454,7 @@ try {
         reason: `'${toolName}' stays disabled in QQ bridge sessions, even for the owner.`,
       });
     }
-    const brickReason = checkAntiBrickGuard(toolName, toolArgs);
+    const brickReason = checkAntiBrickGuard(toolName, toolArgs, true, sessionBase);
     if (brickReason) {
       respond({
         decision: "deny",
@@ -299,29 +464,9 @@ try {
     respond({ decision: "allow" });
   }
 
-  const fallbackBrickReason = checkAntiBrickGuard(toolName, toolArgs);
-  if (fallbackBrickReason) {
-    respond({
-      decision: "deny",
-      reason: `Anti-brick guardrail blocked '${toolName}': ${fallbackBrickReason}`,
-    });
-  }
-
-  respond({ decision: "allow" });
+  respond({ decision: "deny", reason: "Unregistered QQ session." });
 } catch {
-  try {
-    if (convId && isRestrictedConversation(convId)) {
-      respond({ decision: "deny", reason: `Safety guard error in restricted session (${convId}); denied fail-closed.` });
-    }
-    const fallbackBrickReason = checkAntiBrickGuard(toolName, toolArgs);
-    if (fallbackBrickReason) {
-      respond({
-        decision: "deny",
-        reason: `Anti-brick guardrail blocked '${toolName}': ${fallbackBrickReason}`,
-      });
-    }
-  } catch {
-    respond({ decision: "deny", reason: "Safety guard internal error; denied fail-closed." });
-  }
-  respond({ decision: "allow" });
+  respond({ decision: "deny", reason: "Could not validate QQ tool request." });
 }
+
+export { checkAntiBrickGuard };

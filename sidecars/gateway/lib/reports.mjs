@@ -23,7 +23,10 @@ export function createGatewayReports(ctx) {
     setOwnerAcpClient,
     getChatAcpClient,
     setChatAcpClient,
+    getBgAcpClient,
+    setBgAcpClient,
     buildAcpMcpServers,
+    prepareOwnerWorkSession,
     enqueueChat,
     abortChatInFlight,
     getOwnerPrivateChatKey,
@@ -219,19 +222,21 @@ export function createGatewayReports(ctx) {
     return out.join("\n");
   }
 
-  async function queryAcpUsageOnSession(acp, chatKey, sessionId, isOwnerScope) {
+  async function queryAcpUsageOnSession(acp, chatKey, sessionId, isWorkSession) {
     return enqueueChat(chatKey, async () => {
+      const options = () => ({
+        sessionId,
+        cwd: getCatWorkspaceDir(),
+        mcpServers: buildAcpMcpServers({ chatKey, isOwnerPrivate: isWorkSession, isOwnerWorkMode: isWorkSession }),
+      });
+      if (isWorkSession) await prepareOwnerWorkSession(acp, options());
       try {
         const res = await acp.prompt(sessionId, "/usage", { timeoutMs: 15000 });
         if (res?.text && res.text.trim()) {
           return { raw: res.text.trim(), durationMs: res.durationMs || 0 };
         }
       } catch {
-        await acp.loadSession({
-          sessionId,
-          cwd: getCatWorkspaceDir(),
-          mcpServers: buildAcpMcpServers({ isOwnerPrivate: isOwnerScope }),
-        });
+        await acp.loadSession(options());
         const res = await acp.prompt(sessionId, "/usage", { timeoutMs: 15000 });
         if (res?.text && res.text.trim()) {
           return { raw: res.text.trim(), durationMs: res.durationMs || 0 };
@@ -241,7 +246,10 @@ export function createGatewayReports(ctx) {
     });
   }
 
-  async function queryQuotaSnapshot(evt, cfg) {
+  async function queryQuotaSnapshot(evt, cfg, { background = false } = {}) {
+    // A scheduled probe has no chat context. Never load, borrow or create a
+    // conversation (especially the owner's coding session) just to read quota.
+    if (background) return queryQuotaCli();
     const isGroup = Boolean(evt.message_type === "group" && evt.group_id);
     const isOwnerPrivate = Boolean(!isGroup && cfg.ownerQQ && String(evt.user_id) === String(cfg.ownerQQ));
     const targetKey = isGroup
@@ -250,10 +258,10 @@ export function createGatewayReports(ctx) {
 
     if (isAcpBackend(cfg)) {
       // 1. Prefer the current chat's own idle ACP session (zero cold-start + includes live context)
-      // Skip mc:main here because mc:main runs on dedicated hepcat-mc ACP, not owner/chat ACP.
-      const existing = targetKey !== "mc:main" ? getChatSession(targetKey) : null;
+      const isWorkSession = Boolean(isOwnerPrivate && targetKey === `private:${cfg.ownerQQ}:work`);
+      if (targetKey.endsWith(":work") && !isWorkSession) return queryQuotaCli();
+      const existing = getChatSession(targetKey);
       if (existing?.conversationId && !chatQueues.has(targetKey)) {
-        const isWorkSession = Boolean(isOwnerPrivate && String(targetKey || "").endsWith(":work"));
         const acp = getAcpClient({ isOwnerPrivate: isWorkSession });
         if (!acp.activeTurns.has(existing.conversationId)) {
           try {
@@ -267,18 +275,18 @@ export function createGatewayReports(ctx) {
         }
       }
 
-      // 2. Borrow another already-warm, idle ACP session (quota only, zero new process)
+      // 2. Borrow only a social session. Quota checks from other scopes must
+      // never open or reconfigure a working conversation.
       try {
         const sessions = listChatSessions()
-          .filter((s) => s.conversation_id && s.chat_key !== targetKey && s.chat_key !== "mc:main")
+          .filter((s) => s.conversation_id && s.chat_key !== targetKey && /^(?:private|group):\d+$/.test(s.chat_key))
           .sort((a, b) => (b.last_active_at || 0) - (a.last_active_at || 0));
         for (const s of sessions) {
-          const isWorkScope = String(s.chat_key || "").endsWith(":work");
-          const client = isWorkScope ? getOwnerAcpClient() : getChatAcpClient();
+          const client = getChatAcpClient();
           const isWarm = Boolean(client && client.initialized && client.proc && !client.proc.killed && client.proc.exitCode === null);
           if (!isWarm || chatQueues.has(s.chat_key) || client.activeTurns.has(s.conversation_id)) continue;
           try {
-            const hit = await queryAcpUsageOnSession(client, s.chat_key, s.conversation_id, isWorkScope);
+            const hit = await queryAcpUsageOnSession(client, s.chat_key, s.conversation_id, false);
             if (hit?.raw) {
               return { raw: hit.raw, via: "acp", includeSession: false, durationMs: hit.durationMs };
             }
@@ -290,6 +298,10 @@ export function createGatewayReports(ctx) {
     }
 
     // 3. Fallback to lightweight `agy usage` CLI (replaces heavy `agy -p /quota`)
+    return queryQuotaCli();
+  }
+
+  async function queryQuotaCli() {
     const { stdout, stderr } = await execFileAsync(resolveAgyBinary(), ["usage"], {
       timeout: 30000,
       env: { ...process.env, PATH: "/usr/local/bin:/usr/bin:/bin" },
@@ -452,6 +464,7 @@ export function createGatewayReports(ctx) {
       "【ACP 子进程】",
       describeAcpClientHealth("主人(owner)", getOwnerAcpClient()),
       describeAcpClientHealth("群聊(chat)", getChatAcpClient()),
+      describeAcpClientHealth("后台(bg)", getBgAcpClient?.()),
     ];
 
     // Active & queued tasks across all chats
@@ -496,7 +509,7 @@ export function createGatewayReports(ctx) {
       for (const e of errs) lines.push(`· ${e}`);
     }
 
-    lines.push("💡 子指令：/监控 会话 ｜ /监控 日志 [关键词/全部] ｜ /监控 恢复 [owner|chat|all]");
+    lines.push("💡 子指令：/监控 会话 ｜ /监控 日志 [关键词/全部] ｜ /监控 恢复 [owner|chat|bg|all]");
     return lines.join("\n");
   }
 
@@ -561,47 +574,51 @@ export function createGatewayReports(ctx) {
     const low = String(scopeArg || "").trim().toLowerCase();
     const doOwner = !low || low === "all" || low === "全部" || low === "owner" || low === "主人";
     const doChat = !low || low === "all" || low === "全部" || low === "chat" || low === "群聊" || low === "group";
-    if (!doOwner && !doChat) {
-      return "用法：/监控 恢复 [owner|chat|all]";
+    const doBg = !low || ["all","全部","bg","background","后台"].includes(low);
+    if (!doOwner && !doChat && !doBg) {
+      return "用法：/监控 恢复 [owner|chat|bg|all]";
     }
     const actions = [];
     let abortedChats = 0;
 
+    // Invalidate active and queued turns before closing either worker. A
+    // casual private turn may have been escalated to the owner worker.
+    for (const key of new Set([...activeChatRuns.keys(), ...chatQueues.keys()])) {
+      if (!/^(group|private):/.test(String(key))) continue;
+      const usesOwner = activeChatRuns.get(key)?.ownerWorker ?? String(key).endsWith(":work");
+      if (usesOwner ? !doOwner : !doChat) continue;
+      abortChatInFlight(key);
+      activeChatRuns.delete(key);
+      abortedChats++;
+    }
     if (doOwner) {
-      if (getOwnerAcpClient()) {
-        try { getOwnerAcpClient().close(); } catch {}
+      const owner = getOwnerAcpClient();
+      if (owner) {
         setOwnerAcpClient(null);
+        try { owner.close(); } catch {}
         actions.push("已释放主人工作 ACP(owner) 进程");
       } else {
         actions.push("主人工作 ACP(owner) 本未运行");
       }
-      for (const k of new Set([...activeChatRuns.keys(), ...chatQueues.keys()])) {
-        if (String(k).endsWith(":work")) {
-          abortChatInFlight(k);
-          activeChatRuns.delete(k);
-          abortedChats++;
-        }
-      }
     }
 
     if (doChat) {
-      if (getChatAcpClient()) {
-        try { getChatAcpClient().close(); } catch {}
+      const chat = getChatAcpClient();
+      if (chat) {
         setChatAcpClient(null);
+        try { chat.close(); } catch {}
         actions.push("已释放常规对话 ACP(chat) 进程");
       } else {
         actions.push("常规对话 ACP(chat) 本未运行");
       }
-      for (const k of new Set([...activeChatRuns.keys(), ...chatQueues.keys()])) {
-        const ks = String(k);
-        if (ks.startsWith("group:") || (ks.startsWith("private:") && !ks.endsWith(":work"))) {
-          abortChatInFlight(k);
-          activeChatRuns.delete(k);
-          abortedChats++;
-        }
-      }
     }
 
+    if (doBg) {
+      const background = getBgAcpClient?.();
+      setBgAcpClient?.(null);
+      try { background?.close(); } catch {}
+      actions.push(background ? "已释放后台 ACP(bg) 进程" : "后台 ACP(bg) 本未运行");
+    }
     log(`Manual ACP recovery executed (scope=${low || "all"}, abortedChats=${abortedChats})`);
     return `🛠️ 单点恢复完成（网关与 OneBot 连接保持在线）：\n· ${actions.join("\n· ")}\n· 清理卡住队列：${abortedChats} 个\n下一条消息会自动重新拉起 ACP 并接续原会话。`;
   }

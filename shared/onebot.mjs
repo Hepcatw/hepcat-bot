@@ -1,3 +1,5 @@
+import { oneBotMediaId } from "./media-source.mjs";
+
 export async function callOneBotApi(conn, action, params = {}, timeoutMs = 8000) {
   const baseUrl = String(conn?.httpUrl || "http://127.0.0.1:3000").replace(/\/+$/, "");
   const cleanAction = String(action || "").replace(/^\/+/, "");
@@ -205,6 +207,12 @@ export function buildImageSegment(fileOrUrl, { sticker = true } = {}) {
   return [{ type: "image", data }];
 }
 
+// Split the CQ arguments first. Decode once, keeping literal "&amp;#91;"
+// distinct from a bracket and preserving the original segmented IDs.
+function cqMediaFile(value) {
+  return value.replace(/&#91;/g, "[").replace(/&#93;/g, "]").replace(/&amp;/g, "&").trim();
+}
+
 export function extractAnyImagesFromEvent(evt) {
   const out = [];
   const segs = Array.isArray(evt?.message) ? evt.message : [];
@@ -234,7 +242,7 @@ export function extractAnyImagesFromEvent(evt) {
       const urlMatch = body.match(/(?:^|,)url=([^,\]]+)/i);
       const fileMatch = body.match(/(?:^|,)file=([^,\]]+)/i);
       const url = urlMatch ? urlMatch[1].replace(/&amp;/g, "&").trim() : "";
-      const file = fileMatch ? fileMatch[1].replace(/&amp;/g, "&").trim() : "";
+      const file = fileMatch ? cqMediaFile(fileMatch[1]) : "";
       if (url || file) {
         out.push({ url, file, path: "", note: "" });
       }
@@ -244,6 +252,7 @@ export function extractAnyImagesFromEvent(evt) {
 }
 
 export async function getImageInfo(conn, file) {
+  if (!oneBotMediaId(file)) return null;
   return callOneBotApi(conn, "get_image", { file: String(file || "") });
 }
 
@@ -373,7 +382,7 @@ export function extractEventTextAndMentions(evt, selfId) {
       const urlMatch = body.match(/(?:^|,)url=([^,\]]+)/i);
       const fileMatch = body.match(/(?:^|,)file=([^,\]]+)/i);
       const url = urlMatch ? urlMatch[1].replace(/&amp;/g, "&").trim() : "";
-      const file = fileMatch ? fileMatch[1].replace(/&amp;/g, "&").trim() : "";
+      const file = fileMatch ? cqMediaFile(fileMatch[1]) : "";
       if (url || file) {
         videos.push({ url, file, path: "" });
       }
@@ -384,7 +393,7 @@ export function extractEventTextAndMentions(evt, selfId) {
       const urlMatch = body.match(/(?:^|,)url=([^,\]]+)/i);
       const fileMatch = body.match(/(?:^|,)file=([^,\]]+)/i);
       const url = urlMatch ? urlMatch[1].replace(/&amp;/g, "&").trim() : "";
-      const file = fileMatch ? fileMatch[1].replace(/&amp;/g, "&").trim() : "";
+      const file = fileMatch ? cqMediaFile(fileMatch[1]) : "";
       if (url || file) {
         audios.push({ url, file, path: "" });
       }

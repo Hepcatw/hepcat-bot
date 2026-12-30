@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { getMimicStatus, reviewMimicCandidate, rollbackMimicStyle, rollbackPersonaFile, writeMimicStyleDelta } from "../shared/mimic.mjs";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -11,6 +12,7 @@ import {
   FACT_TIERS,
   buildMemoryAssoc,
   clearChatLogs,
+  editWikiSource,
   clearRecallLogs,
   clearTokenUsage,
   deleteChatImpression,
@@ -52,6 +54,7 @@ import {
   supersedeMemory,
   updateMemoryContent,
   updateRelation,
+  discardPendingAffinity,
 } from "../shared/memory.mjs";
 import { runMemoryMaintenanceCycle } from "../shared/memory-distiller.mjs";
 import {
@@ -78,12 +81,14 @@ const APP_DIR = path.resolve(__dirname, "..", "app");
 const APP_URI = "ui://hepcat-bot/panel.html";
 const APP_MIME = "text/html;profile=mcp-app";
 const IS_CHAT_READONLY_MODE = process.argv.includes("--mode=chat") || process.env.HEPCAT_MCP_MODE === "chat";
-const CHAT_READONLY_TOOLS = new Set([
-  "qq_chat_history",
-  "qq_memory_search",
-  "qq_sticker_list",
-  "qq_profile_get",
-]);
+// This mode is set by the panel bridge only when its existing authentication
+// is enabled. Tool arguments do not confer management privileges.
+const CAN_ADMIN_GROUPS = !IS_CHAT_READONLY_MODE && process.env.HEPCAT_MCP_MODE === "authenticated-panel"
+  && Boolean(process.env.HEPCAT_WEB_TOKEN?.trim());
+// An ACP tool invocation has no authenticated human or room binding. The
+// gateway supplies verified social context. A caller-provided QQ, chat key
+// or requested scope cannot make it safe to read someone's archive here.
+const CHAT_READONLY_TOOLS = new Set(["qq_sticker_list"]);
 
 const SERVER_INFO = {
   name: IS_CHAT_READONLY_MODE ? "hepcat-bot_chat" : "hepcat-bot_hepcat",
@@ -115,7 +120,11 @@ const TOOLS = [
   {
     name: "qq_get_status",
     description: "Check Hepcat Bot configuration, active persona, SnowLuma status, and active chat sessions.",
-    inputSchema: { type: "object", properties: {} },
+    inputSchema: { type: "object", properties: {
+      summaryOnly: { type: "boolean", description: "Omit detailed memory and profile lists. Default false." },
+      includeAvatars: { type: "boolean" },
+      includeObsoleteMemories: { type: "boolean" },
+    } },
     _meta: APP_CALLABLE_META,
   },
   {
@@ -189,6 +198,8 @@ const TOOLS = [
       properties: {
         id: { type: "integer" },
         content: { type: "string" },
+        qq: { type: "string", description: "Person whose Wiki source is being corrected." },
+        expectedRevision: { type: "string", description: "Current Wiki source revision, required with qq." },
       },
       required: ["id", "content"],
     },
@@ -240,6 +251,7 @@ const TOOLS = [
         scope: { type: "string" },
         subject: { type: "string" },
         content: { type: "string" },
+        source: { type: "string", description: "Optional source. The management panel uses panel." },
         importance: { type: "integer", description: "1 (trivial) to 5 (critical), default 3." },
       },
       required: ["scope", "content"],
@@ -279,14 +291,18 @@ const TOOLS = [
     description: "Mark an outdated memory ID as obsolete (soft-delete, preserves history).",
     inputSchema: {
       type: "object",
-      properties: { id: { type: "integer" } },
+      properties: {
+        id: { type: "integer" },
+        qq: { type: "string", description: "Person whose Wiki source is being corrected." },
+        expectedRevision: { type: "string", description: "Current Wiki source revision, required with qq." },
+      },
       required: ["id"],
     },
     _meta: APP_CALLABLE_META,
   },
   {
     name: "qq_memory_promote",
-    description: "Change a memory's retention tier (0=永久, 3=重要60天, 2=一般30天, 5=小事15天, 1=琐碎7天, 4=短暂1天).",
+    description: "Change a memory's retention tier (0=永久, 3=重要180天, 2=一般90天, 5=小事30天, 1=琐碎14天, 4=短暂3天).",
     inputSchema: {
       type: "object",
       properties: {
@@ -380,7 +396,7 @@ const TOOLS = [
   },
   {
     name: "qq_group_admin",
-    description: "Execute a group admin action (ban, card, title, kick). Requires groupAdminEnabled=true and owner-authorized turn.",
+    description: "Execute a group admin action (ban, card, title, kick). Requires an authenticated management channel and groupAdminEnabled.",
     inputSchema: {
       type: "object",
       properties: {
@@ -389,7 +405,6 @@ const TOOLS = [
         userId: { type: "string" },
         durationSec: { type: "integer" },
         value: { type: "string" },
-        isOwnerTurn: { type: "boolean" },
       },
       required: ["action", "groupId", "userId"],
     },
@@ -417,6 +432,9 @@ const TOOLS = [
         dryRun: { type: "boolean" },
         ownerQQ: { type: "string" },
         botName: { type: "string" },
+        mimicUserQQ: {type:"string",description:"Optional target for reviewed style proposals."},
+        mimicStyleEnabled: {type:"boolean"},
+        mimicYieldSeconds: {type:"integer",minimum:0,maximum:600},
         modelFamily: { type: "string" },
         thinkingLevel: { type: "string", enum: ["low", "medium", "high", "xhigh"] },
         activePersona: { type: "string" },
@@ -437,6 +455,8 @@ const TOOLS = [
         groupFollowUpReplies: { type: "integer", description: "0-10 follow-up replies after wake-up in a group without requiring another @mention." },
         ignoredBotIds: { type: "array", items: { type: "string" }, description: "QQ IDs of other bots to ignore at 0-token in group chats." },
         chimeKeywords: { type: "string", description: "Comma-separated interest keywords that boost group chime-in probability (empty string disables keyword boost)." },
+        workingMemoryTurns: { type: "integer", minimum:0, maximum:256, description:"ACP compact replay window on session creation, in dialogue turns." },
+        episodicMemoryEnabled: { type: "boolean", description:"Keep incremental local episode summaries across turns." },
         firstTurnRecentContextLines: { type: "integer", description: "0-40 preceding chat lines injected as [RECENT] on the first turn of a new session." },
         maxRecentContextLines: { type: "integer", description: "0-20 preceding chat lines injected as [RECENT]." },
         maxGroupBatchItems: { type: "integer", description: "1-20 max group messages merged per batch." },
@@ -472,7 +492,6 @@ const TOOLS = [
         crossSessionMaxHours: { type: "integer" },
         memoryCompressEnabled: { type: "boolean" },
         memoryCompressAfterDays: { type: "integer" },
-        memoryCrystallizeMinHitDays: { type: "integer" },
         affinityEnabled: { type: "boolean" },
         pokeCooldownSec: { type: "integer" },
         groupWelcomeEnabled: { type: "boolean" },
@@ -596,7 +615,7 @@ const TOOLS = [
   },
   {
     name: "qq_memory_maintain",
-    description: "Run memory crystallization/compression/merge maintenance cycle.",
+    description: "Archive expired memories locally and optionally compress or merge older memories.",
     inputSchema: { type: "object", properties: { force: { type: "boolean" } } },
     _meta: APP_CALLABLE_META,
   },
@@ -609,6 +628,21 @@ const TOOLS = [
         userId: { type: "string" },
         force: { type: "boolean" },
         maxPeople: { type: "integer" },
+      },
+    },
+    _meta: APP_CALLABLE_META,
+  },
+  {
+    name: "qq_mimic_evolve",
+    description: "Generate a review-only style or card draft, review a specific draft, or manage approved revisions.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["evolve","save","clear","card_evolve","card_rollback","delta_rollback","approve","reject"] },
+        kind: { type:"string",enum:["delta","card"] },
+        candidateId: { type:"string" },
+        force: { type: "boolean" },
+        text: { type: "string" },
       },
     },
     _meta: APP_CALLABLE_META,
@@ -753,6 +787,8 @@ function buildSelfContainedPanelHtml() {
 }
 
 function checkTargetAllowed(cfg, targetType, targetId) {
+  if (cfg.paused) return { ok: false, reason: "Bot is paused." };
+  if (!/^\d{5,15}$/.test(targetId)) return { ok: false, reason: "Invalid target." };
   if (targetType === "group") {
     if (!cfg.allowAllGroups && !cfg.allowedGroups.includes(targetId)) {
       return { ok: false, reason: `Group ${targetId} is not in allowedGroups.` };
@@ -909,7 +945,7 @@ async function buildGroupMetaMap(conn, groupIds = [], { includeAvatars = true } 
   return out;
 }
 
-async function collectStatusSnapshot({ includeAvatars = true, includeObsoleteMemories = false } = {}) {
+async function collectStatusSnapshot({ includeAvatars = true, includeObsoleteMemories = false, summaryOnly = false } = {}) {
   const cfg = loadConfig();
   const conn = resolveOneBotConnection(cfg);
   let login = null;
@@ -926,13 +962,15 @@ async function collectStatusSnapshot({ includeAvatars = true, includeObsoleteMem
   const personas = listPersonas();
   const active = getPersona(cfg.activePersona || "default");
 
-  const profiles = listUserProfiles(0);
-  const memories = listAllMemories(0, Boolean(includeObsoleteMemories));
+  const profiles = summaryOnly ? [] : listUserProfiles(0);
+  const memories = summaryOnly ? [] : listAllMemories(0, Boolean(includeObsoleteMemories));
   const memoryStats = getMemoryEngineStats();
   const memoryCount = Number(memoryStats?.active ?? memories.filter((m) => Number(m.obsolete || 0) === 0).length);
-  const recallLogs = listRecallLogs(30);
+  const recallLogs = summaryOnly ? [] : listRecallLogs(30);
   const noMemoryUsers = listNoMemoryUsers();
-  const sessions = listChatSessions().slice(0, 50);
+  const allSessions = listChatSessions();
+  const activeSessionCount = allSessions.filter(s => String(s.conversation_id || "").trim()).length;
+  const sessions = allSessions.slice(0, 50);
   const rawBlocked = listBlockedUsers();
   const blockedMemberships = getUserChatMembershipMap(rawBlocked.map((u) => u.userId));
   const blockedUsers = rawBlocked.map((u) => {
@@ -1005,6 +1043,10 @@ async function collectStatusSnapshot({ includeAvatars = true, includeObsoleteMem
       botQQ: cfg.botQQ || "",
       ownerQQ: cfg.ownerQQ,
       botName: cfg.botName,
+      mimicUserQQ: String(cfg.mimicUserQQ || ""),
+      mimicStyleEnabled: cfg.mimicStyleEnabled !== false,
+      mimicYieldSeconds: Number(cfg.mimicYieldSeconds ?? 60),
+      mimicState: getMimicStatus(cfg),
       modelFamily: cfg.modelFamily || "gemini-helium",
       thinkingLevel: cfg.thinkingLevel || "low",
       resolvedModelId: resolveModelId(cfg),
@@ -1022,6 +1064,8 @@ async function collectStatusSnapshot({ includeAvatars = true, includeObsoleteMem
       ignoredBotIds: Array.isArray(cfg.ignoredBotIds) ? cfg.ignoredBotIds.map(String).filter(Boolean) : [],
       chimeKeywords: typeof cfg.chimeKeywords === "string" ? cfg.chimeKeywords : DEFAULT_CHIME_KEYWORDS,
       defaultChimeKeywords: DEFAULT_CHIME_KEYWORDS,
+      workingMemoryTurns: Math.max(0,Math.min(256,Math.round(Number(cfg.workingMemoryTurns ?? 10) || 0))),
+      episodicMemoryEnabled: cfg.episodicMemoryEnabled !== false,
       firstTurnRecentContextLines: Number.isFinite(Number(cfg.firstTurnRecentContextLines)) ? Math.max(0, Math.min(40, Math.round(Number(cfg.firstTurnRecentContextLines)))) : 20,
       maxRecentContextLines: Number.isFinite(Number(cfg.maxRecentContextLines)) ? Math.max(0, Math.min(20, Math.round(Number(cfg.maxRecentContextLines)))) : 5,
       maxGroupBatchItems: Number.isFinite(Number(cfg.maxGroupBatchItems)) ? Math.max(1, Math.min(20, Math.round(Number(cfg.maxGroupBatchItems)))) : 6,
@@ -1041,10 +1085,10 @@ async function collectStatusSnapshot({ includeAvatars = true, includeObsoleteMem
       proactiveQuietStart: Number(cfg.proactiveQuietStart ?? 23),
       proactiveQuietEnd: Number(cfg.proactiveQuietEnd ?? 8),
       memoryDistillEnabled: cfg.memoryDistillEnabled !== false,
-      memoryDistillMinMessages: Number(cfg.memoryDistillMinMessages ?? 40),
-      memoryDistillIntervalMin: Number(cfg.memoryDistillIntervalMin ?? 30),
+      memoryDistillMinMessages: Math.max(10, Math.min(400, Number(cfg.memoryDistillMinMessages ?? 200))),
+      memoryDistillIntervalMin: Number(cfg.memoryDistillIntervalMin ?? 120),
       memoryDistillPresentOnly: Boolean(cfg.memoryDistillPresentOnly),
-      memoryDistillDailyBatches: Number(cfg.memoryDistillDailyBatches ?? 24),
+      memoryDistillDailyBatches: Number(cfg.memoryDistillDailyBatches ?? 30),
       memoryGroupImpressionEnabled: cfg.memoryGroupImpressionEnabled !== false,
       memoryShortTermEnabled: cfg.memoryShortTermEnabled !== false,
       memoryShortTermHours: Number(cfg.memoryShortTermHours ?? 2),
@@ -1062,7 +1106,6 @@ async function collectStatusSnapshot({ includeAvatars = true, includeObsoleteMem
       crossSessionMaxHours: Number.isFinite(Number(cfg.crossSessionMaxHours)) ? Math.max(1, Math.min(72, Math.round(Number(cfg.crossSessionMaxHours)))) : 24,
       memoryCompressEnabled: Boolean(cfg.memoryCompressEnabled),
       memoryCompressAfterDays: Number.isFinite(Number(cfg.memoryCompressAfterDays)) ? Math.max(3, Math.min(365, Math.round(Number(cfg.memoryCompressAfterDays)))) : 14,
-      memoryCrystallizeMinHitDays: Number.isFinite(Number(cfg.memoryCrystallizeMinHitDays)) ? Math.max(2, Math.min(30, Math.round(Number(cfg.memoryCrystallizeMinHitDays)))) : 3,
       affinityEnabled: cfg.affinityEnabled !== false,
       pokeCooldownSec: Number(cfg.pokeCooldownSec ?? 10),
       groupWelcomeEnabled: cfg.groupWelcomeEnabled !== false,
@@ -1076,15 +1119,17 @@ async function collectStatusSnapshot({ includeAvatars = true, includeObsoleteMem
       onebotHasWsToken: Boolean(String(cfg.onebotWsToken || "").trim()),
     },
     sessions,
-    stickersCount: listStickers("", 100).length,
+    activeSessionCount,
+    stickersCount: listStickers("", 500).length,
     profiles,
     memories,
-    obsoleteIncluded: Boolean(includeObsoleteMemories),
+    ...(summaryOnly ? { summaryOnly: true } : {}),
+    obsoleteIncluded: !summaryOnly && Boolean(includeObsoleteMemories),
     memoryCount,
     memoryStats,
     recallLogs,
-    relations: listRelations({ limit: 200 }),
-    impressions: listChatImpressions(100),
+    relations: summaryOnly ? [] : listRelations({ limit: 200 }),
+    impressions: summaryOnly ? [] : listChatImpressions(100),
     distillDaily: getDailyDistillBatches(),
     noMemoryUsers,
     blockedUsers,
@@ -1094,11 +1139,35 @@ async function collectStatusSnapshot({ includeAvatars = true, includeObsoleteMem
   };
 }
 
+// The panel may inspect the original sticker library. A chat only needs
+// public names/labels and selection IDs, never private notes, paths, source
+// rooms, links or previews. Search only the projected fields as well.
+const PUBLIC_EMOTIONS=new Set("开心 高兴 快乐 欢呼 庆祝 大笑 笑 哈哈 偷笑 得意 可爱 喜欢 害羞 激动 感动 惊喜 惊讶 震惊 疑惑 问号 困惑 无语 尴尬 无奈 哭 委屈 难过 伤心 心疼 生气 愤怒 发怒 嫌弃 害怕 紧张 困 疲惫 摸鱼 拥抱 抱抱 安慰 加油 感谢 谢谢 抱歉 道歉 点赞 赞 支持 赞同 拒绝 收到 好的 打招呼 早安 晚安 再见 卖萌 搞笑 调侃 吃瓜".split(" "));
+function chatStickers(query) {
+  const needle=query.toLowerCase();
+  const catalog=[];
+  for (const s of listStickers("",500)) {
+    if (s.source==="builtin") {
+      const {id,name,emoji,tags}=s;
+      catalog.push({id,name,emoji,tags});
+      continue;
+    }
+    if (!/^(?:custom:\d+|[0-9a-f]{8})$/i.test(String(s.id || ""))) continue;
+    const labels=[...new Set([s.category,...String(s.tags||"").split(/[\s,，、]+/)].filter(t=>PUBLIC_EMOTIONS.has(t)))];
+    if (labels.length) catalog.push({id:s.id,name:labels[0],tags:labels.join(" ")});
+  }
+  return catalog.filter(s=>!needle || [s.id,s.name,s.emoji,s.tags].some(t=>t && String(t).toLowerCase().includes(needle)));
+}
+
 async function handleToolCall(name, args = {}) {
+  if (IS_CHAT_READONLY_MODE && !CHAT_READONLY_TOOLS.has(name)) {
+    throw new Error("Tool not permitted in read-only chat mode.");
+  }
   if (name === "qq_open_panel" || name === "qq_get_status") {
     return await collectStatusSnapshot({
       includeAvatars: args.includeAvatars !== false,
       includeObsoleteMemories: Boolean(args.includeObsoleteMemories),
+      summaryOnly: name === "qq_get_status" && args.summaryOnly === true,
     });
   }
 
@@ -1193,6 +1262,7 @@ async function handleToolCall(name, args = {}) {
 
   if (name === "qq_memory_search") {
     const rows = await searchMemoriesHybrid({
+      allowUnscoped: !IS_CHAT_READONLY_MODE,
       query: args.query || "",
       allowedScopes: args.allowedScopes || ["global"],
       limit: args.limit || 10,
@@ -1218,6 +1288,7 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "qq_memory_supersede") {
+    if ("qq" in args || "expectedRevision" in args) return editWikiSource(args, "supersede");
     return supersedeMemory(args.id);
   }
 
@@ -1226,6 +1297,7 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "qq_memory_update") {
+    if ("qq" in args || "expectedRevision" in args) return editWikiSource(args, "update");
     return updateMemoryContent(args.id, args.content);
   }
 
@@ -1237,8 +1309,8 @@ async function handleToolCall(name, args = {}) {
     const query = String(args.query || "").trim();
     const limit = Math.max(1, Math.min(48, Number(args.limit) || 24));
     const offset = Math.max(0, Number(args.offset) || 0);
-    const all = listStickers(query, 500);
-    const includePreview = args.includePreview !== false;
+    const all = IS_CHAT_READONLY_MODE ? chatStickers(query) : listStickers(query, 500);
+    const includePreview = !IS_CHAT_READONLY_MODE && args.includePreview !== false;
     const MAX_PREVIEW_CHARS_PER_PAGE = 1_200_000; // Keep JSON-RPC frame well under host line-length limit
     let previewCharsUsed = 0;
     const stickers = [];
@@ -1309,22 +1381,30 @@ async function handleToolCall(name, args = {}) {
 
   if (name === "qq_poke") {
     const cfg = loadConfig();
-    if (cfg.dryRun) return { ok: true, dryRun: true, wouldPoke: args };
-    const res = await sendPoke(resolveOneBotConnection(cfg), { userId: args.userId, groupId: args.groupId });
+    const userId = String(args.userId ?? "").trim();
+    const groupId = String(args.groupId ?? "").trim();
+    if (!/^\d{5,15}$/.test(userId)) return { ok: false, blocked: true, reason: "Invalid user." };
+    const gate = checkTargetAllowed(cfg, groupId ? "group" : "private", groupId || userId);
+    if (!gate.ok) return { ...gate, blocked: true };
+    if (cfg.dryRun) return { ok: true, dryRun: true, wouldPoke: { userId, groupId } };
+    const res = await sendPoke(resolveOneBotConnection(cfg), { userId, groupId });
     return { ok: true, result: res };
   }
 
   if (name === "qq_group_admin") {
     const cfg = loadConfig();
-    if (!cfg.groupAdminEnabled) {
+    if (!CAN_ADMIN_GROUPS) return { ok: false, blocked: true, reason: "Authenticated administration required." };
+    if (cfg.groupAdminEnabled !== true) {
       return { ok: false, blocked: true, reason: "groupAdminEnabled is false in bot config." };
     }
-    if (!args.isOwnerTurn) {
-      return { ok: false, blocked: true, reason: "Group admin actions require an owner-authorized turn (isOwnerTurn=true)." };
-    }
+    const userId = String(args.userId ?? "").trim();
+    const groupId = String(args.groupId ?? "").trim();
+    if (!/^\d{5,15}$/.test(userId)) return { ok: false, blocked: true, reason: "Invalid user." };
+    const gate = checkTargetAllowed(cfg, "group", groupId);
+    if (!gate.ok) return { ...gate, blocked: true };
     if (cfg.dryRun) return { ok: true, dryRun: true, wouldExecute: args };
     const conn = resolveOneBotConnection(cfg);
-    const { action, groupId, userId, durationSec, value } = args;
+    const { action, durationSec, value } = args;
     if (action === "ban") return { ok: true, result: await setGroupBan(conn, { groupId, userId, durationSec }) };
     if (action === "card") return { ok: true, result: await setGroupCard(conn, { groupId, userId, card: value }) };
     if (action === "title") return { ok: true, result: await setGroupSpecialTitle(conn, { groupId, userId, title: value }) };
@@ -1333,7 +1413,11 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "qq_chat_history") {
-    const action = String(args.action || "list").trim().toLowerCase();
+    const requested = args.action ?? "list";
+    const action = typeof requested === "string" ? requested.trim().toLowerCase() : "";
+    if (action !== "list" && (IS_CHAT_READONLY_MODE || action !== "clear")) {
+      throw new Error("Unsupported history action for this mode.");
+    }
     if (action === "clear") {
       const targetKey = String(args.chatKey || "").trim();
       const res = clearChatLogs({ chatKey: targetKey });
@@ -1398,7 +1482,7 @@ async function handleToolCall(name, args = {}) {
       return { ok: true, unblocked: ok, userId: args.unblockUserId.trim() };
     }
     const patch = {};
-    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "memoryDistillEnabled", "memoryDistillPresentOnly", "memoryGroupImpressionEnabled", "memoryShortTermEnabled", "memoryGroupPublicEnabled", "memoryTierGrowEnabled", "assocEnabled", "crossSessionEnabled", "memoryCompressEnabled", "affinityEnabled", "groupWelcomeEnabled", "autoThinkingRouter", "catWorkspaceMountDismissed"]) {
+    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "mimicStyleEnabled", "episodicMemoryEnabled", "memoryDistillEnabled", "memoryDistillPresentOnly", "memoryGroupImpressionEnabled", "memoryShortTermEnabled", "memoryGroupPublicEnabled", "memoryTierGrowEnabled", "assocEnabled", "crossSessionEnabled", "memoryCompressEnabled", "affinityEnabled", "groupWelcomeEnabled", "autoThinkingRouter", "catWorkspaceMountDismissed"]) {
       if (typeof args[k] === "boolean") patch[k] = args[k];
     }
     for (const k of ["botQQ", "ownerQQ", "botName", "modelFamily", "thinkingLevel", "activePersona", "chimeKeywords", "morningWeatherCity", "snowlumaConfigDir", "onebotHttpUrl", "onebotWsUrl"]) {
@@ -1449,6 +1533,17 @@ async function handleToolCall(name, args = {}) {
     if (Array.isArray(args.ignoredBotIds)) {
       patch.ignoredBotIds = Array.from(new Set(args.ignoredBotIds.map((x) => String(x).trim()).filter((x) => /^\d{5,15}$/.test(x))));
     }
+    if (typeof args.mimicUserQQ === "string") {
+      const uid = args.mimicUserQQ.trim();
+      if (uid && !/^\d{5,15}$/.test(uid)) throw Error("模仿目标 QQ 号格式不正确");
+      patch.mimicUserQQ = uid;
+    }
+    if (Number.isFinite(Number(args.mimicYieldSeconds))) {
+      patch.mimicYieldSeconds = Math.max(0,Math.min(600,Math.round(Number(args.mimicYieldSeconds))));
+    }
+    if (Number.isFinite(Number(args.workingMemoryTurns))) {
+      patch.workingMemoryTurns = Math.max(0, Math.min(256, Math.round(Number(args.workingMemoryTurns))));
+    }
     if (Number.isFinite(Number(args.firstTurnRecentContextLines))) {
       patch.firstTurnRecentContextLines = Math.max(0, Math.min(40, Math.round(Number(args.firstTurnRecentContextLines))));
     }
@@ -1483,7 +1578,7 @@ async function handleToolCall(name, args = {}) {
       patch.proactiveQuietEnd = args.proactiveQuietEnd;
     }
     if (Number.isFinite(Number(args.memoryDistillMinMessages))) {
-      patch.memoryDistillMinMessages = Math.max(10, Math.min(500, Math.round(Number(args.memoryDistillMinMessages))));
+      patch.memoryDistillMinMessages = Math.max(10, Math.min(400, Math.round(Number(args.memoryDistillMinMessages))));
     }
     if (Number.isFinite(Number(args.memoryDistillIntervalMin))) {
       patch.memoryDistillIntervalMin = Math.max(5, Math.min(1440, Math.round(Number(args.memoryDistillIntervalMin))));
@@ -1521,9 +1616,6 @@ async function handleToolCall(name, args = {}) {
     if (Number.isFinite(Number(args.memoryCompressAfterDays))) {
       patch.memoryCompressAfterDays = Math.max(3, Math.min(365, Math.round(Number(args.memoryCompressAfterDays))));
     }
-    if (Number.isFinite(Number(args.memoryCrystallizeMinHitDays))) {
-      patch.memoryCrystallizeMinHitDays = Math.max(2, Math.min(30, Math.round(Number(args.memoryCrystallizeMinHitDays))));
-    }
     if (Number.isFinite(Number(args.pokeCooldownSec))) {
       patch.pokeCooldownSec = Math.max(0, Math.min(600, Math.round(Number(args.pokeCooldownSec))));
     }
@@ -1531,10 +1623,16 @@ async function handleToolCall(name, args = {}) {
       patch.welcomeCooldownSec = Math.max(0, Math.min(600, Math.round(Number(args.welcomeCooldownSec))));
     }
     const updated = saveConfig({ ...current, ...patch });
+    // Turning off background scoring also cancels feedback awaiting a later batch.
+    if (patch.affinityEnabled === false || patch.memoryDistillEnabled === false) discardPendingAffinity();
     if (patch.activePersona) {
       try { syncCatWorkspace(); } catch {}
     }
-    return { ok: true, config: updated };
+    // Never serialize the saved configuration or its nested account profiles.
+    return { ok: true, updated: {
+      paused: Boolean(updated.paused), dryRun: Boolean(updated.dryRun),
+      proactiveEnabled: Boolean(updated.proactiveEnabled),
+    } };
   }
 
   if (name === "qq_token_usage") {
@@ -1568,7 +1666,11 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "qq_memory_impression_save") {
-    return { ok: true, impression: saveChatImpression(args) };
+    const panel = !IS_CHAT_READONLY_MODE && ["authenticated-panel","panel"].includes(process.env.HEPCAT_MCP_MODE);
+    const {chatKey,vibe,topics,impression,shortTerm,shortTermThrough,overwrite}=args;
+    const saved=saveChatImpression({chatKey,vibe,topics,impression,shortTerm,shortTermThrough,overwrite},{panel});
+    if (!saved) throw Error("当前会话已停用，不能保存印象。");
+    return {ok:true,impression:saved};
   }
 
   if (name === "qq_memory_impression_delete") {
@@ -1588,7 +1690,7 @@ async function handleToolCall(name, args = {}) {
 
   if (name === "qq_memory_assoc_preview") {
     if (String(args.action || "preview") === "rebuild") {
-      const rebuilt = buildMemoryAssoc();
+      const rebuilt = await buildMemoryAssoc();
       return { ...rebuilt, stats: getMemoryEngineStats() };
     }
     return await previewMemoryAssoc({
@@ -1603,12 +1705,48 @@ async function handleToolCall(name, args = {}) {
     const uid = String(args.userId || "").trim();
     const cfg = loadConfig();
     if (args.score !== undefined && args.score !== null && args.score !== "") {
-      return setAffinity(uid, Number(args.score), args.reason || "面板调整", { ownerQQ: cfg?.ownerQQ || "" });
+      return setAffinity(uid, Number(args.score), args.reason || "面板调整", { ownerQQ: cfg?.ownerQQ || "", chatKey: "panel" });
     }
     if (args.delta !== undefined && Number(args.delta) !== 0) {
       return nudgeAffinity(uid, Number(args.delta), args.reason || "面板调整", "panel", { ownerQQ: cfg?.ownerQQ || "" });
     }
     return { ok: true, profile: getUserProfile(uid) };
+  }
+
+  if (name === "qq_mimic_evolve") {
+    const action = String(args.action || "evolve").trim().toLowerCase();
+    const cfg = loadConfig();
+    if (action === "approve" || action === "reject") {
+      const result = reviewMimicCandidate(cfg, { kind:args.kind, id:args.candidateId, approve:action==="approve" });
+      return { ...result, mimicState:getMimicStatus(cfg) };
+    }
+    if (action === "delta_rollback") return {...rollbackMimicStyle(cfg),mimicState:getMimicStatus(cfg)};
+    if (action === "clear") {
+      writeMimicStyleDelta("",cfg);
+      return { ok: true, cleared: true, mimicState: getMimicStatus(cfg) };
+    }
+    if (action === "save") {
+      const saved = writeMimicStyleDelta(String(args.text || ""),cfg);
+      return { ok: true, deltaText: saved, mimicState: getMimicStatus(cfg) };
+    }
+    if (action === "card_rollback") {
+      const rb = rollbackPersonaFile(cfg.activePersona || "default", String(args.text || ""));
+      return { ...rb, mimicState: getMimicStatus(loadConfig()) };
+    }
+    if (action === "card_evolve") {
+      try {
+        const out = await callGatewayIpc("/mimic-card-evolve", { force: args.force !== false }, 150000);
+        return { ...out, mimicState: getMimicStatus(loadConfig()) };
+      } catch (err) {
+        return { ok: false, reason: err?.message || "网关未连接，无法执行固定人设活区进化", mimicState: getMimicStatus(cfg) };
+      }
+    }
+    try {
+      const out = await callGatewayIpc("/mimic-evolve", { force: args.force !== false }, 120000);
+      return { ...out, mimicState: getMimicStatus(loadConfig()) };
+    } catch (err) {
+      return { ok: false, reason: err?.message || "网关未连接，无法执行动态提炼", mimicState: getMimicStatus(cfg) };
+    }
   }
 
   if (name === "qq_memory_maintain") {
@@ -1686,9 +1824,11 @@ async function handleToolCall(name, args = {}) {
   throw new Error(`Unknown tool: ${name}`);
 }
 
+// The Linux panel and gateway may inherit different TMPDIR values. Both
+// use the same installation socket unless explicitly overridden.
 function callGatewayIpc(endpointPath, body = {}, timeoutMs = 150000) {
   return new Promise((resolve, reject) => {
-    const sockPath = path.join(os.tmpdir(), "hepcat-gateway-ipc.sock");
+    const sockPath = process.env.HEPCAT_IPC_SOCK || path.join(process.platform === "linux" ? "/tmp" : os.tmpdir(), "hepcat-gateway-ipc.sock");
     const payload = JSON.stringify(body || {});
     const req = http.request(
       {
@@ -1744,6 +1884,15 @@ function sendError(id, code, message) {
 }
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+function finishMcp() {
+  rl.close();
+  process.stdin.pause();
+  // Normal loop exit runs the shared DB close handler. Bound outstanding work
+  // if the parent is stopping while a tool is waiting on an external service.
+  setTimeout(() => process.exit(0), 1200).unref();
+}
+process.once("SIGTERM", finishMcp);
+process.once("SIGINT", finishMcp);
 rl.on("line", async (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;
@@ -1771,7 +1920,7 @@ rl.on("line", async (line) => {
     } else if (method === "tools/list") {
       const visibleTools = IS_CHAT_READONLY_MODE
         ? TOOLS.filter((t) => CHAT_READONLY_TOOLS.has(t.name))
-        : TOOLS;
+        : TOOLS.filter((t) => t.name !== "qq_group_admin" || CAN_ADMIN_GROUPS);
       sendResponse(id, { tools: visibleTools });
     } else if (method === "resources/list") {
       if (IS_CHAT_READONLY_MODE) {
@@ -1814,13 +1963,6 @@ rl.on("line", async (line) => {
         sendResponse(id, {
           isError: true,
           content: [{ type: "text", text: `Tool not permitted in read-only chat mode: ${params?.name}` }],
-        });
-        return;
-      }
-      if (IS_CHAT_READONLY_MODE && params?.name === "qq_chat_history" && params?.arguments?.action === "clear") {
-        sendResponse(id, {
-          isError: true,
-          content: [{ type: "text", text: "Clearing chat history is not permitted in read-only chat mode." }],
         });
         return;
       }

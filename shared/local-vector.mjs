@@ -1,334 +1,319 @@
-// Shared local ML daemon client + local ONNX fallback for semantic embeddings
-// (bge-base-zh-v1.5 int8 768-dim preferred, fallback bge-small-zh-v1.5 int8 512-dim).
-// All Hepcat Bot & Hepcat GPT processes share one single ML daemon process over Unix socket
-// so ONNX model weights are loaded only once in RAM.
-
+// Shared mode is exclusive. Fail closed to lexical recall on service failure.
+// Only HEPCAT_ML_DAEMON=0 opts a process into loading its own ONNX session.
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { getDataDir } from "./config.mjs";
+import { botTempDir } from "./config.mjs";
+import { resolveLocalModelMeta, loadEmbeddingModel, validEmbeddingDim, validEmbeddingKey } from "./model-paths.mjs";
 
 const require = createRequire(import.meta.url);
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PLUGIN_MODELS_DIR = path.resolve(__dirname, "..", "models");
-const DAEMON_SCRIPT_PATH = path.resolve(__dirname, "ml-daemon.mjs");
-
-export const SHARED_ML_SOCK = process.env.HEPCAT_ML_SOCK || path.join(os.tmpdir(), "hepcat-ml.sock");
-const SHARED_MODELS_ROOT = (process.env.HEPCAT_SHARED_MODELS_DIR || path.join(os.homedir(), ".hepcat-bot", "shared-models")).trim();
+const DAEMON_SCRIPT_PATH = fileURLToPath(new URL("./ml-daemon.mjs", import.meta.url));
+export const SHARED_ML_SOCK = process.env.HEPCAT_ML_SOCK || path.join(botTempDir(), "hepcat-ml.sock");
 const USE_SHARED_DAEMON = process.env.HEPCAT_ML_DAEMON !== "0";
 
-let cachedModelMeta = null;
-let cachedDim = 768;
-let lastDaemonAttemptAt = 0;
-let daemonSpawnPromise = null;
+const HEALTH_TTL_MS = 5000;
+const EMBED_LOADING_TTL_MS = 250;
 let cachedHealth = null;
 let cachedHealthAt = 0;
+let checkingHealth = null;
+let lastHealthError = "";
+let lastDaemonAttemptAt = -Infinity;
+let daemonSpawnPromise = null;
+let retryAfter = 0;
 
-function resolveLocalModelMeta() {
-  const candidates = [
-    { dir: path.join(SHARED_MODELS_ROOT, "bge-base-zh-v1.5"), name: "bge-base-zh-v1.5-int8", dim: 768 },
-    { dir: path.join(SHARED_MODELS_ROOT, "bge-small-zh-v1.5"), name: "bge-small-zh-v1.5-int8", dim: 512 },
-    { dir: path.join(getDataDir(), "models"), name: "bge-local-int8", dim: 512 },
-    { dir: PLUGIN_MODELS_DIR, name: "bge-small-zh-v1.5-int8", dim: 512 },
-  ];
-  for (const c of candidates) {
-    if (existsSync(path.join(c.dir, "model_int8.onnx")) && existsSync(path.join(c.dir, "vocab.txt"))) {
-      return c;
-    }
-  }
-  return null;
+// The daemon can answer /health before its model finishes loading. Only this
+// transient response gets a short, demand-driven refresh. All callers still
+// share checkingHealth, and a successful /embed can make us ready sooner.
+function loadingEmbedding(h) {
+  return h?.embedAvailable === true && h.embedLoaded === false && !h.embedError;
+}
+
+function healthTtl() {
+  return loadingEmbedding(cachedHealth) ? EMBED_LOADING_TTL_MS : HEALTH_TTL_MS;
+}
+
+function freshHealth() {
+  const age = Date.now() - cachedHealthAt;
+  return USE_SHARED_DAEMON && age >= 0 && age < healthTtl() ? cachedHealth : null;
 }
 
 export function requestSharedMlDaemon(urlPath, payload = null, timeoutMs = 4000) {
   return new Promise((resolve, reject) => {
-    const bodyStr = payload !== null ? JSON.stringify(payload) : null;
-    const headers = bodyStr !== null
-      ? { "content-type": "application/json", "content-length": Buffer.byteLength(bodyStr) }
-      : {};
-    const req = http.request(
-      {
-        socketPath: SHARED_ML_SOCK,
-        path: urlPath,
-        method: payload !== null ? "POST" : "GET",
-        headers,
-        timeout: timeoutMs,
-      },
-      (res) => {
-        const chunks = [];
-        res.on("data", (c) => chunks.push(c));
-        res.on("end", () => {
-          try {
-            const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
-            if (res.statusCode >= 200 && res.statusCode < 300 && parsed.ok !== false) {
-              resolve(parsed);
-            } else {
-              reject(new Error(parsed.error || `HTTP ${res.statusCode}`));
-            }
-          } catch (err) {
-            reject(err);
+    const body = payload !== null ? JSON.stringify(payload) : null;
+    if (body && Buffer.byteLength(body) > 256 * 1024) throw Error("ML request too large");
+    const headers = body ? { "content-type": "application/json", "content-length": Buffer.byteLength(body) } : {};
+    let req, timer, done = false;
+    function finish(err, data) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (err) reject(err);
+      else resolve(data);
+    }
+    function stop(err) {
+      if (done) return;
+      finish(err);
+      req?.destroy?.();
+    }
+    const timeout = () => stop(Object.assign(Error("ML daemon timeout"), { code:"ETIMEDOUT" }));
+    req = http.request({
+      socketPath: SHARED_ML_SOCK, path: urlPath, method: body ? "POST" : "GET", headers, timeout: timeoutMs,
+    }, res => {
+      const chunks = [];
+      let total = 0;
+      res.on("error", stop);
+      res.on("aborted", () => stop(Error("ML response aborted")));
+      res.on("close", () => stop(Error("ML response closed early")));
+      res.on("data", chunk => {
+        if (done) return;
+        total += chunk.length;
+        if (total > 2 * 1024 * 1024) return stop(Error("ML response too large"));
+        chunks.push(chunk);
+      });
+      res.on("end", () => {
+        if (done) return;
+        try {
+          const data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          if (res.statusCode < 200 || res.statusCode >= 300 || data?.ok !== true) {
+            throw Error(data?.error || "ML HTTP " + res.statusCode);
           }
-        });
-      },
-    );
-    req.on("error", reject);
-    req.on("timeout", () => {
-      req.destroy(new Error("ml-daemon timeout"));
+          finish(null, data);
+        } catch (err) { finish(err); }
+      });
     });
-    if (bodyStr !== null) req.write(bodyStr);
-    req.end();
+    req.on("error", finish);
+    req.on("timeout", timeout);
+    timer = setTimeout(timeout, timeoutMs);
+    try {
+      if (body) req.write(body);
+      req.end();
+    } catch (err) { stop(err); }
   });
+}
+
+function cacheDaemonHealth(health, errorCode = "") {
+  cachedHealth = health;
+  cachedHealthAt = Date.now();
+  lastHealthError = errorCode;
+  return health;
+}
+
+export async function getSharedMlHealth({ refresh = false } = {}) {
+  if (!USE_SHARED_DAEMON) return null;
+  if (!refresh && freshHealth()) return cachedHealth;
+  if (checkingHealth) return checkingHealth;
+  const prior = cachedHealth;
+  checkingHealth = requestSharedMlDaemon("/health", null, 800)
+    .then(h => cachedHealth === prior ? cacheDaemonHealth(h) : freshHealth(),
+      err => cachedHealth === prior ? cacheDaemonHealth(null, err.code || "failed") : freshHealth())
+    .finally(() => { checkingHealth = null; });
+  return checkingHealth;
 }
 
 export async function ensureSharedMlDaemon() {
   if (!USE_SHARED_DAEMON) return false;
-  if (existsSync(SHARED_ML_SOCK)) {
-    try {
-      const h = await requestSharedMlDaemon("/health", null, 800);
-      if (h?.ok) {
-        cachedHealth = h;
-        cachedHealthAt = Date.now();
-        if (Number(h.embedDim) > 0) cachedDim = Number(h.embedDim);
-        return true;
-      }
-    } catch {}
-  }
   if (daemonSpawnPromise) return daemonSpawnPromise;
-  const now = Date.now();
-  if (now - lastDaemonAttemptAt < 10_000) return false;
-  lastDaemonAttemptAt = now;
-
   daemonSpawnPromise = (async () => {
-    try {
-      const script = existsSync(DAEMON_SCRIPT_PATH)
-        ? DAEMON_SCRIPT_PATH
-        : "/opt/hepcat-bot/shared/ml-daemon.mjs";
-      if (!existsSync(script)) return false;
-      const child = spawn(process.execPath, [script], {
-        detached: true,
-        stdio: "ignore",
-        env: { ...process.env },
-      });
-      child.unref();
-      const deadline = Date.now() + 3000;
-      while (Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 120));
-        if (!existsSync(SHARED_ML_SOCK)) continue;
-        try {
-          const h = await requestSharedMlDaemon("/health", null, 500);
-          if (h?.ok) {
-            cachedHealth = h;
-            cachedHealthAt = Date.now();
-            if (Number(h.embedDim) > 0) cachedDim = Number(h.embedDim);
-            return true;
-          }
-        } catch {}
-      }
-      return false;
-    } catch {
-      return false;
-    } finally {
-      daemonSpawnPromise = null;
+    if (existsSync(SHARED_ML_SOCK)) {
+      if (await getSharedMlHealth({ refresh: true })) return true;
+      // A timeout, busy response or malformed packet does not mean that
+      // the listening worker has exited.
+      if (!["ENOENT","ECONNREFUSED"].includes(lastHealthError)) return false;
     }
-  })();
+    cacheDaemonHealth(null);
+    const now = Date.now();
+    if (now - lastDaemonAttemptAt < 10_000 || !existsSync(DAEMON_SCRIPT_PATH)) return false;
+    lastDaemonAttemptAt = now;
+    let failed = false;
+    const child = spawn(process.execPath, [DAEMON_SCRIPT_PATH], {
+      detached: true, stdio: "ignore", env: { ...process.env },
+    });
+    child.on("error", () => { failed = true; });
+    child.unref();
+    for (let i = 0; i < 25 && !failed; i++) {
+      await new Promise(resolve => setTimeout(resolve, 120));
+      if (existsSync(SHARED_ML_SOCK) && await getSharedMlHealth({ refresh:true })) return true;
+      if (lastHealthError && !["ENOENT","ECONNREFUSED"].includes(lastHealthError)) break;
+    }
+    return false;
+  })().catch(() => false).finally(() => { daemonSpawnPromise = null; });
   return daemonSpawnPromise;
 }
 
-// --- In-process fallback (used only when shared daemon is disabled or unreachable) ---
-function buildTokenizer(vocabPath) {
-  const vocab = new Map();
-  readFileSync(vocabPath, "utf8")
-    .split("\n")
-    .forEach((w, i) => {
-      const t = w.replace(/\r$/, "");
-      if (t || i === 0) vocab.set(t, i);
-    });
-  const cls = vocab.get("[CLS]") ?? 101;
-  const sep = vocab.get("[SEP]") ?? 102;
-  const unk = vocab.get("[UNK]") ?? 100;
-
-  function clean(s) {
-    let out = "";
-    for (const ch of String(s ?? "").normalize("NFD")) {
-      if (/[\u0300-\u036f]/.test(ch)) continue;
-      const c = ch.toLowerCase();
-      if (/\s/.test(c)) out += " ";
-      else if (/[\u4e00-\u9fff]/.test(c)) out += ` ${c} `;
-      else if (/[\p{L}\p{N}]/u.test(c)) out += c;
-      else out += ` ${c} `;
-    }
-    return out.replace(/\s+/g, " ").trim();
-  }
-
-  function pieces(tok) {
-    if (vocab.has(tok)) return [vocab.get(tok)];
-    const out = [];
-    let start = 0;
-    while (start < tok.length) {
-      let end = tok.length;
-      let hit = null;
-      while (start < end) {
-        const piece = (start > 0 ? "##" : "") + tok.slice(start, end);
-        if (vocab.has(piece)) {
-          hit = vocab.get(piece);
-          break;
-        }
-        end -= 1;
-      }
-      if (hit == null) return [unk];
-      out.push(hit);
-      start = end;
-    }
-    return out;
-  }
-
-  return function encode(text, maxLen = 256) {
-    const ids = [cls];
-    for (const tok of clean(text).split(" ")) {
-      if (!tok) continue;
-      for (const id of pieces(tok)) {
-        ids.push(id);
-        if (ids.length >= maxLen - 1) break;
-      }
-      if (ids.length >= maxLen - 1) break;
-    }
-    ids.push(sep);
-    return ids;
-  };
-}
-
-let cachedTokenizer = null;
-let cachedSession = null;
-let loadingPromise = null;
-let lastError = "";
-
-export function getLocalVectorStatus() {
-  const meta = resolveLocalModelMeta();
-  cachedModelMeta = meta;
-  if (meta?.dim && !cachedHealth?.embedDim) cachedDim = meta.dim;
-  if (!meta) {
-    return { ready: false, reason: "missing model_int8.onnx or vocab.txt", modelDir: "", modelName: "", dim: 0, sharedDaemon: false };
-  }
-  try {
-    require.resolve("onnxruntime-node");
-  } catch (err) {
-    return { ready: false, reason: `onnxruntime-node not installed: ${err?.message || err}`, modelDir: meta.dir, modelName: meta.name, dim: cachedDim, sharedDaemon: false };
-  }
-  if (lastError && !cachedHealth?.ok) {
-    return { ready: false, reason: lastError, modelDir: meta.dir, modelName: meta.name, dim: cachedDim, sharedDaemon: false };
-  }
-  return {
-    ready: true,
-    reason: "",
-    modelDir: cachedHealth?.embedDir || meta.dir,
-    modelName: cachedHealth?.embedModel || meta.name,
-    dim: Number(cachedHealth?.embedDim) || cachedDim || meta.dim,
-    sharedDaemon: Boolean(USE_SHARED_DAEMON && (cachedHealth?.ok || existsSync(SHARED_ML_SOCK))),
-    daemonPid: cachedHealth?.pid || 0,
-    daemonRssMB: cachedHealth?.rssMB || 0,
-  };
-}
+let localModel = null;
+let localLoading = null;
+let localError = "";
 
 async function ensureLocalSession() {
-  if (cachedSession) return cachedSession;
-  if (loadingPromise) return loadingPromise;
-  loadingPromise = (async () => {
-    const meta = resolveLocalModelMeta();
-    if (!meta) {
-      lastError = "missing model_int8.onnx or vocab.txt";
-      throw new Error(lastError);
-    }
-    let ort;
-    try {
-      ort = require("onnxruntime-node");
-    } catch (err) {
-      lastError = `onnxruntime-node load failed: ${err?.message || err}`;
-      throw new Error(lastError);
-    }
-    if (!cachedTokenizer) {
-      cachedTokenizer = buildTokenizer(path.join(meta.dir, "vocab.txt"));
-    }
-    const session = await ort.InferenceSession.create(path.join(meta.dir, "model_int8.onnx"), {
-      intraOpNumThreads: 2,
-      graphOptimizationLevel: "all",
-    });
-    session._ort = ort;
-    cachedSession = session;
-    lastError = "";
-    return session;
-  })().catch((err) => {
-    loadingPromise = null;
-    throw err;
-  });
-  return loadingPromise;
+  if (USE_SHARED_DAEMON) throw Error("in-process ONNX disabled in shared mode");
+  if (localModel) return localModel;
+  if (!localLoading) {
+    localLoading = Promise.resolve().then(() => {
+      const meta = resolveLocalModelMeta();
+      if (!meta) throw Error("missing model_int8.onnx or vocab.txt");
+      return loadEmbeddingModel(meta, require("onnxruntime-node"));
+    }).then(model => {
+      localError = "";
+      return localModel = model;
+    }).catch(err => {
+      localError = String(err.message || err);
+      retryAfter = Date.now() + 30_000;
+      throw err;
+    }).finally(() => { localLoading = null; });
+  }
+  return localLoading;
 }
 
-export async function embedLocalText(text) {
-  const clean = String(text || "").trim();
-  if (!clean) return null;
+function unavailable(reason, pending = false) {
+  return { ready:false, reason, pending, sharedDaemon:false, daemonPid:0, daemonRssMB:0,
+    modelDir:"", modelName:"", modelKey:"", dim:0 };
+}
 
+export function getLocalVectorStatus() {
+  if (Date.now() < retryAfter) return unavailable(localError || "ML temporarily unavailable");
   if (USE_SHARED_DAEMON) {
-    try {
-      if (!existsSync(SHARED_ML_SOCK)) {
-        await ensureSharedMlDaemon();
+    const h = freshHealth();
+    const age = Date.now() - cachedHealthAt;
+    if (!h && lastHealthError && !["ENOENT","ECONNREFUSED"].includes(lastHealthError) && age >= 0 && age < 2000) {
+      return unavailable("shared ML health check failed");
+    }
+    if (!h) {
+      if (existsSync(SHARED_ML_SOCK) && (!cachedHealthAt || age < 0 || age >= healthTtl())) {
+        void getSharedMlHealth();
       }
-      if (existsSync(SHARED_ML_SOCK)) {
-        const resp = await requestSharedMlDaemon("/embed", { text: clean }, 5000);
-        if (resp?.vectorB64) {
-          if (Number(resp.dim) > 0) cachedDim = Number(resp.dim);
-          const buf = Buffer.from(resp.vectorB64, "base64");
-          return bufferToFloat32(buf);
+      return unavailable("checking shared ML service", true);
+    }
+    if (!h.embedAvailable || h.embedError) return unavailable(h.embedError || "embedding unavailable");
+    if (h.embedLoaded === false || !validEmbeddingDim(h.embedDim)) {
+      return unavailable("embedding not loaded", loadingEmbedding(h));
+    }
+    const key = h.protocol === 2 && h.embedLoaded === true && Number.isInteger(h.pid) && h.pid > 0
+      && validEmbeddingKey(h.embedModelKey, h.embedDim) ? h.embedModelKey : "";
+    return {
+      ready: Boolean(key), reason:key ? "" : "unversioned ML daemon", sharedDaemon:true, daemonPid:h.pid,
+      daemonRssMB:h.rssMB, modelDir:h.embedDir, modelName:h.embedModel, modelKey:key, dim:h.embedDim,
+    };
+  }
+  if (!localModel) {
+    if (!resolveLocalModelMeta()) return unavailable("missing model_int8.onnx or vocab.txt");
+    return unavailable("local embedding not loaded", true);
+  }
+  return { ready:true, reason:"", modelDir:localModel.meta.dir, modelName:localModel.meta.name,
+    dim:localModel.dim, modelKey:localModel.modelKey, sharedDaemon:false, daemonPid:0, daemonRssMB:0 };
+}
+
+export async function getReadyVectorStatus() {
+  const status = getLocalVectorStatus();
+  if (!status.pending) return status;
+  if (USE_SHARED_DAEMON) {
+    if (!existsSync(SHARED_ML_SOCK)) await ensureSharedMlDaemon();
+    else if (!await getSharedMlHealth() && ["ENOENT","ECONNREFUSED"].includes(lastHealthError)) {
+      await ensureSharedMlDaemon();
+    }
+  } else {
+    try { await ensureLocalSession(); } catch {}
+  }
+  return getLocalVectorStatus();
+}
+
+function tagVector(vec, modelKey) {
+  Object.defineProperty(vec, "modelKey", { value:modelKey });
+  return vec;
+}
+
+function decodeVector(encoded, dim, key) {
+  if (typeof encoded !== "string" || encoded.length !== Math.ceil(dim * 4 / 3) * 4) throw Error("invalid ML bytes");
+  const bytes = Buffer.from(encoded, "base64");
+  if (bytes.length !== dim * 4 || bytes.toString("base64") !== encoded) throw Error("invalid ML vector length");
+  const vec = bufferToFloat32(bytes);
+  let norm = 0;
+  for (const x of vec) norm += x * x;
+  if (!Number.isFinite(norm) || (key && Math.abs(norm - 1) > 0.001)) throw Error("invalid ML vector norm");
+  return tagVector(vec, key);
+}
+
+async function embedOnDaemon(batch, kind) {
+  if (!existsSync(SHARED_ML_SOCK) && !await ensureSharedMlDaemon()) throw Error("ML unavailable");
+  const payload = batch.length === 1 ? { text:batch[0].text } : { texts:batch.map(item => item.text) };
+  const reply = await requestSharedMlDaemon("/embed", { ...payload, kind, includeHealth:true }, 5000);
+  const { dim, model, modelKey:key = "", health:h } = reply;
+  const vectors = batch.length === 1 ? [reply.vectorB64] : reply.vectors;
+  if (!validEmbeddingDim(dim) || !Array.isArray(vectors) || vectors.length !== batch.length
+      || (key !== "" && !validEmbeddingKey(key, dim))) throw Error("invalid ML response");
+  if (h) {
+    if (h.ok !== true || !h.embedAvailable || h.embedError || h.embedLoaded === false ||
+        (key && (h.protocol !== 2 || h.embedLoaded !== true || !Number.isInteger(h.pid) || h.pid <= 0)) ||
+        (!key && h.protocol === 2) ||
+        h.embedDim !== dim || h.embedModel !== model || (h.embedModelKey ?? "") !== key) {
+      throw Error("inconsistent ML identity");
+    }
+  } else if (key) throw Error("missing ML health metadata");
+  const result = vectors.map(v => decodeVector(v, dim, key));
+  if (h) cacheDaemonHealth(h);
+  else if (!freshHealth() || cachedHealth.embedModel !== model || cachedHealth.embedDim !== dim || cachedHealth.embedModelKey) {
+    // Old workers had no per-batch health or identity. Never assign the
+    // refreshed worker's key to an earlier unversioned response.
+    await getSharedMlHealth({ refresh:true });
+  }
+  return result;
+}
+
+// Coalesce same-turn inserts into small batches. The database retains
+// unscheduled rows for its existing backfill pass, including on overload.
+const pending = [];
+let draining = false;
+const MAX_PENDING = 64;
+const BATCH_SIZE = 8;
+
+async function drain() {
+  try {
+    while (pending.length) {
+      const kind = pending[0].kind;
+      const batch = [];
+      while (pending[0]?.kind === kind && batch.length < BATCH_SIZE) {
+        const item = pending.shift();
+        if (Date.now() - item.queuedAt > 5000) item.resolve(null);
+        else batch.push(item);
+      }
+      if (!batch.length) continue;
+      try {
+        let vectors;
+        if (USE_SHARED_DAEMON) vectors = await embedOnDaemon(batch, kind);
+        else {
+          const model = await ensureLocalSession();
+          vectors = [];
+          for (const item of batch) vectors.push(tagVector(await model.run(item.text, kind), model.modelKey));
         }
-        return null;
-      }
-    } catch {
-      // Try spawning once if socket was stale, otherwise fall back to local session
-      const started = await ensureSharedMlDaemon();
-      if (started) {
-        try {
-          const resp = await requestSharedMlDaemon("/embed", { text: clean }, 5000);
-          if (resp?.vectorB64) {
-            if (Number(resp.dim) > 0) cachedDim = Number(resp.dim);
-            const buf = Buffer.from(resp.vectorB64, "base64");
-            return bufferToFloat32(buf);
-          }
-          return null;
-        } catch {}
+        batch.forEach((item, i) => item.resolve(vectors[i]));
+      } catch (err) {
+        retryAfter = Math.max(retryAfter, Date.now() + 2000);
+        if (USE_SHARED_DAEMON) cacheDaemonHealth(null, err.code || "failed");
+        for (const item of [...batch, ...pending.splice(0)]) item.resolve(null);
       }
     }
-  }
+  } finally { draining = false; }
+}
 
-  const session = await ensureLocalSession();
-  const ort = session._ort;
-  const ids = cachedTokenizer(clean);
-  const toTensor = (arr) => new ort.Tensor("int64", BigInt64Array.from(arr, (v) => BigInt(v)), [1, arr.length]);
-  const feeds = {
-    input_ids: toTensor(ids),
-    attention_mask: toTensor(ids.map(() => 1)),
-  };
-  if (session.inputNames.includes("token_type_ids")) {
-    feeds.token_type_ids = toTensor(ids.map(() => 0));
+export async function embedLocalText(text, { kind = "passage" } = {}) {
+  const clean = String(text || "").trim().slice(0, 4096);
+  if (!clean || Date.now() < retryAfter) return null;
+  if (pending.length >= MAX_PENDING) {
+    // Preserve an interactive query slot under a flood of background writes.
+    if (kind !== "query" || pending.at(-1)?.kind !== "passage") return null;
+    pending.pop().resolve(null);
   }
-  const out = await session.run(feeds);
-  const first = out[Object.keys(out)[0]];
-  const dims = Array.isArray(first.dims) ? first.dims : [];
-  cachedDim = Number(dims[dims.length - 1]) || cachedDim;
-
-  const rawData = first.data;
-  const clsLen = Math.min(cachedDim, rawData.length);
-  const pooled = new Float32Array(cachedDim);
-  let norm = 0;
-  for (let d = 0; d < clsLen; d++) {
-    const val = rawData[d];
-    pooled[d] = val;
-    norm += val * val;
-  }
-  norm = Math.sqrt(norm) || 1;
-  for (let d = 0; d < clsLen; d++) pooled[d] /= norm;
-  return pooled;
+  return new Promise(resolve => {
+    const item = { text:clean, kind:kind === "query" ? "query" : "passage", queuedAt:Date.now(), resolve };
+    if (item.kind === "query") pending.unshift(item);
+    else pending.push(item);
+    if (!draining) {
+      draining = true;
+      queueMicrotask(drain);
+    }
+  });
 }
 
 export function float32ToBuffer(vec) {
@@ -349,7 +334,10 @@ export function bufferToFloat32(buf) {
 
 export function cosineSimilarity(a, b) {
   if (!a || !b || a.length !== b.length || a.length === 0) return 0;
+  // Chime responses can outlive a daemon restart. A database vector has
+  // already passed the SQL model filter and may arrive without a JS tag.
+  if (a.modelKey === "" || b.modelKey === "" || (a.modelKey && b.modelKey && a.modelKey !== b.modelKey)) return 0;
   let dot = 0;
   for (let i = 0; i < a.length; i++) dot += a[i] * b[i];
-  return dot;
+  return Number.isFinite(dot) ? dot : 0;
 }

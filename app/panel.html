@@ -220,17 +220,7 @@
       background: linear-gradient(135deg, rgba(16, 185, 129, 0.4), rgba(52, 211, 153, 0.25));
       border-color: rgba(110, 231, 183, 0.5);
     }
-    /* Preset Templates, Token Charts & Split-Pane Sessions */
-    .preset-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 10px; }
-    .preset-card {
-      padding: 12px 14px; border-radius: 12px; text-align: left; cursor: pointer;
-      background: rgba(255, 255, 255, 0.025); border: 1px solid var(--border);
-      display: flex; flex-direction: column; gap: 6px; transition: all 0.16s ease;
-    }
-    .preset-card:hover { border-color: var(--border-hi); background: rgba(139, 92, 246, 0.08); transform: translateY(-1px); }
-    .preset-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-    .preset-title { font-size: 13px; font-weight: 700; color: var(--text); }
-    .preset-desc { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+    /* Token charts and split-pane sessions */
     .bar-chart { display: flex; align-items: flex-end; gap: 8px; height: 150px; padding: 12px 6px 4px; }
     .bar-col { flex: 1; min-width: 24px; display: flex; flex-direction: column; align-items: center; gap: 6px; height: 100%; justify-content: flex-end; }
     .bar-fill {
@@ -786,12 +776,12 @@
     .kpi-val { font-size: 17px; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
     /* Pipeline / switches / presets / groups */
-    .pipe-card, .switch-item, .preset-card, .group-item, .persona-card, .emo-card, .diary-item, .sess-item {
+    .pipe-card, .switch-item, .group-item, .persona-card, .emo-card, .diary-item, .sess-item {
       background: rgba(255, 255, 255, 0.022);
       transition: border-color 0.2s var(--ease), background 0.2s var(--ease), transform 0.2s var(--ease), box-shadow 0.2s var(--ease);
     }
     .pipe-card { border-radius: 14px; padding: 14px; }
-    .pipe-card:hover, .preset-card:hover, .persona-card:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28); }
+    .pipe-card:hover, .persona-card:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28); }
     .pipe-dot { width: 8px; height: 8px; }
     .pipe-dot.warn { box-shadow: 0 0 8px rgba(251, 191, 36, 0.6); }
     .pipe-dot.err { box-shadow: 0 0 8px rgba(251, 113, 133, 0.6); }
@@ -912,7 +902,7 @@
       .hero-right, .hero-stats { width: 100%; justify-content: space-between; flex-wrap: wrap; }
       .hero-stat { min-width: 0; flex: 1 1 80px; padding: 8px 10px; }
       .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 8px; }
-      .switch-grid, .pipe-grid, .grid, .preset-grid, .persona-grid, .split-2 {
+      .switch-grid, .pipe-grid, .grid, .persona-grid, .split-2 {
         grid-template-columns: 1fr !important;
         gap: 8px;
       }
@@ -931,31 +921,7 @@
       .btn.sm { min-height: 32px; padding: 5px 10px; }
       .pipe-v { max-width: 55vw; }
       .chat-bubble { max-width: 94%; }
-      .mem-item, .list-item, .profile-item { flex-wrap: wrap !important; }
-      #profileList .list { padding: 6px !important; }
-      #profileList .list li {
-        flex-direction: column !important;
-        align-items: stretch !important;
-        gap: 8px !important;
-        padding: 10px 8px !important;
-      }
-      #profileList .profile-left {
-        flex: none !important;
-        width: 100% !important;
-        min-width: 0 !important;
-      }
-      #profileList .profile-right {
-        flex: none !important;
-        width: 100% !important;
-        flex-wrap: wrap !important;
-        align-items: flex-start !important;
-        gap: 8px !important;
-      }
-      #profileList .profile-desc {
-        flex: 1 1 100% !important;
-        width: 100% !important;
-        white-space: normal !important;
-      }
+      .mem-item, .list-item { flex-wrap: wrap !important; }
       .toast { left: 12px; right: 12px; bottom: 14px; max-width: none; }
       .tok-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 8px !important; }
       .tok-chat-row { flex-direction: column !important; align-items: stretch !important; gap: 6px !important; }
@@ -1145,6 +1111,44 @@
     .pw-aff-pill.high { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; border-color: rgba(16, 185, 129, 0.35); }
     .pw-aff-pill.neg { background: rgba(239, 68, 68, 0.16); color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }
     .pw-detail { display: grid; gap: 12px; min-width: 0; }
+    .chime-override {
+      display: grid; grid-template-columns: minmax(100px, 1.4fr) repeat(3, minmax(0, 1fr)) auto;
+      gap: 8px; align-items: center; padding: 10px; border: 1px solid var(--border);
+      border-radius: 10px; background: rgba(255,255,255,.02);
+    }
+    .chime-override input, .chime-override label { min-width: 0; width: 100%; }
+    .wiki-body { margin-top: 8px; line-height: 1.8; font-size: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .wiki-sentence {
+      display: inline; border: 0; padding: 0; text-align: left; font: inherit; white-space: inherit;
+      color: var(--text); background: none; cursor: pointer; border-radius: 4px; overflow-wrap: anywhere;
+    }
+    .wiki-sentence:hover, .wiki-sentence[aria-pressed="true"] { background: rgba(167,139,250,.19); color: #ddd6fe; }
+    .wiki-help { font-size: 12px; line-height: 1.6; }
+    .wiki-sources, .wiki-editor {
+      margin-top: 12px; padding: 12px; min-width: 0; background: rgba(139,92,246,.06);
+      border: 1px solid rgba(167,139,250,.3); border-radius: 12px; scroll-margin: 64px;
+    }
+    .wiki-sources > * + *, .wiki-editor > * + * { margin-top: 8px; }
+    .wiki-sources input, .wiki-editor textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+    .wiki-matches { overflow-y: auto; max-height: min(40vh, 330px); }
+    .wiki-match {
+      width: 100%; padding: 10px 6px; border: 0; border-top: 1px solid var(--border);
+      display: grid; gap: 4px; background: none; font-size: 13px; text-align: left;
+      line-height: 1.6; color: var(--text); cursor: pointer; overflow-wrap: anywhere;
+    }
+    .wiki-match:hover, .wiki-match:focus-visible { background: rgba(167,139,250,.12); }
+    .wiki-match .muted { font-size: 12px; }
+    .wiki-editor .wiki-error { color: #fda4af; }
+    .wiki-editor .row, #pwWikiCard .row { flex-wrap: wrap; gap: 6px; }
+    @media (max-width: 740px) {
+      .chime-override { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .chime-override > div, .chime-override > button { grid-column: 1 / -1; }
+      .chime-override > button { justify-self: end; }
+      .wiki-editor .btn, .wiki-match { min-height: 38px; }
+      .wiki-sources input, .wiki-editor textarea { font-size: 16px; }
+    }
+    .override-extra { grid-column: 1 / -1; font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+    .override-extra summary { cursor: pointer; }
     .pw-back { display: none; }
     .pw-hero {
       display: flex; gap: 14px; align-items: flex-start; padding: 16px 18px;
@@ -1305,7 +1309,8 @@
               <div id="pageDesc" class="page-desc">服务链路状态、关键指标与运行开关一览。</div>
             </div>
             <div class="row">
-              <label class="toggle ok" title="机器人总开关（开启 / 暂停响应）"><input id="topMasterToggle" type="checkbox" checked /><span class="toggle-track"></span></label>
+              <label class="muted" for="topMasterToggle">总开关</label>
+              <label class="toggle ok" title="机器人总开关（开启 / 暂停响应）"><input id="topMasterToggle" type="checkbox" aria-label="机器人总开关" checked /><span class="toggle-track"></span></label>
               <span id="botBadge" class="badge"><span class="dot"></span><span>加载中</span></span>
               <button id="refreshBtn" class="btn sm">刷新</button>
             </div>
@@ -1314,20 +1319,6 @@
 
     <!-- Tab 1: Overview -->
     <div id="tab-overview" class="stack">
-      <div id="catWsBanner" class="card hidden" style="border-color:rgba(251,191,36,0.45);background:linear-gradient(135deg,rgba(251,191,36,0.12),rgba(245,158,11,0.05));">
-        <div class="card-head" style="margin-bottom:6px;">
-          <h2 class="card-title" style="color:#fbbf24;">⚠ 首次使用请挂载隔离工作区 cat-workspace</h2>
-          <div class="row" style="gap:6px;">
-            <button id="catWsCopyBtn" class="btn sm">复制路径</button>
-            <button id="catWsDismissBtn" class="btn ok sm">我已挂载</button>
-          </div>
-        </div>
-        <div class="muted" style="font-size:12px;line-height:1.55;">
-          为避免 QQ 人设与协议污染普通编程工作区，请将下方目录添加到 Antigravity 左侧 <b>hepcat-bot/gateway</b> 项目的「文件夹列表」中（仅需操作一次，升级/重启无需重复添加）：
-        </div>
-        <div id="catWsPath" class="mono" style="margin-top:6px;padding:6px 10px;border-radius:8px;background:rgba(0,0,0,0.28);border:1px solid rgba(251,191,36,0.25);font-size:12px;word-break:break-all;user-select:all;">--</div>
-      </div>
-
       <div class="hero-banner">
         <div class="hero-left">
           <div id="heroAvatar" class="hero-avatar">H</div>
@@ -1350,11 +1341,8 @@
           <h2 class="card-title">✦ 服务链路</h2>
           <div class="row">
             <span class="muted">QQ → SnowLuma → OneBot → Hepcat</span>
-            <button id="ovSlStartBtn" class="btn ok sm">启动 SnowLuma</button>
-            <button id="ovSlStopBtn" class="btn danger sm">停止</button>
           </div>
         </div>
-        <div id="ovChain" class="hidden"></div>
         <div id="ovPipeGrid" class="pipe-grid"></div>
       </div>
 
@@ -1367,20 +1355,13 @@
 
       <div class="card">
         <div class="card-head">
-          <h2 class="card-title">✦ 运行总开关与快捷控制</h2>
+          <h2 class="card-title">✦ 快捷控制</h2>
         </div>
         <div class="switch-grid">
           <div class="switch-item">
             <div class="switch-info">
-              <span class="switch-title">机器人总开关</span>
-              <span id="swMasterSub" class="switch-sub">正常响应 QQ 消息</span>
-            </div>
-            <label class="toggle ok"><input id="swMaster" type="checkbox" checked /><span class="toggle-track"></span></label>
-          </div>
-          <div class="switch-item">
-            <div class="switch-info">
               <span class="switch-title">试运行模式 (Dry Run)</span>
-              <span class="switch-sub">仅生成日志，不真发消息</span>
+              <span class="switch-sub">普通回复不会发到 QQ，仍会调用模型，可能消耗额度</span>
             </div>
             <label class="toggle"><input id="swDryRun" type="checkbox" /><span class="toggle-track"></span></label>
           </div>
@@ -1392,10 +1373,6 @@
             <label class="toggle"><input id="swProactive" type="checkbox" /><span class="toggle-track"></span></label>
           </div>
         </div>
-        <div class="hidden">
-          <button id="pillPaused" class="pill">运行中</button>
-          <button id="pillDryRun" class="pill">试运行: 关</button>
-        </div>
       </div>
     </div>
 
@@ -1405,7 +1382,7 @@
         <div class="card-head">
           <h2 class="card-title">✦ 长期记忆系统（6 级留存 · 联想图 · 跨会话 · 群印象）</h2>
           <div class="row">
-            <span id="memDailyChip" class="chip mono">今日 0/24 批</span>
+            <span id="memDailyChip" class="chip mono">今日已整理 —</span>
             <button id="memDistillNowBtn" class="btn primary sm">现在整理一次</button>
             <button id="memRefreshBtn" class="btn sm">刷新</button>
           </div>
@@ -1436,8 +1413,8 @@
             <div id="memStatAssocSub" class="l">条联想关联</div>
           </div>
           <div class="mem-stat">
-            <div id="memStatLastDistill" class="n sm">还没整理过</div>
-            <div id="memStatLastDistillSub" class="l">上次整理</div>
+            <div id="memStatLastDistill" class="n sm">暂无进度</div>
+            <div id="memStatLastDistillSub" class="l">补记进度更新</div>
           </div>
         </div>
 
@@ -1455,11 +1432,11 @@
             <select id="memTierFilter" style="width:115px;">
               <option value="all">全部档位</option>
               <option value="0">永久</option>
-              <option value="3">重要 (60天)</option>
-              <option value="2">一般 (30天)</option>
-              <option value="5">小事 (15天)</option>
-              <option value="1">琐碎 (7天)</option>
-              <option value="4">短暂 (1天)</option>
+              <option value="3">重要 (180天)</option>
+              <option value="2">一般 (90天)</option>
+              <option value="5">小事 (30天)</option>
+              <option value="1">琐碎 (14天)</option>
+              <option value="4">短暂 (3天)</option>
             </select>
             <label class="check" style="margin-left:4px;"><input id="memShowObsolete" type="checkbox" /><span>含过时</span></label>
           </div>
@@ -1472,12 +1449,12 @@
                 <label class="field">主题 (subject)<input id="newMemSubject" type="text" placeholder="关于谁（可选）" /></label>
                 <label class="field">保留档位
                   <select id="newMemTier">
-                    <option value="0">永久（永不过期）</option>
-                    <option value="3">重要（60天）</option>
-                    <option value="2" selected>一般（30天）</option>
-                    <option value="5">小事（15天）</option>
-                    <option value="1">琐碎（7天）</option>
-                    <option value="4">短暂（1天）</option>
+                    <option value="0">永久（无默认期限）</option>
+                    <option value="3">重要（180天）</option>
+                    <option value="2" selected>一般（90天）</option>
+                    <option value="5">小事（30天）</option>
+                    <option value="1">琐碎（14天）</option>
+                    <option value="4">短暂（3天）</option>
                   </select>
                 </label>
               </div>
@@ -1494,7 +1471,7 @@
         <!-- Sub-tab: 记忆设置 (Aurabot-style full settings panel) -->
         <div id="memSubSettings" class="stack hidden" style="gap:12px;">
           <div class="mem-save-bar">
-            <span class="muted" style="font-size:12px;">参考 Aurabot 记忆控制台结构，所有开关与参数实时写入配置（无需重启面板）。</span>
+            <span class="muted" style="font-size:12px;">调整后点「保存记忆设置」生效。维护和重建可在「联想/日志」中操作。</span>
             <button id="saveMemorySettingsBtn" class="btn primary sm">保存记忆设置</button>
           </div>
 
@@ -1503,18 +1480,14 @@
             <div class="mc-head">
               <div>
                 <h3 class="mc-title">记忆整理与预算</h3>
-                <p class="mc-desc">长期记忆来自聊天中的主动记事、主模型独立会话后台提炼与手动添加。</p>
-              </div>
-              <div class="row" style="gap:6px;">
-                <button id="memSettingsDistillBtn" class="btn sm">现在整理一次</button>
-                <button id="memSettingsMaintainBtn" class="btn sm">运行老化维护</button>
+                <p class="mc-desc">普通私聊和群聊空闲 10 分钟后轮换。有值得记住的新内容时，先用原会话整理。工作模式独立，不读写社交记忆。</p>
               </div>
             </div>
             <div class="mem-pref-rows">
               <div class="mem-pref-row">
                 <div class="mem-pref-info">
-                  <div class="mem-pref-label">启用主模型后台自动整理长期记忆</div>
-                  <div class="mem-pref-hint">定时由主模型在独立低档临时会话里整理新聊天的事实、档案与关系；也可在 QQ 私聊发 <code>/整理记忆</code> 立即触发。</div>
+                  <div class="mem-pref-label">自动整理长期记忆和人物 Wiki</div>
+                  <div class="mem-pref-hint">后台定期补记轮换时遗漏的内容。手动整理可用上方按钮或私聊发送 <code>/整理记忆</code>。</div>
                 </div>
                 <div class="mem-pref-ctrl">
                   <label class="mem-switch"><input id="memoryDistillEnabled" type="checkbox" /><span class="sl"></span></label>
@@ -1523,7 +1496,7 @@
               <div class="mem-pref-row">
                 <div class="mem-pref-info">
                   <div class="mem-pref-label">仅在场窗口提炼</div>
-                  <div class="mem-pref-hint">默认关（像 Aurabot 一样全量提炼潜水群聊）；开启后只提炼机器人在场聊过的窗口。</div>
+                  <div class="mem-pref-hint">开启后只整理机器人参与过的聊天片段。</div>
                 </div>
                 <div class="mem-pref-ctrl">
                   <label class="mem-switch"><input id="memoryDistillPresentOnly" type="checkbox" /><span class="sl"></span></label>
@@ -1540,17 +1513,17 @@
               </div>
               <div class="mem-pref-row">
                 <div class="mem-pref-info">
-                  <div class="mem-pref-label">后台整理触发阈值（过滤后精华条数）</div>
-                  <div class="mem-pref-hint">滤掉水聊与 AI 机器人后，累计达到该条数立刻整理一批（默认 200，10~500）。</div>
+                  <div class="mem-pref-label">后台补记的消息门槛</div>
+                  <div class="mem-pref-hint">过滤闲聊后达到门槛，下次检查时整理。默认 200 条，可设 10～400 条。</div>
                 </div>
                 <div class="mem-pref-ctrl">
-                  <input id="memoryDistillMinMessages" type="number" min="10" max="500" />
+                  <input id="memoryDistillMinMessages" type="number" min="10" max="400" />
                 </div>
               </div>
               <div class="mem-pref-row">
                 <div class="mem-pref-info">
-                  <div class="mem-pref-label">后台整理时间兜底（分钟）</div>
-                  <div class="mem-pref-hint">未攒满精华条数时，距上次整理满该时长自动整理一次（默认 120 分钟）。</div>
+                  <div class="mem-pref-label">少量消息的等待时间（分钟）</div>
+                  <div class="mem-pref-hint">消息不足时，从上次处理和最早待处理消息中较晚的时间算起。默认等待 120 分钟。</div>
                 </div>
                 <div class="mem-pref-ctrl">
                   <input id="memoryDistillIntervalMin" type="number" min="5" max="1440" />
@@ -1558,8 +1531,8 @@
               </div>
               <div class="mem-pref-row">
                 <div class="mem-pref-info">
-                  <div class="mem-pref-label">每日最大整理批次上限</div>
-                  <div class="mem-pref-hint">控制每天最多调用多少次后台记忆整理，防止刷爆 Token 预算（1~200）。</div>
+                  <div class="mem-pref-label">每日自动整理上限（批）</div>
+                  <div class="mem-pref-hint">轮换整理和后台补记共用额度。手动整理可超出上限。</div>
                 </div>
                 <div class="mem-pref-ctrl">
                   <input id="memoryDistillDailyBatches" type="number" min="1" max="200" />
@@ -1642,7 +1615,6 @@
                 <h3 class="mc-title">🔗 记忆联想与加深</h3>
                 <p class="mc-desc">用本地 ONNX 向量模型离线建边（不联网、不花钱），严格按作用域与人物分桶避免串私聊。</p>
               </div>
-              <button id="memSettingsRebuildAssocBtn" class="btn sm">重建联想图</button>
             </div>
             <div id="memVectorWarnNote" class="mem-note warn hidden">⚠️ 本地向量模型尚未就绪：记忆仍可按关键词召回，联想建边会在模型就绪后自动生效。</div>
             <div class="mem-pref-rows">
@@ -1658,10 +1630,10 @@
               <div class="mem-pref-row">
                 <div class="mem-pref-info">
                   <div class="mem-pref-label">多相似才算关联（余弦相似度门槛）</div>
-                  <div class="mem-pref-hint">门槛越高连边越少越准；默认 45%。改完建议点右上角「重建联想图」。</div>
+                  <div class="mem-pref-hint">门槛越高，关联越少。默认 45%，保存后可在「联想/日志」重建联想图。</div>
                 </div>
                 <div class="mem-pref-ctrl">
-                  <input id="assocMinSim" type="range" min="0.30" max="0.90" step="0.05" />
+                  <input id="assocMinSim" type="range" min="0.25" max="0.95" step="0.01" />
                   <span id="assocMinSimVal" class="mem-pref-val mono">45%</span>
                 </div>
               </div>
@@ -1703,8 +1675,8 @@
                   </div>
                   <div class="mem-pref-row">
                     <div class="mem-pref-info">
-                      <div class="mem-pref-label">记忆加深（行为驱动升档）</div>
-                      <div class="mem-pref-hint">被反复想起（含联想命中）且跨天数达标后，自动从短暂→琐碎→小事→一般→重要→永久升档。</div>
+                      <div class="mem-pref-label">有效命中时自动升档</div>
+                      <div class="mem-pref-hint">再次用到这条记忆时，若累计命中天数等条件达标，就会升到下一档。</div>
                     </div>
                     <div class="mem-pref-ctrl">
                       <label class="mem-switch"><input id="memoryTierGrowEnabled" type="checkbox" /><span class="sl"></span></label>
@@ -1720,14 +1692,14 @@
             <div class="mc-head">
               <div>
                 <h3 class="mc-title">人物、好感与群印象</h3>
-                <p class="mc-desc">控制群友关系好感度与群氛围印象提炼，详细档案在左侧「群友档案与隐私」编辑。</p>
+                <p class="mc-desc">在「人物墙」查看每个人的档案、分数和变动记录。</p>
               </div>
             </div>
             <div class="mem-pref-rows">
               <div class="mem-pref-row">
                 <div class="mem-pref-info">
-                  <div class="mem-pref-label">启用渐进好感度（-100~100 &amp; &lt;affinity/&gt;）</div>
-                  <div class="mem-pref-hint">允许模型按互动微调对群友的好感度，并在回复前注入渐进曲线标签。</div>
+                  <div class="mem-pref-label">后台统计好感度（−100～100）</div>
+                  <div class="mem-pref-hint">整理时根据互动更新群友分数。主人不自动计分，普通聊天不向模型提供分数。</div>
                 </div>
                 <div class="mem-pref-ctrl">
                   <label class="mem-switch"><input id="affinityEnabled" type="checkbox" /><span class="sl"></span></label>
@@ -1745,19 +1717,19 @@
             </div>
           </div>
 
-          <!-- Card 5: 分层记忆、浓缩与遗忘 -->
+          <!-- Card 5: 记忆期限与归档 -->
           <div class="mem-card-inner">
             <div class="mc-head">
               <div>
-                <h3 class="mc-title">📚 分层记忆、浓缩与遗忘</h3>
-                <p class="mc-desc">旧的琐碎记忆会先按遗忘曲线衰减，常被想起的会自动结晶保活；开启浓缩后每日合并概括成长期抽象印象。</p>
+                <h3 class="mc-title">📚 记忆期限与归档</h3>
+                <p class="mc-desc">下方为各档基础期限，跨天命中可延长保留期。有明确截止日期的记忆按该日期处理。关闭模型压缩后，每天仍会在本地归档过期记忆。</p>
               </div>
             </div>
             <div class="mem-pref-rows">
               <div class="mem-pref-row">
                 <div class="mem-pref-info">
-                  <div class="mem-pref-label">启用每日旧记忆压缩 / 结晶 / 合并</div>
-                  <div class="mem-pref-hint">每日一次：把临期高命中记忆结晶，并在开启浓缩时由主模型低档会话将过期簇合并为概括记忆（保留数字并防编造）。</div>
+                  <div class="mem-pref-label">每日用模型压缩旧记忆</div>
+                  <div class="mem-pref-hint">将符合条件的旧记忆合并为概括，可能消耗 Token。</div>
                 </div>
                 <div class="mem-pref-ctrl">
                   <label class="mem-switch"><input id="memoryCompressEnabled" type="checkbox" /><span class="sl"></span></label>
@@ -1765,20 +1737,11 @@
               </div>
               <div class="mem-pref-row">
                 <div class="mem-pref-info">
-                  <div class="mem-pref-label">多久以前的事开始浓缩（天）</div>
-                  <div class="mem-pref-hint">最近几天的具体细节原样保留，超过此天数的旧琐碎才参与浓缩（3~365，默认 14）。</div>
+                  <div class="mem-pref-label">参与压缩的最短时间（天）</div>
+                  <div class="mem-pref-hint">保留最近几天的细节，默认 14 天。</div>
                 </div>
                 <div class="mem-pref-ctrl">
                   <input id="memoryCompressAfterDays" type="number" min="3" max="365" />
-                </div>
-              </div>
-              <div class="mem-pref-row">
-                <div class="mem-pref-info">
-                  <div class="mem-pref-label">遗忘曲线结晶最少命中天数</div>
-                  <div class="mem-pref-hint">临近到期前累计在不同日期被想起达到该天数时，自动升档保活（2~30，默认 3）。</div>
-                </div>
-                <div class="mem-pref-ctrl">
-                  <input id="memoryCrystallizeMinHitDays" type="number" min="2" max="30" />
                 </div>
               </div>
             </div>
@@ -1865,7 +1828,6 @@
               </div>
             </div>
           </details>
-          <div id="memImpList" class="hidden"></div>
         </div>
 
         <!-- Sub-tab: 联想/日志 -->
@@ -1920,36 +1882,8 @@
       </div>
 
 
-      <!-- Sub-tab: Legacy Profiles & Privacy -->
-      <div id="pwPaneLegacy" class="stack hidden">
-      <div class="card hidden" aria-hidden="true">
-        <div class="card-head">
-          <h2 class="card-title">✦ 群友人物档案（按群聊 / 私聊分组）</h2>
-          <button id="addProfileBtn" class="btn primary sm">保存档案</button>
-        </div>
-        <div class="grid">
-          <label class="field">QQ 号<input id="profUserId" type="text" /></label>
-          <label class="field">昵称<input id="profNick" type="text" /></label>
-          <label class="field">关系<input id="profRel" type="text" /></label>
-          <label class="field">别称 (alias)<input id="profAlias" type="text" /></label>
-          <label class="field">说话风格 (style)<input id="profStyle" type="text" /></label>
-          <label class="field">生日 (MM-DD)<input id="profBirthday" type="text" placeholder="如 08-15" /></label>
-          <label class="field">好感 (like)
-            <select id="profLike">
-              <option value="">默认</option>
-              <option value="喜欢">喜欢</option>
-              <option value="讨厌">讨厌</option>
-            </select>
-          </label>
-          <label class="field">称呼/账号 (handle)<input id="profHandle" type="text" /></label>
-          <label class="field">好感度 (-100~100)<input id="profAffinity" type="number" min="-100" max="100" step="1" placeholder="默认 60" /></label>
-          <label class="check" style="align-self:end;"><input id="profAutomated" type="checkbox" /><span>自动播报机器人</span></label>
-          <label class="field" style="grid-column:1 / -1;">人设/特点 (persona)<input id="profPersona" type="text" /></label>
-          <label class="field" style="grid-column:1 / -1;">印象备注<textarea id="profImp" style="min-height:56px;"></textarea></label>
-        </div>
-        <ul id="profileList" class="list"><li class="muted">暂无人物档案</li></ul>
-      </div>
-
+      <!-- Sub-tab: Privacy -->
+      <div id="pwPanePrivacy" class="stack hidden">
       <div class="card">
         <div class="card-head">
           <h2 class="card-title">✦ 隐私名单 · 不再记住（按群聊 / 私聊分组）</h2>
@@ -2030,14 +1964,13 @@
               <option value="xhigh">XHigh（极高思考）</option>
             </select>
           </label>
-          <label class="field">主动搭话最短间隔 (分钟，之后随机触发)<input id="proactiveInterval" type="number" min="10" max="1440" /></label>
+          <label class="field">主动搭话间隔（分钟，开关在运行总览）<input id="proactiveInterval" type="number" min="10" max="1440" /></label>
           <label class="field">免打扰开始 (小时)<input id="quietStart" type="number" min="0" max="23" /></label>
           <label class="field">免打扰结束 (小时)<input id="quietEnd" type="number" min="0" max="23" /></label>
         </div>
         <div class="row" style="gap:14px;">
           <label class="check"><input id="splitReplies" type="checkbox" /><span>按 ||| 自动拆条发送</span></label>
-          <label class="check"><input id="proactiveEnabled" type="checkbox" /><span>允许主动找主人搭话</span></label>
-          <label class="check"><input id="autoThinkingRouter" type="checkbox" /><span>自动切换思考档位（本地规则快通道，私聊 + 群聊均生效，群聊自动单轮隔离升档）</span></label>
+          <label class="check"><input id="autoThinkingRouter" type="checkbox" /><span>自动切换思考档位（仅主人私聊使用 Neon 模型时生效）</span></label>
         </div>
       </div>
 
@@ -2046,10 +1979,14 @@
           <h2 class="card-title">✦ 上下文与省 Token 预算</h2>
           <button id="saveBudgetBtn" class="btn primary sm">保存预算设置</button>
         </div>
-        <div class="muted" style="font-size:12px;">随时手动调节每轮喂给模型的历史消息、批处理合并条数、单条字数截断与记忆注入数量，实时生效（无需重启）。</div>
+        <div class="muted" style="font-size:12px;">普通聊天空闲 10 分钟后换会话，持续聊天仍受轮数和 Token 上限约束。主人私聊用 /工作 进入独立编码会话，可使用 agy-fast，发 /聊天 返回。</div>
         <div class="grid">
-          <label class="field">首轮注入历史条数 (0~40)<input id="firstTurnRecentContextLines" type="number" min="0" max="40" /></label>
-          <label class="field">平常注入历史条数 (0~20)<input id="maxRecentContextLines" type="number" min="0" max="20" /></label>
+          <label class="field">ACP 新会话原话回放轮数 (0~256)<input id="workingMemoryTurns" type="number" min="0" max="256" step="1" />
+            <span class="muted" style="font-size:12px;">默认 10 轮。仅在新建或恢复会话时回放，填 0 关闭。连续对话只补充新消息。</span>
+          </label>
+          <label class="check"><input id="episodicMemoryEnabled" type="checkbox" /><span>本地增量摘要，保留称呼、约定、地点与待办</span></label>
+          <label class="field">潜水插话首轮参考条数（0 关闭，非零至少 16 条）<input id="firstTurnRecentContextLines" type="number" min="0" max="40" /></label>
+          <label class="field">连续对话补充历史条数 (0~20)<input id="maxRecentContextLines" type="number" min="0" max="20" /></label>
           <label class="field">群聊单批合并上限 (1~20)<input id="maxGroupBatchItems" type="number" min="1" max="20" /></label>
           <label class="field">群聊普通消息截断字数 (40~1000)<input id="maxMsgChars" type="number" min="40" max="1000" step="10" /></label>
           <label class="field">私聊/直呼消息截断字数 (80~2000)<input id="maxDirectMsgChars" type="number" min="80" max="2000" step="20" /></label>
@@ -2201,13 +2138,6 @@
             </div>
             <label class="toggle"><input id="allowPrivateNonOwner" type="checkbox" /><span class="toggle-track"></span></label>
           </div>
-          <div class="switch-item">
-            <div class="switch-info">
-              <span class="switch-title">允许主人口头群管</span>
-              <span class="switch-sub">允许主人用自然语言禁言 / 改名片</span>
-            </div>
-            <label class="toggle"><input id="groupAdminEnabled" type="checkbox" /><span class="toggle-track"></span></label>
-          </div>
         </div>
 
         <div class="grid" style="align-items:stretch">
@@ -2237,7 +2167,7 @@
           </div>
           <div class="chime-box" style="background:rgba(255,255,255,0.02);border-color:var(--border)">
             <label class="field">唤醒后继续回复次数 (0~10)<input id="groupFollowUpReplies" type="number" min="0" max="10" step="1" /></label>
-            <div class="muted" style="font-size:11.5px">被 @、叫名字或引用回复唤醒后，接下来几轮未 @ 消息也会自动跟进回复（0=关闭，3 分钟内有效，自动跳过水词与引用他人）。</div>
+            <div class="muted" style="font-size:11.5px">被 @、叫名字或引用回复唤醒后，接下来几轮未 @ 消息也会自动跟进回复（0=关闭，默认 2 分钟内有效，自动跳过水词与引用他人）。</div>
           </div>
           <div class="chime-box" style="background:rgba(255,255,255,0.02);border-color:var(--border)">
             <label class="field">默认插话冷却 (分钟, 0=无冷却)<input id="groupChimeCooldownMin" type="number" min="0" max="120" step="1" /></label>
@@ -2251,7 +2181,7 @@
 
         <div class="chime-box" style="margin-top:10px;background:rgba(255,255,255,0.02);border-color:var(--border)">
           <div class="between" style="margin-bottom:6px">
-            <span style="font-weight:700;font-size:13px">🎯 插话兴趣关键词（命中后插话概率 ×3）</span>
+            <span style="font-weight:700;font-size:13px">🎯 插话兴趣关键词（命中后权重 ×2，最终概率上限 85%）</span>
             <button id="resetChimeKeywordsBtn" type="button" class="btn sm">恢复默认</button>
           </div>
           <textarea id="chimeKeywords" rows="3" style="width:100%;font-size:12.5px;line-height:1.5;resize:vertical;" placeholder="用逗号或换行分隔，例如：Gemini, 谷歌, AI, bug, 猫猫, 游戏"></textarea>
@@ -2310,11 +2240,11 @@
         </div>
         <div class="tok-kpi-grid" id="tokKpiGrid">
           <div class="tok-kpi"><div class="tok-kpi-lbl">总消耗 Token</div><div class="tok-kpi-val" id="tokTotal">--</div><div class="tok-kpi-sub" id="tokTotalSub">等待加载…</div></div>
-          <div class="tok-kpi"><div class="tok-kpi-lbl">有效回复</div><div class="tok-kpi-val" id="tokReply">--</div><div class="tok-kpi-sub" id="tokReplySub">--</div></div>
-          <div class="tok-kpi"><div class="tok-kpi-lbl">沉默监听 (NO_REPLY)</div><div class="tok-kpi-val" id="tokSilent">--</div><div class="tok-kpi-sub" id="tokSilentSub">--</div></div>
+          <div class="tok-kpi"><div class="tok-kpi-lbl">回复相关调用</div><div class="tok-kpi-val" id="tokReply">--</div><div class="tok-kpi-sub" id="tokReplySub">--</div></div>
+          <div class="tok-kpi"><div class="tok-kpi-lbl">静默或中断</div><div class="tok-kpi-val" id="tokSilent">--</div><div class="tok-kpi-sub" id="tokSilentSub">--</div></div>
           <div class="tok-kpi"><div class="tok-kpi-lbl">KV Cache 命中率</div><div class="tok-kpi-val" id="tokCache">--</div><div class="tok-kpi-sub" id="tokCacheSub">--</div></div>
           <div class="tok-kpi"><div class="tok-kpi-lbl">思考 Token (Thought)</div><div class="tok-kpi-val" id="tokThought">--</div><div class="tok-kpi-sub" id="tokThoughtSub">--</div></div>
-          <div class="tok-kpi"><div class="tok-kpi-lbl">输入 / 输出拆解</div><div class="tok-kpi-val" id="tokIo">--</div><div class="tok-kpi-sub" id="tokIoSub">--</div></div>
+          <div class="tok-kpi"><div class="tok-kpi-lbl">实测输入 / 输出</div><div class="tok-kpi-val" id="tokIo">--</div><div class="tok-kpi-sub" id="tokIoSub">--</div></div>
         </div>
       </div>
 
@@ -2322,8 +2252,8 @@
         <div class="card-head">
           <h2 class="card-title">✦ 24 小时消耗趋势</h2>
           <div class="tok-legend">
-            <span><i class="tok-dot tok-seg-reply"></i>有效回复</span>
-            <span><i class="tok-dot tok-seg-silent"></i>沉默监听</span>
+            <span><i class="tok-dot tok-seg-reply"></i>回复相关调用</span>
+            <span><i class="tok-dot tok-seg-silent"></i>静默或中断</span>
             <span><i class="tok-dot tok-seg-bg"></i>后台任务</span>
           </div>
         </div>
@@ -2355,7 +2285,7 @@
       <div class="split-2">
         <div class="card">
           <div class="card-head">
-            <h2 class="card-title">✦ 活跃会话</h2>
+            <h2 class="card-title">✦ 最近会话（最多 50 个）</h2>
             <div class="row">
               <button id="sessRefreshBtn" class="btn sm">刷新</button>
               <button id="sessClearAllBtn" class="btn sm danger">清空全部消息</button>
@@ -2365,7 +2295,7 @@
             <input id="sessManualKey" class="input sm mono" style="flex:1;min-width:0" />
             <button id="sessManualLoadBtn" class="btn primary sm">查看</button>
           </div>
-          <div id="sessList" class="stack" style="gap:6px;max-height:420px;overflow-y:auto"><div class="muted">点击「刷新」加载活跃会话列表</div></div>
+          <div id="sessList" class="stack" style="gap:6px;max-height:420px;overflow-y:auto"><div class="muted">点击「刷新」加载最近会话列表</div></div>
         </div>
 
         <div class="card">
@@ -2420,16 +2350,91 @@
       try { return JSON.parse(text); } catch { return { raw: text }; }
     }
 
+    class PanelToolError extends Error {}
+    // Handle uncaught button failures once. Buttons with custom catch/finally
+    // blocks keep their own messages and cleanup.
+    window.addEventListener('unhandledrejection', (event) => {
+      if (!(event.reason instanceof PanelToolError)) return;
+      event.preventDefault();
+      toast(event.reason.message, true);
+    });
+
     async function callTool(name, args = {}) {
-      const res = await app.callServerTool({ name, arguments: args });
-      return parseToolResult(res);
+      let res;
+      try {
+        res = await app.callServerTool({ name, arguments: args });
+      } catch (err) {
+        throw new PanelToolError(err?.message || '连接失败，请稍后重试');
+      }
+      const data = parseToolResult(res);
+      const saving = name === 'qq_config_update' || name.endsWith('_save') || name.endsWith('_update')
+        || name === 'qq_memory_no_memory' || name === 'qq_memory_promote';
+      const nested = data?.memory || data?.profile || data?.impression;
+      if (res?.isError || !data || data.ok === false || data.success === false
+          || ((saving || name === 'qq_memory_supersede' || name === 'qq_memory_affinity') && (data.ok !== true || nested?.ok === false || nested?.blocked === true))) {
+        const reason = data?.error || data?.message || data?.reason || data?.raw || nested?.reason;
+        throw new PanelToolError(String(reason || (saving ? '保存失败，未收到成功确认' : '操作失败，请稍后重试')));
+      }
+      return data;
     }
 
-    async function refreshStatus() {
-      const data = await callTool('qq_get_status', {
-        includeObsoleteMemories: Boolean($('memShowObsolete')?.checked),
-      });
-      if (data) render(data);
+    function quietHour(id, fallback) {
+      const value = $(id).value.trim();
+      if (!value) return fallback;
+      const hour = Number(value);
+      if (!Number.isInteger(hour) || hour < 0 || hour > 23) throw new PanelToolError('免打扰时间请输入 0 到 23 的整数');
+      return hour;
+    }
+
+    // Only read-only views time out here. Do not retry a mutation or time out
+    // a long-running maintenance task while it is still working on the server.
+    async function readPanelTool(name, args) {
+      let timer;
+      try {
+        const timeout = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new PanelToolError('读取超时，请重试')), 35000);
+        });
+        return await Promise.race([callTool(name, args), timeout]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    let statusSequence = 0;
+    let tokenSequence = 0;
+    let historySequence = 0;
+    let stickerSequence = 0;
+    let personSequence = 0;
+    function needsDetailedStatus() {
+      const tab = document.querySelector('.tab.active')?.dataset?.tab;
+      return tab === 'memory' || tab === 'sessions';
+    }
+    async function refreshStatus({ skipWall = false } = {}) {
+      const seq = ++statusSequence;
+      const summaryOnly = Boolean(window.__HEPCAT_WEB_MODE__) && !needsDetailedStatus();
+      let data;
+      try {
+        data = await readPanelTool('qq_get_status', {
+          ...(summaryOnly ? { summaryOnly: true } : {}),
+          includeObsoleteMemories: Boolean($('memShowObsolete')?.checked),
+        });
+        if (!data?.config) throw new PanelToolError('状态加载失败，请刷新重试');
+      } catch (error) {
+        if (seq !== statusSequence) return;
+        if (!state?.config) {
+          for (const id of ['botBadge', 'heroStatus', 'memGroups']) {
+            if ($(id)) $(id).textContent = '加载失败，请刷新重试';
+          }
+        }
+        throw error;
+      }
+      if (seq !== statusSequence) return;
+      // The user may have changed tabs during the first request.
+      if (summaryOnly && data?.summaryOnly && needsDetailedStatus()) return refreshStatus();
+      render(data);
+      if (pwWallVisible() && !skipWall) {
+        await loadPersonaWall({ keepSelected: true, refreshDetail: !pwHasEditor() });
+      }
     }
 
     document.querySelectorAll('.tab').forEach((btn) => {
@@ -2446,14 +2451,17 @@
           $('pageDesc').textContent = meta[2];
         }
         try { localStorage.setItem('hepcat.lastTab', target); } catch {}
+        if (state?.summaryOnly && needsDetailedStatus()) {
+          refreshStatus().catch(() => toast('详情加载失败，请刷新重试', true));
+        }
         if (target === 'tokens') loadTokenUsage();
-        if (target === 'profiles') ensurePersonaWallLoaded();
+        if (target === 'memory' && !state?.summaryOnly && pwWallVisible()) ensurePersonaWallLoaded();
         window.scrollTo({ top: 0, behavior: 'smooth' });
       });
     });
     const PAGE_META = {
       overview: ['运行监控', '运行总览', '服务链路状态、关键指标与运行开关一览。'],
-      tokens: ['运行监控', 'Token 用量', '24 小时消耗趋势、沉默监听占比、缓存命中率与分群/私聊明细。'],
+      tokens: ['运行监控', 'Token 用量', '24 小时消耗趋势、静默或中断调用占比、缓存命中率与分群/私聊明细。'],
       sessions: ['运行监控', '会话记录', '按群聊与私聊回溯本地归档的近期对话消息。'],
       snowluma: ['连接与账号', '网关与账号', 'SnowLuma 启停与状态检测、OneBot 端点和 Hook 账号切换。'],
       groups: ['连接与账号', '群聊与权限', '触发规则、随机插话概率、已加群聊列表与白名单管理。'],
@@ -2509,6 +2517,13 @@
       return 'chip';
     }
 
+    function setAvatarSource(img, uri) {
+      // The protected web panel fetches same-origin avatars with its header.
+      // The embedded app and open web panel retain their normal image URLs.
+      if (window.__HEPCAT_WEB_MODE__ && app.setPanelAvatar?.(img, uri)) return;
+      img.src = uri;
+    }
+
     function createAvatarEl(qq, label = '') {
       const cleanQQ = String(qq || '').trim();
       const ch = String(label || cleanQQ || '?').trim().slice(0, 1).toUpperCase() || '?';
@@ -2524,7 +2539,7 @@
       const img = document.createElement('img');
       img.className = 'qq-avatar';
       img.loading = 'lazy';
-      img.src = cachedDataUri;
+      setAvatarSource(img, cachedDataUri);
       img.alt = label || cleanQQ;
       img.onerror = () => {
         img.replaceWith(makeFallback());
@@ -2546,7 +2561,7 @@
       const img = document.createElement('img');
       img.className = 'qq-avatar';
       img.loading = 'lazy';
-      img.src = uri;
+      setAvatarSource(img, uri);
       img.alt = label || cleanGid;
       img.onerror = () => img.replaceWith(makeFallback());
       return img;
@@ -2604,22 +2619,18 @@
       });
     }
 
-    function fillProfileForm(p) {
-      if ($('profUserId')) $('profUserId').value = p.user_id || '';
-      if ($('profNick')) $('profNick').value = p.nickname || '';
-      if ($('profRel')) $('profRel').value = p.relationship || '';
-      if ($('profAlias')) $('profAlias').value = p.alias || '';
-      if ($('profStyle')) $('profStyle').value = p.style || '';
-      if ($('profBirthday')) $('profBirthday').value = p.birthday || '';
-      if ($('profLike')) $('profLike').value = p.like_status || '';
-      if ($('profHandle')) $('profHandle').value = p.handle || '';
-      if ($('profAffinity')) $('profAffinity').value = Number.isFinite(Number(p.affinity)) ? String(p.affinity) : '60';
-      if ($('profPersona')) $('profPersona').value = p.persona || '';
-      if ($('profAutomated')) $('profAutomated').checked = Boolean(p.is_automated);
-      if ($('profImp')) $('profImp').value = p.impression || '';
-    }
-
+    const dependentSettings = {
+      memoryCompressEnabled: ['memoryCompressAfterDays'],
+      memoryShortTermEnabled: ['memoryShortTermHours', 'memoryShortTermChars'],
+      crossSessionEnabled: ['crossSessionMaxChars', 'crossSessionMaxHours'],
+      assocEnabled: ['assocExtraSlots', 'assocMinSim', 'assocHops', 'assocPerNode', 'assocHopDecay'],
+    };
     function updateMemoryControlReadouts() {
+      for (const [toggle, ids] of Object.entries(dependentSettings)) {
+        for (const id of ids) {
+          $(id)?.closest('.mem-pref-row')?.classList.toggle('hidden', !$(toggle).checked);
+        }
+      }
       const direct = Number($('maxMemoriesPerTurn')?.value ?? 3);
       const assoc = Number($('assocExtraSlots')?.value ?? 2);
       const minSim = Number($('assocMinSim')?.value ?? 0.45);
@@ -2630,15 +2641,15 @@
       if ($('assocMinSimVal')) $('assocMinSimVal').textContent = `${Math.round(minSim * 100)}%`;
       if ($('assocHopDecayVal')) $('assocHopDecayVal').textContent = `${Math.round(decay * 100)}%`;
       if ($('memRecallSummaryNote')) {
-        $('memRecallSummaryNote').textContent = assocOn
-          ? `当前效果：每轮最多直接想起 ${direct} 条 + 联想 ${assoc} 条（合计最多 ${direct + assoc} 条）。`
-          : `当前效果：每轮最多直接想起 ${direct} 条（向量联想已关闭）。`;
+        $('memRecallSummaryNote').textContent = direct === 0 ? '直接召回已关闭，本轮也不追加联想。'
+          : assocOn ? `每轮直接召回最多 ${direct} 条，联想最多 ${assoc} 条，共 ${direct + assoc} 条。`
+          : `每轮直接召回最多 ${direct} 条，联想已关闭。`;
       }
     }
 
     function renderAurabotMemoryTabs(data) {
       const daily = data.distillDaily || { count: 0 };
-      const cap = Number(data.config?.memoryDistillDailyBatches ?? 24);
+      const cap = Number(data.config?.memoryDistillDailyBatches ?? 30);
       if ($('memDailyChip')) $('memDailyChip').textContent = `今日 ${daily.count || 0}/${cap} 批`;
 
       const relations = data.relations || [];
@@ -2676,12 +2687,12 @@
       if ($('memStatLastDistill')) {
         $('memStatLastDistill').textContent = stats.lastDistillAt
           ? new Date(stats.lastDistillAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
-          : '还没整理过';
+          : '暂无进度';
       }
       if ($('memStatLastDistillSub')) {
         $('memStatLastDistillSub').textContent = stats.lastMaintDate
-          ? `上次整理 · 维护 ${stats.lastMaintDate}`
-          : '上次整理';
+          ? `补记进度更新 · 维护 ${stats.lastMaintDate}`
+          : '补记进度更新';
       }
       if ($('memAssocSettingHint')) {
         $('memAssocSettingHint').textContent = `已建 ${stats.assocEdges ?? 0} 条关联（${stats.assocNodes ?? 0} 节点）${stats.assocAt ? ' · ' + new Date(stats.assocAt).toLocaleString('zh-CN', { hour12: false }) + ' 更新' : ''}；关闭后只做直接召回。`;
@@ -2696,7 +2707,7 @@
         for (const t of data.factTiers) {
           const chip = document.createElement('span');
           chip.className = 'chip';
-          chip.textContent = t.days === null ? `${t.label}：永不过期` : `${t.label}：${t.days} 天`;
+          chip.textContent = t.days === null ? `${t.label} · 无默认期限` : `${t.label} · ${t.days} 天`;
           tierPills.appendChild(chip);
         }
       }
@@ -2733,54 +2744,6 @@
             box.appendChild(left);
             box.appendChild(delBtn);
             relList.appendChild(box);
-          }
-        }
-      }
-
-      const impList = $('memImpList');
-      if (impList) {
-        impList.innerHTML = '';
-        if (impressions.length === 0) {
-          impList.innerHTML = '<div class="muted">暂无群/私聊印象</div>';
-        } else {
-          for (const imp of impressions) {
-            const box = document.createElement('div');
-            box.className = 'mem-item';
-            box.style.cursor = 'pointer';
-            box.addEventListener('click', () => {
-              if ($('impChatKey')) $('impChatKey').value = imp.chat_key || '';
-              if ($('impVibe')) $('impVibe').value = imp.vibe || '';
-              if ($('impTopics')) $('impTopics').value = imp.topics || '';
-              if ($('impText')) $('impText').value = imp.impression || '';
-              if ($('impShortTerm')) $('impShortTerm').value = imp.short_term || '';
-            });
-            const left = document.createElement('div');
-            left.style.flex = '1';
-            const title = document.createElement('div');
-            title.innerHTML = `<strong>${imp.chat_key}</strong>`;
-            const detail = document.createElement('div');
-            detail.className = 'muted';
-            detail.style.fontSize = '12px';
-            detail.textContent = [
-              imp.vibe && `氛围: ${imp.vibe}`,
-              imp.topics && `话题: ${imp.topics}`,
-              imp.impression && `印象: ${imp.impression}`,
-              imp.short_term && `近期: ${imp.short_term}`,
-            ].filter(Boolean).join(' ｜ ') || '--';
-            left.appendChild(title);
-            left.appendChild(detail);
-            const delBtn = document.createElement('button');
-            delBtn.className = 'btn sm danger';
-            delBtn.textContent = '清空';
-            delBtn.addEventListener('click', async (ev) => {
-              ev.stopPropagation();
-              await callTool('qq_memory_impression_delete', { chatKey: imp.chat_key });
-              await refreshStatus();
-              toast('已清空印象');
-            });
-            box.appendChild(left);
-            box.appendChild(delBtn);
-            impList.appendChild(box);
           }
         }
       }
@@ -3014,7 +2977,7 @@
             if (m.subject && m.subject !== pg.name) {
               const subSpan = document.createElement('span'); subSpan.className = 'muted'; subSpan.textContent = m.subject; topLine.appendChild(subSpan);
             }
-            const srcMap = { 'deepseek-distill': 'DeepSeek整理', 'self-distill': '主模型整理', inline: '内联记事', command: '指令记住', tool: '工具写入', abstract: '压缩概括', crystallized: '结晶化' };
+            const srcMap = { 'deepseek-distill': 'DeepSeek整理', 'self-distill': '主模型整理', rotation: '轮换前记忆', inline: '内联记事', command: '指令记住', tool: '工具写入', panel: '面板添加', abstract: '压缩概括', crystallized: '历史结晶' };
             if (m.source && srcMap[m.source]) {
               const srcSpan = document.createElement('span');
               srcSpan.className = 'muted';
@@ -3102,191 +3065,6 @@
         container.appendChild(details);
       }
     }
-
-    let memListPage = 1;
-    const MEM_LIST_PAGE_SIZE = 20;
-
-    async function loadMemoryList(page = memListPage) {
-      const container = $('memListContainer');
-      const pageInfo = $('memListPageInfo');
-      if (!container) return;
-      memListPage = Math.max(1, page);
-      const scope = ($('memListScope')?.value || '').trim();
-      container.innerHTML = '<div class="muted">加载中...</div>';
-      try {
-        const res = await callTool('qq_memory_list', {
-          scope,
-          limit: MEM_LIST_PAGE_SIZE,
-          offset: (memListPage - 1) * MEM_LIST_PAGE_SIZE,
-        });
-        const total = res?.total || 0;
-        const rows = res?.memories || [];
-        const totalPages = Math.max(1, Math.ceil(total / MEM_LIST_PAGE_SIZE));
-        if (memListPage > totalPages) memListPage = totalPages;
-        if (pageInfo) pageInfo.textContent = `${memListPage}/${totalPages} (共${total}条)`;
-        container.innerHTML = '';
-        const filterKind = $('memGroupFilter')?.value || 'all';
-        const filteredRows = rows.filter((m) => {
-          const sc = String(m.scope || 'global');
-          if (filterKind === 'private') return sc.startsWith('private:');
-          if (filterKind === 'group') return sc.startsWith('group:');
-          if (filterKind === 'user') return sc.startsWith('user:');
-          if (filterKind === 'global') return sc === 'global';
-          return true;
-        });
-        if (filteredRows.length === 0) {
-          container.innerHTML = '<div class="muted">暂无匹配的记忆记录</div>';
-          return;
-        }
-
-        const ownerQQ = String(state?.config?.ownerQQ || '');
-        const profileMap = new Map((state?.profiles || []).map((p) => [String(p.user_id), p]));
-        const tierLabelMap = { 0: '永久', 1: '琐碎', 2: '一般', 3: '重要', 4: '短暂', 5: '小事' };
-        const sourceLabelMap = { 'deepseek-distill': 'DeepSeek整理', 'self-distill': '主模型整理', inline: '内联记事', command: '指令记住', tool: '工具写入' };
-
-        const scopeRank = (sc) => {
-          if (sc.startsWith('private:')) return 0;
-          if (sc.startsWith('group:')) return 1;
-          if (sc.startsWith('user:')) return 2;
-          return 3;
-        };
-        const scopeTitle = (sc, list) => {
-          if (sc.startsWith('private:')) {
-            const qq = sc.slice(8);
-            const prof = profileMap.get(qq);
-            const name = prof?.nickname || list.find((x) => x.about_name)?.about_name || '';
-            if (ownerQQ && qq === ownerQQ) return `👑 主人私聊 · ${name ? `${name} (${qq})` : qq}`;
-            return `💬 私聊 · ${name ? `${name} (${qq})` : qq}`;
-          }
-          if (sc.startsWith('group:')) {
-            return formatGroupLabel(sc.slice(6));
-          }
-          if (sc.startsWith('user:')) {
-            const qq = sc.slice(5);
-            const prof = profileMap.get(qq);
-            const name = prof?.nickname || list.find((x) => x.about_name)?.about_name || '';
-            return `👤 人物 · ${name ? `${name} (${qq})` : qq}`;
-          }
-          return '🌐 全局记忆';
-        };
-
-        const groups = new Map();
-        for (const m of filteredRows) {
-          const sc = String(m.scope || 'global');
-          if (!groups.has(sc)) groups.set(sc, []);
-          groups.get(sc).push(m);
-        }
-        const sortedKeys = [...groups.keys()].sort((a, b) => scopeRank(a) - scopeRank(b) || a.localeCompare(b));
-
-        for (let si = 0; si < sortedKeys.length; si++) {
-          const sc = sortedKeys[si];
-          const list = groups.get(sc);
-          const details = document.createElement('details');
-          details.className = 'fold-group';
-          if (si === 0 || filterKind !== 'all' || Boolean(scope)) details.open = true;
-
-          const summary = document.createElement('summary');
-          summary.className = 'fold-summary';
-          const gid = sc.startsWith('group:') ? sc.slice(6) : '';
-          const pqq = sc.startsWith('private:') ? sc.slice(8) : (sc.startsWith('user:') ? sc.slice(5) : '');
-          renderFoldTitle(summary, {
-            title: scopeTitle(sc, list),
-            countText: `${list.length} 条`,
-            gid,
-            qq: pqq,
-          });
-          details.appendChild(summary);
-
-          const bodyWrap = document.createElement('div');
-          bodyWrap.className = 'fold-body';
-
-          const personGroups = groupMemoriesByPerson(list, profileMap, sc);
-          for (const pg of personGroups) {
-            const pBlock = document.createElement('div');
-            pBlock.className = 'person-block';
-
-            const pHead = document.createElement('div');
-            pHead.className = 'person-head';
-            pHead.appendChild(createAvatarEl(pg.qq, pg.name));
-            const pName = document.createElement('strong');
-            pName.style.fontSize = '12.5px';
-            pName.textContent = pg.qq && !pg.name.includes(pg.qq) ? `${pg.name} (${pg.qq})` : pg.name;
-            pHead.appendChild(pName);
-            const pCnt = document.createElement('span');
-            pCnt.className = 'muted mono';
-            pCnt.style.fontSize = '11px';
-            pCnt.style.marginLeft = 'auto';
-            pCnt.textContent = `${pg.items.length} 条`;
-            pHead.appendChild(pCnt);
-            pBlock.appendChild(pHead);
-
-            for (const m of pg.items) {
-              const item = document.createElement('div');
-              item.className = 'mem-item';
-              const left = document.createElement('div');
-              left.style.flex = '1';
-              const topLine = document.createElement('div');
-              topLine.className = 'row';
-              topLine.style.marginBottom = '3px';
-              topLine.style.gap = '6px';
-
-              const idSpan = document.createElement('span');
-              idSpan.className = 'muted mono';
-              idSpan.textContent = `#${m.id}`;
-              topLine.appendChild(idSpan);
-
-              const tierSpan = document.createElement('span');
-              tierSpan.className = tierChipClass(m.tier);
-              tierSpan.textContent = tierLabelMap[m.tier] || `T${m.tier ?? 2}`;
-              topLine.appendChild(tierSpan);
-
-              if (m.subject && m.subject !== pg.name) {
-                const subSpan = document.createElement('span');
-                subSpan.className = 'muted';
-                subSpan.textContent = m.subject;
-                topLine.appendChild(subSpan);
-              }
-              if (m.source && sourceLabelMap[m.source]) {
-                const srcSpan = document.createElement('span');
-                srcSpan.className = 'muted';
-                srcSpan.style.fontSize = '11px';
-                srcSpan.textContent = `· ${sourceLabelMap[m.source]}`;
-                topLine.appendChild(srcSpan);
-              }
-              if (m.created_at) {
-                const tsSpan = document.createElement('span');
-                tsSpan.className = 'muted mono';
-                tsSpan.style.fontSize = '11px';
-                tsSpan.style.marginLeft = 'auto';
-                tsSpan.textContent = fmtTime(m.created_at);
-                topLine.appendChild(tsSpan);
-              }
-
-              const body = document.createElement('div');
-              body.textContent = m.content || '';
-              left.appendChild(topLine);
-              left.appendChild(body);
-
-              const actions = buildMemoryActions(m, body, async () => { await loadMemoryList(memListPage); });
-
-              item.appendChild(left);
-              item.appendChild(actions);
-              pBlock.appendChild(item);
-            }
-            bodyWrap.appendChild(pBlock);
-          }
-          details.appendChild(bodyWrap);
-          container.appendChild(details);
-        }
-      } catch (err) {
-        container.innerHTML = `<div class="muted">加载失败: ${err?.message || err}</div>`;
-      }
-    }
-
-    $('memListRefreshBtn')?.addEventListener('click', () => loadMemoryList(1));
-    $('memGroupFilter')?.addEventListener('change', () => loadMemoryList(memListPage));
-    $('memListPrevBtn')?.addEventListener('click', () => { if (memListPage > 1) loadMemoryList(memListPage - 1); });
-    $('memListNextBtn')?.addEventListener('click', () => loadMemoryList(memListPage + 1));
 
     function buildMemoryActions(m, bodyEl, onChanged) {
       const actions = document.createElement('div');
@@ -3387,46 +3165,47 @@
 
     function render(data) {
       if (!data || typeof data !== 'object') return;
+      if (state?.config?.botQQ && state.config.botQQ !== data.config?.botQQ) {
+        ++personSequence;
+        ++wallSequence;
+        pwDetailData = pwList = null;
+        pwSelectedQQ = '';
+        pwEditing = false;
+        pwRelatedCache.clear();
+        $('pwRows').replaceChildren();
+        renderPwEmptyDetail();
+      }
       state = data;
       const cfg = data.config || {};
       const sl = data.snowluma || {};
       const paused = Boolean(cfg.paused);
       const dryRun = Boolean(cfg.dryRun);
       const connected = Boolean(data.onebotConnected);
+      const runStatus = data.accountMismatch ? ['err', '登录账号不符'] : paused ? ['warn', '已暂停']
+        : !connected ? ['err', '网关未连接'] : dryRun ? ['warn', '试运行'] : ['ok', 'OneBot 已连接'];
+      const activeCount = data.activeSessionCount ?? (data.sessions || []).filter(c => c.conversation_id || c.conversationId).length;
 
-      if ($('botTitle')) $('botTitle').textContent = cfg.botName ? `${cfg.botName} · Hepcat Bot` : 'Hepcat Bot';
       const badge = $('botBadge');
       if (badge) {
-        badge.className = 'badge ' + (paused ? 'warn' : (connected ? 'ok' : 'err'));
-        badge.innerHTML = `<span class="dot"></span><span>${paused ? '已暂停' : (connected ? '在线运行' : '网关未连接')}</span>`;
+        badge.className = 'badge ' + runStatus[0];
+        badge.innerHTML = '<span class="dot"></span><span>' + runStatus[1] + '</span>';
       }
-      if ($('loginSub')) {
-        $('loginSub').textContent = data.login?.user_id
-          ? `QQ ${data.login.user_id} (${data.login.nickname || ''}) · 模型 ${cfg.resolvedModelId || ''}`
-          : 'SnowLuma 未连接或未登录';
-      }
-
       $('kpiModel').textContent = cfg.resolvedModelId || `${cfg.modelFamily}-${cfg.thinkingLevel}`;
       const activePersonaObj = (data.personas || []).find((p) => p.id === (typeof data.activePersona === 'string' ? data.activePersona : data.activePersona?.id));
       $('kpiPersona').textContent = activePersonaObj?.name || data.activePersona?.name || cfg.activePersona || '--';
       const activeMemCnt = data.memoryCount ?? (data.memories || []).filter((m) => Number(m.obsolete || 0) === 0).length;
       $('kpiMemCount').textContent = `${activeMemCnt} 条`;
-      if ($('kpiSessCount')) $('kpiSessCount').textContent = String((data.sessions || []).length);
+      $('kpiSessCount').textContent = String(activeCount);
       if ($('pwTotalCnt') && $('pwTotalCnt').textContent === '0' && Array.isArray(data.profiles) && data.profiles.length > 0) {
         $('pwTotalCnt').textContent = String(data.profiles.length);
       }
 
-      $('pillPaused').className = 'pill ' + (paused ? 'warn' : 'ok');
-      $('pillPaused').textContent = paused ? '已暂停（点此恢复）' : '运行中（点此暂停）';
-      $('pillDryRun').className = 'pill ' + (dryRun ? 'warn' : '');
-      $('pillDryRun').textContent = `试运行: ${dryRun ? '开' : '关'}`;
-      if ($('swMaster')) $('swMaster').checked = !paused;
       if ($('topMasterToggle')) $('topMasterToggle').checked = !paused;
-      if ($('swMasterSub')) $('swMasterSub').textContent = paused ? '已暂停，不回复任何消息' : '正常响应 QQ 消息';
       if ($('swDryRun')) $('swDryRun').checked = dryRun;
       if ($('swProactive')) $('swProactive').checked = Boolean(cfg.proactiveEnabled);
 
-      renderGroupedMemories(data.memories || [], data.profiles || [], cfg.ownerQQ || '');
+      if (data.summaryOnly) $('memGroups').textContent = '打开记忆页后加载详情';
+      else renderGroupedMemories(data.memories || [], data.profiles || [], cfg.ownerQQ || '');
       renderAurabotMemoryTabs(data);
       renderSessionsList(data.sessions || []);
 
@@ -3449,289 +3228,7 @@
         return { key: 'ungrouped', title: '📂 未关联群聊', order: 3, extraGroups: [] };
       }
 
-      // Profiles grouped by chat
-      if ($('pwChatsCnt')) $('pwChatsCnt').textContent = String((data.impressions || []).length);
-      if ($('memImpCnt')) $('memImpCnt').textContent = String((data.impressions || []).length);
       renderPwChats();
-      const profList = $('profileList');
-      profList.innerHTML = '';
-      const profiles = data.profiles || [];
-      if (profiles.length === 0) {
-        profList.innerHTML = '<li class="muted">暂无人物档案</li>';
-      } else {
-        const pBuckets = new Map();
-        for (const p of profiles) {
-          const b = pickUserGroupBucket(p.user_id, p.chatKeys);
-          if (!pBuckets.has(b.key)) pBuckets.set(b.key, { ...b, items: [] });
-          pBuckets.get(b.key).items.push({ ...p, extraGroups: b.extraGroups });
-        }
-        const sortedPBuckets = [...pBuckets.values()].sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
-        for (let pi = 0; pi < sortedPBuckets.length; pi++) {
-          const grp = sortedPBuckets[pi];
-          const details = document.createElement('details');
-          details.className = 'fold-group';
-          details.style.width = '100%';
-          if (pi === 0) details.open = true;
-
-          const summary = document.createElement('summary');
-          summary.className = 'fold-summary';
-          renderFoldTitle(summary, {
-            title: grp.title,
-            countText: `${grp.items.length} 人`,
-            gid: grp.gid || '',
-            qq: grp.qq || '',
-          });
-          details.appendChild(summary);
-
-          const ul = document.createElement('ul');
-          ul.className = 'list';
-          ul.style.padding = '6px 10px';
-          for (const p of grp.items) {
-            const li = document.createElement('li');
-            li.style.cssText = 'cursor:pointer; align-items:center; gap:12px;';
-            li.title = '点击填入上方编辑框';
-            li.addEventListener('click', () => {
-              fillProfileForm(p);
-            });
-            const l = document.createElement('span');
-            l.className = 'row profile-left';
-            l.style.cssText = 'gap:8px; flex:0 0 185px; min-width:140px; flex-wrap:nowrap; align-items:center;';
-            l.appendChild(createAvatarEl(p.user_id, p.nickname || p.user_id));
-            const nameText = document.createElement('span');
-            nameText.style.cssText = 'min-width:0; word-break:break-word; line-height:1.35;';
-            const extraTag = p.extraGroups?.length ? ` [也见于 ${p.extraGroups.map((g) => g.slice(6)).join(', ')}]` : '';
-            nameText.textContent = `${p.nickname || p.user_id} (${p.user_id})${extraTag}`;
-            l.appendChild(nameText);
-            const rWrap = document.createElement('span');
-            rWrap.className = 'row profile-right';
-            rWrap.style.cssText = 'flex:1 1 0; min-width:0; flex-wrap:nowrap; align-items:center; justify-content:space-between; gap:12px;';
-            const r = document.createElement('span');
-            r.className = 'muted profile-desc';
-            r.style.cssText = 'flex:1 1 auto; min-width:0; line-height:1.45; word-break:break-word;';
-            const affScore = Number.isFinite(Number(p.affinity)) ? Number(p.affinity) : 60;
-            const affEvents = Array.isArray(p.affinityEvents) ? p.affinityEvents : [];
-            r.textContent = [
-              p.is_automated ? '[自动播报]' : '',
-              `好感:${affScore}`,
-              p.relationship,
-              p.alias ? `别称:${p.alias}` : '',
-              p.birthday ? `🎂${p.birthday}${p.birthdayToday ? '(今天)' : ''}` : '',
-              p.like_status ? `(${p.like_status})` : '',
-              p.style ? `风格:${p.style}` : '',
-              p.persona,
-              p.impression,
-            ].filter(Boolean).join(' · ') || '--';
-            const delBtn = document.createElement('button');
-            delBtn.className = 'btn sm danger';
-            delBtn.textContent = '删除';
-            delBtn.addEventListener('click', async (ev) => {
-              ev.stopPropagation();
-              await callTool('qq_profile_save', { userId: p.user_id, delete: true });
-              await refreshStatus();
-              toast(`已删除 ${p.nickname || p.user_id} 的档案`);
-            });
-            rWrap.appendChild(r);
-            const editorWrap = document.createElement('div');
-            editorWrap.style.cssText = 'display:none; width:100%; margin-top:6px;';
-            const editBtn = document.createElement('button');
-            editBtn.className = 'btn sm';
-            editBtn.textContent = '编辑';
-            editBtn.addEventListener('click', (ev) => {
-              ev.stopPropagation();
-              if (editorWrap.style.display !== 'none' && editorWrap.dataset.mode === 'edit') return;
-              editorWrap.dataset.mode = 'edit';
-              editorWrap.innerHTML = '';
-              const nickIn = document.createElement('input');
-              nickIn.type = 'text';
-              nickIn.value = p.nickname || '';
-              nickIn.placeholder = '昵称';
-              const relIn = document.createElement('input');
-              relIn.type = 'text';
-              relIn.value = p.relationship || '';
-              relIn.placeholder = '关系';
-              relIn.style.marginTop = '5px';
-              const bdIn = document.createElement('input');
-              bdIn.type = 'text';
-              bdIn.value = p.birthday || '';
-              bdIn.placeholder = '生日 MM-DD（留空清除）';
-              bdIn.style.marginTop = '5px';
-              const affIn = document.createElement('input');
-              affIn.type = 'number';
-              affIn.min = '-100';
-              affIn.max = '100';
-              affIn.value = String(affScore);
-              affIn.placeholder = '好感度 -100..100';
-              affIn.style.marginTop = '5px';
-              const impIn = document.createElement('textarea');
-              impIn.value = p.impression || '';
-              impIn.placeholder = '印象备注';
-              impIn.style.cssText = 'margin-top:5px; min-height:56px; resize:vertical;';
-              const btns = document.createElement('div');
-              btns.className = 'row';
-              btns.style.marginTop = '6px';
-              const saveBtn = document.createElement('button');
-              saveBtn.className = 'btn sm';
-              saveBtn.textContent = '保存';
-              const cancelBtn = document.createElement('button');
-              cancelBtn.className = 'btn sm';
-              cancelBtn.textContent = '取消';
-              const closeEditor = () => {
-                editorWrap.style.display = 'none';
-                editorWrap.dataset.mode = '';
-                editorWrap.innerHTML = '';
-                l.style.display = '';
-                rWrap.style.display = '';
-                li.style.flexWrap = '';
-              };
-              cancelBtn.addEventListener('click', (e2) => {
-                e2.stopPropagation();
-                closeEditor();
-              });
-              saveBtn.addEventListener('click', async (e2) => {
-                e2.stopPropagation();
-                const bdVal = bdIn.value.trim();
-                if (bdVal && !/^\d{1,2}[月./-]\d{1,2}[日号]?$/.test(bdVal)) {
-                  toast('生日格式应为 MM-DD', true);
-                  return;
-                }
-                saveBtn.disabled = true;
-                try {
-                  await callTool('qq_profile_save', {
-                    userId: p.user_id,
-                    nickname: nickIn.value.trim(),
-                    relationship: relIn.value.trim(),
-                    alias: p.alias || '',
-                    style: p.style || '',
-                    persona: p.persona || '',
-                    handle: p.handle || '',
-                    likeStatus: p.like_status || '',
-                    birthday: bdVal,
-                    isAutomated: Boolean(p.is_automated),
-                    affinity: affIn.value === '' ? undefined : Number(affIn.value),
-                    impression: impIn.value.trim(),
-                    overwrite: true,
-                  });
-                  toast(`已更新 ${nickIn.value.trim() || p.user_id} 的档案`);
-                  await refreshStatus();
-                } catch (err) {
-                  toast(err?.message || '保存失败', true);
-                  saveBtn.disabled = false;
-                }
-              });
-              btns.appendChild(saveBtn);
-              btns.appendChild(cancelBtn);
-              editorWrap.appendChild(nickIn);
-              editorWrap.appendChild(relIn);
-              editorWrap.appendChild(bdIn);
-              editorWrap.appendChild(affIn);
-              editorWrap.appendChild(impIn);
-              editorWrap.appendChild(btns);
-              l.style.display = 'none';
-              rWrap.style.display = 'none';
-              li.style.flexWrap = 'wrap';
-              editorWrap.style.display = 'block';
-              impIn.focus();
-            });
-            const minusBtn = document.createElement('button');
-            minusBtn.className = 'btn sm';
-            minusBtn.textContent = '-5';
-            minusBtn.title = '好感 -5';
-            minusBtn.addEventListener('click', async (ev) => {
-              ev.stopPropagation();
-              const res = await callTool('qq_memory_affinity', { userId: String(p.user_id), delta: -5, reason: '面板快捷调整' });
-              if (res?.ok === false) toast(res.reason === 'owner_protected' ? '主人好感度受保护，不会降低' : (res.reason || '调整失败'), true);
-              else toast(`好感已调至 ${res.score} 分`);
-              await refreshStatus();
-            });
-            const plusBtn = document.createElement('button');
-            plusBtn.className = 'btn sm';
-            plusBtn.textContent = '+5';
-            plusBtn.title = '好感 +5';
-            plusBtn.addEventListener('click', async (ev) => {
-              ev.stopPropagation();
-              const res = await callTool('qq_memory_affinity', { userId: String(p.user_id), delta: 5, reason: '面板快捷调整' });
-              if (res?.ok === false) toast(res.reason || '调整失败', true);
-              else toast(`好感已调至 ${res.score} 分`);
-              await refreshStatus();
-            });
-            const histBtn = document.createElement('button');
-            histBtn.className = 'btn sm';
-            histBtn.textContent = `记录(${affEvents.length})`;
-            histBtn.addEventListener('click', (ev) => {
-              ev.stopPropagation();
-              if (editorWrap.style.display !== 'none' && editorWrap.dataset.mode === 'history') {
-                editorWrap.style.display = 'none';
-                editorWrap.dataset.mode = '';
-                editorWrap.innerHTML = '';
-                li.style.flexWrap = '';
-                return;
-              }
-              editorWrap.dataset.mode = 'history';
-              editorWrap.innerHTML = '';
-              const hBox = document.createElement('div');
-              hBox.style.cssText = 'display:flex;flex-direction:column;gap:4px;font-size:11.5px;padding:6px 8px;border:1px solid var(--border);border-radius:8px;max-height:180px;overflow:auto;';
-              if (!affEvents.length) {
-                const e = document.createElement('div');
-                e.className = 'muted';
-                e.textContent = '暂无好感变化记录';
-                hBox.appendChild(e);
-              } else {
-                for (const evItem of [...affEvents].reverse().slice(0, 20)) {
-                  const row = document.createElement('div');
-                  row.className = 'muted mono';
-                  const dSign = Number(evItem.delta) >= 0 ? `+${evItem.delta}` : `${evItem.delta}`;
-                  row.textContent = `${evItem.at ? new Date(evItem.at).toLocaleString('zh-CN', { hour12: false }) : ''} ${evItem.from}→${evItem.to} (${dSign}) ${evItem.reason || ''}`;
-                  hBox.appendChild(row);
-                }
-              }
-              const closeB = document.createElement('button');
-              closeB.className = 'btn sm';
-              closeB.style.marginTop = '4px';
-              closeB.textContent = '收起';
-              closeB.addEventListener('click', (e2) => {
-                e2.stopPropagation();
-                editorWrap.style.display = 'none';
-                editorWrap.dataset.mode = '';
-                editorWrap.innerHTML = '';
-                li.style.flexWrap = '';
-              });
-              editorWrap.appendChild(hBox);
-              editorWrap.appendChild(closeB);
-              l.style.display = '';
-              rWrap.style.display = '';
-              li.style.flexWrap = 'wrap';
-              editorWrap.style.display = 'block';
-            });
-            const actionBtns = document.createElement('span');
-            actionBtns.style.cssText = 'display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; flex-shrink:0; white-space:nowrap;';
-            actionBtns.appendChild(minusBtn);
-            actionBtns.appendChild(plusBtn);
-            actionBtns.appendChild(histBtn);
-            actionBtns.appendChild(editBtn);
-            if (!ownerQQStr || String(p.user_id) !== ownerQQStr) {
-              const banBtn = document.createElement('button');
-              banBtn.className = 'btn sm';
-              banBtn.textContent = '拉黑';
-              banBtn.addEventListener('click', async (ev) => {
-                ev.stopPropagation();
-                await callTool('qq_config_update', { blockUserId: String(p.user_id), blockReason: '面板手动拉黑' });
-                await refreshStatus();
-                toast(`已将 ${p.nickname || p.user_id} 加入静默黑名单`);
-              });
-              actionBtns.appendChild(banBtn);
-            }
-            actionBtns.appendChild(delBtn);
-            rWrap.appendChild(actionBtns);
-            li.appendChild(l);
-            li.appendChild(rWrap);
-            li.appendChild(editorWrap);
-            ul.appendChild(li);
-          }
-          details.appendChild(ul);
-          profList.appendChild(details);
-        }
-      }
-
       // No-memory list grouped by chat (collapsible)
       const noList = $('noMemList');
       noList.innerHTML = '';
@@ -3844,7 +3341,10 @@
         const card = document.createElement('div');
         card.className = 'persona-card' + (p.id === cfg.activePersona ? ' active' : '');
         card.dataset.personaId = p.id;
-        card.innerHTML = `<div style="font-weight:700; padding-right:54px;">${p.name}</div><div class="muted">${(p.tags || []).join(' · ') || p.id}</div><div class="persona-src">${p.source === 'user' ? '自定义' : '内置'} · ${p.id}</div>`;
+        card.innerHTML = '<div style="font-weight:700; padding-right:54px;"></div><div class="muted"></div><div class="persona-src"></div>';
+        card.firstElementChild.textContent = p.name;
+        card.querySelector('.muted').textContent = (p.tags || []).join(' · ') || p.id;
+        card.querySelector('.persona-src').textContent = `${p.source === 'user' ? '自定义' : '内置'} · ${p.id}`;
         card.addEventListener('click', () => {
           pGrid.querySelectorAll('.persona-card').forEach((c) => c.classList.remove('active', 'drafting'));
           card.classList.add('active');
@@ -3926,6 +3426,8 @@
         $('chimeKeywords').value = typeof cfg.chimeKeywords === 'string' ? cfg.chimeKeywords : (cfg.defaultChimeKeywords || '');
         $('chimeKeywords').dataset.defaultValue = cfg.defaultChimeKeywords || '';
       }
+      if ($('workingMemoryTurns')) $('workingMemoryTurns').value = cfg.workingMemoryTurns ?? 10;
+      if ($('episodicMemoryEnabled')) $('episodicMemoryEnabled').checked = cfg.episodicMemoryEnabled !== false;
       if ($('firstTurnRecentContextLines')) $('firstTurnRecentContextLines').value = cfg.firstTurnRecentContextLines ?? 20;
       if ($('maxRecentContextLines')) $('maxRecentContextLines').value = cfg.maxRecentContextLines ?? 5;
       if ($('maxGroupBatchItems')) $('maxGroupBatchItems').value = cfg.maxGroupBatchItems ?? 6;
@@ -3933,6 +3435,8 @@
       if ($('maxDirectMsgChars')) $('maxDirectMsgChars').value = cfg.maxDirectMsgChars ?? 400;
       if ($('maxMemoriesPerTurn')) $('maxMemoriesPerTurn').value = cfg.maxMemoriesPerTurn ?? 3;
       $('allowedGroups').value = Array.isArray(cfg.allowedGroups) ? cfg.allowedGroups.join(', ') : '';
+      selectedWhitelist = new Set((cfg.allowedGroups || []).map(String));
+      if (cachedGroups.length) renderGroupList();
       if ($('ignoredBotIds')) $('ignoredBotIds').value = Array.isArray(cfg.ignoredBotIds) ? cfg.ignoredBotIds.join(', ') : '';
       $('requireMention').checked = cfg.requireMentionInGroup !== false;
       const chimeVal = Math.max(0, Math.min(100, Number(cfg.groupChimeInProbability || 0)));
@@ -3948,15 +3452,13 @@
       );
       renderGroupChimeOverrides();
       $('splitReplies').checked = cfg.splitReplies !== false;
-      $('groupAdminEnabled').checked = Boolean(cfg.groupAdminEnabled);
-      $('proactiveEnabled').checked = Boolean(cfg.proactiveEnabled);
       $('allowAllGroups').checked = Boolean(cfg.allowAllGroups);
       $('allowPrivateNonOwner').checked = Boolean(cfg.allowPrivateNonOwner);
       $('proactiveInterval').value = cfg.proactiveIntervalMin || 120;
       $('quietStart').value = cfg.proactiveQuietStart ?? 23;
       $('quietEnd').value = cfg.proactiveQuietEnd ?? 8;
       if ($('memoryDistillEnabled')) $('memoryDistillEnabled').checked = cfg.memoryDistillEnabled !== false;
-      if ($('memoryDistillMinMessages')) $('memoryDistillMinMessages').value = cfg.memoryDistillMinMessages ?? 200;
+      if ($('memoryDistillMinMessages')) $('memoryDistillMinMessages').value = Math.min(400, cfg.memoryDistillMinMessages ?? 200);
       if ($('memoryDistillIntervalMin')) $('memoryDistillIntervalMin').value = cfg.memoryDistillIntervalMin ?? 120;
       if ($('memoryDistillDailyBatches')) $('memoryDistillDailyBatches').value = cfg.memoryDistillDailyBatches ?? 30;
       if ($('memoryDistillPresentOnly')) $('memoryDistillPresentOnly').checked = Boolean(cfg.memoryDistillPresentOnly);
@@ -3978,7 +3480,6 @@
       if ($('crossSessionMaxHours')) $('crossSessionMaxHours').value = cfg.crossSessionMaxHours ?? 24;
       if ($('memoryCompressEnabled')) $('memoryCompressEnabled').checked = Boolean(cfg.memoryCompressEnabled);
       if ($('memoryCompressAfterDays')) $('memoryCompressAfterDays').value = cfg.memoryCompressAfterDays ?? 14;
-      if ($('memoryCrystallizeMinHitDays')) $('memoryCrystallizeMinHitDays').value = cfg.memoryCrystallizeMinHitDays ?? 3;
       updateMemoryControlReadouts();
       if ($('autoThinkingRouter')) $('autoThinkingRouter').checked = cfg.autoThinkingRouter !== false;
       if ($('pokeCooldownSec')) $('pokeCooldownSec').value = cfg.pokeCooldownSec ?? 10;
@@ -3999,24 +3500,20 @@
         const obOk = Boolean(data.connected || data.onebotConnected || sl.onebotConnected);
         const mismatch = Boolean(data.accountMismatch);
         const loginLabel = sl.login?.user_id ? `${sl.login.nickname || ''} (${sl.login.user_id})` : '';
-        const mismatchPill = mismatch
-          ? `<span class="pill" style="background:rgba(251,113,133,0.18);border:1px solid rgba(251,113,133,0.55);color:#fda4af">⚠ 端口账号不匹配（在线 ${data.login?.user_id} ≠ 目标 ${cfg.botQQ}），已拦截响应 · 请重启 SnowLuma</span>`
-          : '';
-        slBar.innerHTML = `
-          <span class="pill" style="background:${webuiOk ? 'rgba(52,211,153,0.12)' : 'rgba(251,113,133,0.12)'};border:1px solid ${webuiOk ? 'rgba(52,211,153,0.35)' : 'rgba(251,113,133,0.35)'};color:${webuiOk ? '#34d399' : '#fb7185'}">● SnowLuma WebUI: ${webuiOk ? '运行中' : '未运行'}</span>
-          <span class="pill" style="background:${obOk ? 'rgba(52,211,153,0.12)' : 'rgba(251,191,36,0.12)'};border:1px solid ${obOk ? 'rgba(52,211,153,0.35)' : 'rgba(251,191,36,0.35)'};color:${obOk ? '#34d399' : '#fbbf24'}">● OneBot 网关: ${obOk ? ('已连接 ' + loginLabel) : '未连接/待检测'}</span>
-          <span class="pill" style="background:rgba(139,92,246,0.12);border:1px solid rgba(139,92,246,0.35);color:#c4b5fd">独占 Hook: ${data.config?.botQQ || sl.login?.user_id || '未设置'}</span>
-          ${mismatchPill}
-        `;
-      }
-      if ($('ovChain') && slBar) $('ovChain').innerHTML = slBar.innerHTML;
-
-      // Isolated cat-workspace mount reminder banner
-      const catWsBanner = $('catWsBanner');
-      if (catWsBanner) {
-        const ws = data.catWorkspace || {};
-        if ($('catWsPath')) $('catWsPath').textContent = ws.wsDir || '--';
-        catWsBanner.classList.toggle('hidden', Boolean(ws.mounted));
+        slBar.replaceChildren();
+        const addPill = (label, rgb, color, alert = false) => {
+          const pill = document.createElement('span');
+          pill.className = 'pill';
+          pill.style.background = `rgba(${rgb},${alert ? 0.18 : 0.12})`;
+          pill.style.border = `1px solid rgba(${rgb},${alert ? 0.55 : 0.35})`;
+          pill.style.color = color;
+          pill.textContent = label;
+          slBar.appendChild(pill);
+        };
+        addPill(`● SnowLuma WebUI: ${webuiOk ? '运行中' : '未运行'}`, webuiOk ? '52,211,153' : '251,113,133', webuiOk ? '#34d399' : '#fb7185');
+        addPill(`● OneBot 网关: ${obOk ? '已连接 ' + loginLabel : '未连接/待检测'}`, obOk ? '52,211,153' : '251,191,36', obOk ? '#34d399' : '#fbbf24');
+        addPill(`独占 Hook: ${data.config?.botQQ || sl.login?.user_id || '未设置'}`, '139,92,246', '#c4b5fd');
+        if (mismatch) addPill(`⚠ 端口账号不匹配（在线 ${data.login?.user_id} ≠ 目标 ${cfg.botQQ}），已拦截响应 · 请重启 SnowLuma`, '251,113,133', '#fda4af', true);
       }
 
       // Hero banner, 4-card service pipeline & sidebar health card
@@ -4033,7 +3530,7 @@
         if (botAvatarUri) {
           heroAvatarEl.innerHTML = '';
           const img = document.createElement('img');
-          img.src = botAvatarUri;
+          setAvatarSource(img, botAvatarUri);
           img.alt = botDispName;
           img.onerror = () => { heroAvatarEl.textContent = botDispName.slice(0, 1); };
           heroAvatarEl.appendChild(img);
@@ -4043,15 +3540,15 @@
       }
       if ($('heroName')) $('heroName').textContent = botDispName;
       if ($('heroStatus')) {
-        $('heroStatus').className = 'hero-status ' + (paused ? 'warn' : (obOk ? 'ok' : 'err'));
-        $('heroStatus').textContent = paused ? '● 已暂停' : (obOk ? '● 运行正常' : '● 网关未连接');
+        $('heroStatus').className = 'hero-status ' + runStatus[0];
+        $('heroStatus').textContent = '● ' + runStatus[1];
       }
       if ($('heroSub')) $('heroSub').textContent = `QQ ${activeQQ} · 模型 ${cfg.resolvedModelId || cfg.modelFamily || '--'} · 人设 ${cfg.activePersona || 'default'}`;
       if ($('heroGroups')) $('heroGroups').textContent = cfg.allowAllGroups ? '全部' : String((cfg.allowedGroups || []).length);
       if ($('heroMem')) $('heroMem').textContent = String(data.memoryCount ?? data.memories?.length ?? 0);
 
-      if ($('shDot')) $('shDot').className = 'pipe-dot ' + (paused ? 'warn' : (obOk ? 'ok' : 'err'));
-      if ($('shTitle')) $('shTitle').textContent = paused ? '机器人已暂停' : (obOk ? '全部服务正常' : '等待网关连接');
+      if ($('shDot')) $('shDot').className = 'pipe-dot ' + runStatus[0];
+      if ($('shTitle')) $('shTitle').textContent = runStatus[1];
       if ($('shSl')) $('shSl').textContent = webuiOk ? '运行中' : '未运行';
       if ($('shOb')) $('shOb').textContent = obOk ? '在线' : '离线';
       if ($('shQQ')) $('shQQ').textContent = String(activeQQ);
@@ -4070,13 +3567,13 @@
             link: '管理群白名单 →', tab: 'groups',
           },
           {
-            title: '对话与人设', dot: paused ? 'warn' : 'ok', state: paused ? '已暂停' : '响应中',
+            title: '对话与人设', dot: runStatus[0], state: runStatus[0] === 'ok' ? '已配置' : runStatus[1],
             rows: [['模型', cfg.modelFamily || '--'], ['人设', cfg.activePersona || 'default']],
             link: '编辑人设 →', tab: 'persona',
           },
           {
-            title: '记忆与会话', dot: 'ok', state: '运行中',
-            rows: [['长期记忆', `${data.memoryCount ?? data.memories?.length ?? 0} 条`], ['活跃会话', `${(data.sessions || []).length} 个`]],
+            title: '记忆与会话', dot: 'ok', state: '本地记录',
+            rows: [['长期记忆', `${data.memoryCount ?? data.memories?.length ?? 0} 条`], ['活跃会话', `${activeCount} 个`]],
             link: '打开记忆库 →', tab: 'memory',
           },
         ];
@@ -4089,9 +3586,18 @@
               <span class="pipe-title"><span class="pipe-dot ${c.dot}"></span>${c.title}</span>
               <span class="pipe-state ${c.dot}">${c.state}</span>
             </div>
-            <div class="pipe-rows">${c.rows.map(([k, v]) => `<div class="pipe-row"><span class="pipe-k">${k}</span><span class="pipe-v mono" title="${v}">${v}</span></div>`).join('')}</div>
+            <div class="pipe-rows"></div>
             <button class="pipe-link" data-jump="${c.tab}">${c.link}</button>
           `;
+          for (const [k, v] of c.rows) {
+            const row = document.createElement('div');
+            row.className = 'pipe-row';
+            row.innerHTML = '<span class="pipe-k"></span><span class="pipe-v mono"></span>';
+            row.firstElementChild.textContent = k;
+            row.lastElementChild.textContent = v;
+            row.lastElementChild.title = v;
+            el.querySelector('.pipe-rows').appendChild(row);
+          }
           el.querySelector('.pipe-link').addEventListener('click', () => {
             document.querySelector(`.tab[data-tab="${c.tab}"]`)?.click();
           });
@@ -4120,7 +3626,9 @@
       for (const [k, v] of slPairs) {
         const d = document.createElement('div');
         d.className = 'kpi';
-        d.innerHTML = `<span class="kpi-label">${k}</span><span class="mono">${v}</span>`;
+        d.innerHTML = '<span class="kpi-label"></span><span class="mono"></span>';
+        d.firstElementChild.textContent = k;
+        d.lastElementChild.textContent = v;
         slBox.appendChild(d);
       }
 
@@ -4157,46 +3665,37 @@
 
     // Bindings
     $('refreshBtn').addEventListener('click', refreshStatus);
-    $('pillPaused').addEventListener('click', async () => {
-      await callTool('qq_config_update', { paused: !state?.config?.paused });
-      await refreshStatus();
-      toast(state?.config?.paused ? '已暂停响应' : '已恢复运行');
-    });
-    $('pillDryRun').addEventListener('click', async () => {
-      await callTool('qq_config_update', { dryRun: !state?.config?.dryRun });
-      await refreshStatus();
-      toast(`试运行已${state?.config?.dryRun ? '开启' : '关闭'}`);
-    });
-    $('swMaster')?.addEventListener('change', async (e) => {
-      await callTool('qq_config_update', { paused: !e.target.checked });
-      await refreshStatus();
-      toast(e.target.checked ? '机器人已开启响应' : '机器人已暂停响应');
-    });
-    $('topMasterToggle')?.addEventListener('change', async (e) => {
-      await callTool('qq_config_update', { paused: !e.target.checked });
-      await refreshStatus();
-      toast(e.target.checked ? '机器人已开启响应' : '机器人已暂停响应');
-    });
-    $('swDryRun')?.addEventListener('change', async (e) => {
-      await callTool('qq_config_update', { dryRun: e.target.checked });
-      await refreshStatus();
-      toast(`试运行模式已${e.target.checked ? '开启' : '关闭'}`);
-    });
-    $('swProactive')?.addEventListener('change', async (e) => {
-      await callTool('qq_config_update', { proactiveEnabled: e.target.checked });
-      await refreshStatus();
-      toast(`主动找主人搭话已${e.target.checked ? '开启' : '关闭'}`);
-    });
-    $('ovSlStartBtn')?.addEventListener('click', async () => {
-      const r = await callTool('qq_snowluma_start', {});
-      await refreshStatus();
-      toast(r?.ok ? 'SnowLuma 已启动' : (r?.message || '启动失败'), !r?.ok);
-    });
-    $('ovSlStopBtn')?.addEventListener('click', async () => {
-      await callTool('qq_snowluma_stop', {});
-      await refreshStatus();
-      toast('SnowLuma 已停止');
-    });
+    function bindQuickSetting(key, id, onText, offText) {
+      const control = $(id);
+      const checked = value => key === 'paused' ? !value : value;
+      control.addEventListener('change', async () => {
+        if (control.disabled) return;
+        const next = checked(control.checked);
+        const previous = Boolean(state?.config?.[key] ?? !next);
+        control.disabled = true;
+        try {
+          const result = await callTool('qq_config_update', { [key]: next });
+          const saved = result?.updated?.[key] ?? next;
+          if (state?.config) state.config[key] = saved;
+          control.checked = checked(saved);
+          try {
+            await refreshStatus();
+            toast(saved ? onText : offText);
+          } catch {
+            toast('已保存，状态刷新失败，请重新刷新', true);
+          }
+        } catch (err) {
+          control.checked = checked(previous);
+          toast(err?.message || '保存失败，请稍后重试', true);
+          try { await refreshStatus(); } catch {}
+        } finally {
+          control.disabled = false;
+        }
+      });
+    }
+    bindQuickSetting('paused', 'topMasterToggle', '机器人已暂停响应', '机器人已开启响应');
+    bindQuickSetting('dryRun', 'swDryRun', '试运行模式已开启', '试运行模式已关闭');
+    bindQuickSetting('proactiveEnabled', 'swProactive', '主动找主人搭话已开启', '主动找主人搭话已关闭');
 
     $('memQuery').addEventListener('input', () => {
       if (state) renderGroupedMemories(state.memories || [], state.profiles || [], state.config?.ownerQQ || '');
@@ -4228,7 +3727,7 @@
       if ($('memSubImp')) $('memSubImp').classList.toggle('hidden', target !== 'impressions');
       if ($('memSubAssoc')) $('memSubAssoc').classList.toggle('hidden', target !== 'assoc');
       if ($('pwPaneWall')) $('pwPaneWall').classList.toggle('hidden', target !== 'wall');
-      if ($('pwPaneLegacy')) $('pwPaneLegacy').classList.toggle('hidden', target !== 'privacy');
+      if ($('pwPanePrivacy')) $('pwPanePrivacy').classList.toggle('hidden', target !== 'privacy');
       if (target === 'wall') ensurePersonaWallLoaded();
       if (target === 'impressions') renderPwChats();
     }
@@ -4240,7 +3739,7 @@
       switchMemorySubTab('settings');
     };
     $('jumpMemSettingsFromBudget')?.addEventListener('click', jumpToMemSettings);
-    ['maxMemoriesPerTurn', 'assocExtraSlots', 'assocMinSim', 'assocHopDecay', 'assocEnabled'].forEach((id) => {
+    ['maxMemoriesPerTurn', 'assocExtraSlots', 'assocMinSim', 'assocHopDecay', ...Object.keys(dependentSettings)].forEach((id) => {
       $(id)?.addEventListener('input', updateMemoryControlReadouts);
       $(id)?.addEventListener('change', updateMemoryControlReadouts);
     });
@@ -4249,7 +3748,7 @@
         memoryDistillEnabled: $('memoryDistillEnabled') ? $('memoryDistillEnabled').checked : true,
         memoryDistillPresentOnly: Boolean($('memoryDistillPresentOnly')?.checked),
         memoryGroupPublicEnabled: $('memoryGroupPublicEnabled') ? $('memoryGroupPublicEnabled').checked : true,
-        memoryDistillMinMessages: Math.max(10, Math.min(500, Number($('memoryDistillMinMessages')?.value) || 200)),
+        memoryDistillMinMessages: Math.max(10, Math.min(400, Number($('memoryDistillMinMessages')?.value) || 200)),
         memoryDistillIntervalMin: Math.max(5, Math.min(1440, Number($('memoryDistillIntervalMin')?.value) || 120)),
         memoryDistillDailyBatches: Math.max(1, Math.min(200, Number($('memoryDistillDailyBatches')?.value) || 30)),
         maxMemoriesPerTurn: Math.max(0, Math.min(10, Number($('maxMemoriesPerTurn')?.value ?? 3))),
@@ -4258,7 +3757,7 @@
         memoryShortTermHours: Math.max(0.5, Math.min(24, Number($('memoryShortTermHours')?.value) || 2)),
         memoryShortTermChars: Math.max(60, Math.min(300, Math.round(Number($('memoryShortTermChars')?.value) || 150))),
         assocEnabled: $('assocEnabled') ? $('assocEnabled').checked : true,
-        assocMinSim: Math.max(0.3, Math.min(0.9, Number($('assocMinSim')?.value ?? 0.45))),
+        assocMinSim: Math.max(0.25, Math.min(0.95, Number($('assocMinSim')?.value ?? 0.45))),
         assocHops: Math.max(1, Math.min(2, Number($('assocHops')?.value ?? 2))),
         assocPerNode: Math.max(1, Math.min(8, Math.round(Number($('assocPerNode')?.value) || 4))),
         assocHopDecay: Math.max(0.1, Math.min(1, Number($('assocHopDecay')?.value ?? 0.65))),
@@ -4267,7 +3766,6 @@
         memoryGroupImpressionEnabled: $('memoryGroupImpressionEnabled') ? $('memoryGroupImpressionEnabled').checked : true,
         memoryCompressEnabled: Boolean($('memoryCompressEnabled')?.checked),
         memoryCompressAfterDays: Math.max(3, Math.min(365, Math.round(Number($('memoryCompressAfterDays')?.value) || 14))),
-        memoryCrystallizeMinHitDays: Math.max(2, Math.min(30, Math.round(Number($('memoryCrystallizeMinHitDays')?.value) || 3))),
       };
       await callTool('qq_config_update', payload);
       await refreshStatus();
@@ -4284,9 +3782,6 @@
       await refreshStatus();
       toast('跨会话记忆设置已保存');
     });
-    $('memSettingsDistillBtn')?.addEventListener('click', () => $('memDistillNowBtn')?.click());
-    $('memSettingsMaintainBtn')?.addEventListener('click', () => $('memMaintainNowBtn')?.click());
-    $('memSettingsRebuildAssocBtn')?.addEventListener('click', () => $('assocRebuildBtn')?.click());
     $('assocPreviewBtn')?.addEventListener('click', async () => {
       const q = ($('assocQuery')?.value || '').trim();
       if (!q) return toast('请输入查询关键词', true);
@@ -4315,7 +3810,7 @@
       if (btn) { btn.disabled = true; btn.textContent = '维护中...'; }
       try {
         const res = await callTool('qq_memory_maintain', { force: true });
-        toast(`维护完成：结晶 ${res?.crystallized || 0} · 压缩 ${res?.compressed || 0} · 合并 ${res?.merged || 0}${res?.wikiCompiled ? ` · Wiki ${res.wikiCompiled}份` : ''}`);
+        toast(`维护完成 · 归档 ${res?.pruned || 0} · 压缩 ${res?.compressed || 0} · 合并 ${res?.merged || 0}${res?.wikiCompiled ? ` · Wiki ${res.wikiCompiled}份` : ''}`);
         await refreshStatus();
       } catch (err) {
         toast(err?.message || '维护失败', true);
@@ -4410,33 +3905,13 @@
       await callTool('qq_memory_save', {
         scope: $('newMemScope').value.trim() || 'global',
         subject: $('newMemSubject').value.trim(),
-        content,
+        content, source: 'panel',
         tier,
         importance: tier === 0 ? 5 : tier === 3 ? 4 : 3,
       });
       $('newMemContent').value = '';
       await refreshStatus();
       toast('已写入长期记忆');
-    });
-    $('addProfileBtn').addEventListener('click', async () => {
-      const userId = $('profUserId').value.trim();
-      if (!userId) return;
-      await callTool('qq_profile_save', {
-        userId,
-        nickname: $('profNick').value.trim(),
-        relationship: $('profRel').value.trim(),
-        alias: $('profAlias')?.value.trim() || '',
-        style: $('profStyle')?.value.trim() || '',
-        birthday: $('profBirthday')?.value.trim() || '',
-        likeStatus: $('profLike')?.value || '',
-        handle: $('profHandle')?.value.trim() || '',
-        persona: $('profPersona')?.value.trim() || '',
-        isAutomated: Boolean($('profAutomated')?.checked),
-        affinity: $('profAffinity')?.value === '' ? undefined : Number($('profAffinity')?.value),
-        impression: $('profImp').value.trim(),
-      });
-      await refreshStatus();
-      toast('人物档案已保存');
     });
     $('addNoMemBtn').addEventListener('click', async () => {
       const userId = $('noMemQQ').value.trim();
@@ -4490,41 +3965,16 @@
     });
 
     $('saveConfigBtn').addEventListener('click', async () => {
-      const groups = $('allowedGroups').value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
-      const ignoredBots = ($('ignoredBotIds')?.value || '').split(/[,，\s]+/).map((s) => s.trim()).filter((s) => /^\d{5,15}$/.test(s));
       await callTool('qq_config_update', {
         ownerQQ: $('ownerQQ').value.trim(),
         botName: $('botName').value.trim() || 'Hepcat',
         modelFamily: $('modelFamily').value,
         thinkingLevel: $('thinkingLevel').value,
-        groupDebounceMs: Number($('debounceMs').value) || 3000,
-        privateDebounceMs: Math.max(0, Math.min(30000, Number($('privateDebounceMs')?.value ?? 5000))),
-        smartDebounceEnabled: $('smartDebounceEnabled') ? $('smartDebounceEnabled').checked : true,
-        smartDebounceIncompleteMs: Math.max(3000, Math.min(45000, Number($('smartDebounceIncompleteMs')?.value ?? 15000))),
-        smartDebounceMaxWaitMs: Math.max(5000, Math.min(120000, Number($('smartDebounceMaxWaitMs')?.value ?? 50000))),
-        allowedGroups: groups,
-        ignoredBotIds: ignoredBots,
-        requireMentionInGroup: $('requireMention').checked,
         splitReplies: $('splitReplies').checked,
         autoThinkingRouter: $('autoThinkingRouter') ? $('autoThinkingRouter').checked : true,
-        groupAdminEnabled: $('groupAdminEnabled').checked,
-        proactiveEnabled: $('proactiveEnabled').checked,
-        allowAllGroups: $('allowAllGroups').checked,
-        allowPrivateNonOwner: $('allowPrivateNonOwner').checked,
         proactiveIntervalMin: Number($('proactiveInterval').value) || 120,
-        proactiveQuietStart: Number($('quietStart').value) || 23,
-        proactiveQuietEnd: Number($('quietEnd').value) || 8,
-        groupFollowUpReplies: Math.max(0, Math.min(10, Number($('groupFollowUpReplies')?.value ?? 0))),
-        groupChimeCooldownMin: Math.max(0, Math.min(120, Number($('groupChimeCooldownMin')?.value ?? 10))),
-        groupChimeMaxPerHour: Math.max(0, Math.min(60, Number($('groupChimeMaxPerHour')?.value ?? 4))),
-        groupChimeOverrides: collectGroupChimeOverrides(),
-        chimeKeywords: $('chimeKeywords') ? $('chimeKeywords').value.trim() : undefined,
-        firstTurnRecentContextLines: Math.max(0, Math.min(40, Number($('firstTurnRecentContextLines')?.value ?? 20))),
-        maxRecentContextLines: Math.max(0, Math.min(20, Number($('maxRecentContextLines')?.value ?? 5))),
-        maxGroupBatchItems: Math.max(1, Math.min(20, Number($('maxGroupBatchItems')?.value ?? 6))),
-        maxMsgChars: Math.max(40, Math.min(1000, Number($('maxMsgChars')?.value ?? 120))),
-        maxDirectMsgChars: Math.max(80, Math.min(2000, Number($('maxDirectMsgChars')?.value ?? 400))),
-        maxMemoriesPerTurn: Math.max(0, Math.min(10, Number($('maxMemoriesPerTurn')?.value ?? 3))),
+        proactiveQuietStart: quietHour('quietStart', 23),
+        proactiveQuietEnd: quietHour('quietEnd', 8),
       });
       await refreshStatus();
       toast('配置已保存（模型实时生效）');
@@ -4532,12 +3982,13 @@
 
     $('saveBudgetBtn')?.addEventListener('click', async () => {
       await callTool('qq_config_update', {
+        workingMemoryTurns: Math.max(0,Math.min(256,Number($('workingMemoryTurns')?.value ?? 10))),
+        episodicMemoryEnabled: $('episodicMemoryEnabled')?.checked !== false,
         firstTurnRecentContextLines: Math.max(0, Math.min(40, Number($('firstTurnRecentContextLines')?.value ?? 20))),
         maxRecentContextLines: Math.max(0, Math.min(20, Number($('maxRecentContextLines')?.value ?? 5))),
         maxGroupBatchItems: Math.max(1, Math.min(20, Number($('maxGroupBatchItems')?.value ?? 6))),
         maxMsgChars: Math.max(40, Math.min(1000, Number($('maxMsgChars')?.value ?? 120))),
         maxDirectMsgChars: Math.max(80, Math.min(2000, Number($('maxDirectMsgChars')?.value ?? 400))),
-        maxMemoriesPerTurn: Math.max(0, Math.min(10, Number($('maxMemoriesPerTurn')?.value ?? 3))),
       });
       await refreshStatus();
       toast('上下文与省 Token 预算已保存（实时生效）');
@@ -4569,18 +4020,41 @@
       toast('表情概率设置已保存（实时生效）');
     });
     let stickerOffset = 0;
+    let stickerPageQuery = '';
     async function renderStickers(append = false) {
       const q = ($('stickerQuery')?.value || '').trim();
       const grid = $('stickerGrid');
-      if (!append) {
+      if (!grid) return;
+      if (q !== stickerPageQuery) append = false;
+      const previous = append ? grid.querySelector('.sticker-load-more') : null;
+      if (append && (!previous || previous.disabled)) return;
+      const seq = ++stickerSequence;
+      if (previous) {
+        previous.disabled = true;
+        previous.textContent = '加载中…';
+      } else {
+        stickerPageQuery = q;
         stickerOffset = 0;
         grid.innerHTML = '<div class="muted">正在加载表情包预览…</div>';
-      } else {
-        grid.querySelector('.sticker-load-more')?.remove();
       }
-      const res = await callTool('qq_sticker_list', { query: q, limit: 24, offset: stickerOffset, includePreview: true });
-      if (!append) grid.innerHTML = '';
-      const list = res?.stickers || [];
+      let res;
+      try {
+        res = await readPanelTool('qq_sticker_list', { query: q, limit: 24, offset: stickerOffset, includePreview: true });
+        if (!res?.ok || !Array.isArray(res.stickers)) throw new PanelToolError('表情包数据不完整');
+      } catch {
+        if (seq !== stickerSequence) return;
+        if (previous) {
+          previous.disabled = false;
+          previous.textContent = '加载失败，点此重试';
+        } else {
+          grid.textContent = '表情包预览加载失败，请重新加载';
+        }
+        return;
+      }
+      if (seq !== stickerSequence) return;
+      if (previous) previous.remove();
+      else grid.innerHTML = '';
+      const list = res.stickers;
       if (!append && list.length === 0) {
         grid.innerHTML = '<div class="muted">没有匹配的表情包</div>';
         return;
@@ -4741,16 +4215,20 @@
         toast('请输入有效的 QQ 号', true);
         return;
       }
-      const cfgRes = await callTool('qq_config_update', { botQQ: qq });
-      const slRes = await callTool('qq_snowluma_autoconfig', { botQQ: qq });
+      await callTool('qq_config_update', { botQQ: qq });
       cachedGroups = [];
       selectedWhitelist.clear();
       if ($('groupListBox')) $('groupListBox').innerHTML = '<div class="muted" style="padding:8px">已切换账号，点击「刷新群列表」拉取新账号的群聊。</div>';
       if ($('groupListMeta')) $('groupListMeta').textContent = `已切换到账号 ${qq}，点击「刷新群列表」拉取该账号已加群聊。`;
-      await refreshStatus();
+      let slRes;
+      try {
+        slRes = await callTool('qq_snowluma_autoconfig', { botQQ: qq });
+      } finally {
+        await refreshStatus();
+      }
       const disabledCount = Array.isArray(slRes?.disabledOthers) ? slRes.disabledOthers.length : 0;
       const extraHint = disabledCount > 0 ? `，已关闭其他 ${disabledCount} 个账号的 OneBot 端口（如 SnowLuma 在运行请重启生效）` : '';
-      toast((cfgRes?.ok || slRes?.ok) ? `已独占 Hook 账号 ${qq}${extraHint}` : (slRes?.message || '切换失败'), !(cfgRes?.ok || slRes?.ok));
+      toast(slRes?.ok ? `已独占 Hook 账号 ${qq}${extraHint}` : (slRes?.message || '切换失败'), !slRes?.ok);
     });
 
     // Joined groups & whitelist manager
@@ -4761,18 +4239,18 @@
     function getGroupLabelForId(gid) {
       const g = cachedGroups.find((x) => String(x.group_id) === String(gid));
       if (g?.group_name) return g.group_name;
-      const gn = state?.groupNames?.[String(gid)];
-      if (gn) return gn;
-      const sess = (state?.sessions || []).find((s) => String(s?.chat_key || '') === `group:${gid}` && s?.title);
-      if (sess?.title) return sess.title;
-      return '';
+      return String(state?.groupMeta?.[String(gid)]?.name || '');
     }
 
     function collectGroupChimeOverrides() {
       const out = {};
       for (const [gid, ov] of Object.entries(groupChimeOverridesDraft || {})) {
         if (!/^\d{5,15}$/.test(gid) || !ov || typeof ov !== 'object') continue;
-        const clean = {};
+        // Preserve extended per-group override keys (e.g. chimeKeywordsOverride, followUp*, requireInterestOrOwner)
+        const clean = { ...ov };
+        delete clean.maxPerHour;
+        delete clean.cooldownMin;
+        delete clean.probability;
         if (ov.maxPerHour !== '' && ov.maxPerHour !== undefined && ov.maxPerHour !== null && Number.isFinite(Number(ov.maxPerHour))) {
           clean.maxPerHour = Math.max(0, Math.min(60, Math.round(Number(ov.maxPerHour))));
         }
@@ -4803,24 +4281,26 @@
       for (const gid of allIds) {
         const ov = groupChimeOverridesDraft[gid] || {};
         const name = getGroupLabelForId(gid);
-        const hasCustom = ov.maxPerHour !== undefined || ov.cooldownMin !== undefined || ov.probability !== undefined;
+        const hasBasicCustom = ov.maxPerHour !== undefined || ov.cooldownMin !== undefined || ov.probability !== undefined;
+        const hasExtraCustom = Object.keys(ov).some((k) => k !== 'maxPerHour' && k !== 'cooldownMin' && k !== 'probability');
+        const hasCustom = hasBasicCustom || hasExtraCustom;
         const row = document.createElement('div');
-        row.style.cssText = 'display:grid;grid-template-columns:minmax(130px,1.4fr) repeat(3,minmax(82px,1fr)) auto;gap:6px;align-items:center;padding:7px 9px;border-radius:10px;border:1px solid var(--border);background:rgba(255,255,255,0.02);';
+        row.className = 'chime-override';
         row.innerHTML = `
           <div style="min-width:0">
             <div style="font-weight:700;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${name ? escapeTokHtml(name) : '群 ' + escapeTokHtml(gid)}</div>
-            <div class="mono muted" style="font-size:11px">${escapeTokHtml(gid)}${hasCustom ? ' · <span style="color:var(--accent)">已单独设置</span>' : ' · 默认'}</div>
+            <div class="mono muted" style="font-size:11px">${escapeTokHtml(gid)}${hasCustom ? ` · <span style="color:var(--accent)">已单独设置${hasExtraCustom ? '(含高级项)' : ''}</span>` : ' · 默认'}</div>
           </div>
           <label style="display:flex;flex-direction:column;gap:2px;font-size:11px;color:var(--muted)">每小时上限
-            <input data-ov-gid="${escapeTokHtml(gid)}" data-ov-key="maxPerHour" type="number" min="0" max="60" step="1" class="input sm" placeholder="默认(${defMax})" value="${ov.maxPerHour ?? ''}" />
+            <input data-ov-gid="${escapeTokHtml(gid)}" data-ov-key="maxPerHour" type="number" min="0" max="60" step="1" class="input sm" placeholder="默认(${defMax})" value="${escapeTokHtml(String(ov.maxPerHour ?? ''))}" />
           </label>
           <label style="display:flex;flex-direction:column;gap:2px;font-size:11px;color:var(--muted)">冷却(分)
-            <input data-ov-gid="${escapeTokHtml(gid)}" data-ov-key="cooldownMin" type="number" min="0" max="120" step="1" class="input sm" placeholder="默认(${defCd})" value="${ov.cooldownMin ?? ''}" />
+            <input data-ov-gid="${escapeTokHtml(gid)}" data-ov-key="cooldownMin" type="number" min="0" max="120" step="1" class="input sm" placeholder="默认(${defCd})" value="${escapeTokHtml(String(ov.cooldownMin ?? ''))}" />
           </label>
           <label style="display:flex;flex-direction:column;gap:2px;font-size:11px;color:var(--muted)">概率(%)
-            <input data-ov-gid="${escapeTokHtml(gid)}" data-ov-key="probability" type="number" min="0" max="100" step="1" class="input sm" placeholder="默认(${defProb}%)" value="${ov.probability ?? ''}" />
+            <input data-ov-gid="${escapeTokHtml(gid)}" data-ov-key="probability" type="number" min="0" max="100" step="1" class="input sm" placeholder="默认(${defProb}%)" value="${escapeTokHtml(String(ov.probability ?? ''))}" />
           </label>
-          <button type="button" class="btn sm" data-ov-reset="${escapeTokHtml(gid)}" style="align-self:end" ${hasCustom ? '' : 'disabled'}>重置</button>
+          <button type="button" class="btn sm" data-ov-reset="${escapeTokHtml(gid)}" style="align-self:end" ${hasBasicCustom ? '' : 'disabled'}>重置这三项</button>
         `;
         row.querySelectorAll('input[data-ov-gid]').forEach((inp) => {
           inp.addEventListener('input', () => {
@@ -4831,13 +4311,36 @@
             else groupChimeOverridesDraft[gid][k] = Number(v);
             if (Object.keys(groupChimeOverridesDraft[gid]).length === 0) delete groupChimeOverridesDraft[gid];
             const resetBtn = row.querySelector('button[data-ov-reset]');
-            if (resetBtn) resetBtn.disabled = !groupChimeOverridesDraft[gid];
+            if (resetBtn) resetBtn.disabled = !['maxPerHour', 'cooldownMin', 'probability']
+              .some(key => groupChimeOverridesDraft[gid]?.[key] !== undefined);
           });
         });
         row.querySelector('button[data-ov-reset]')?.addEventListener('click', () => {
-          delete groupChimeOverridesDraft[gid];
+          const current = groupChimeOverridesDraft[gid] || {};
+          for (const key of ['maxPerHour', 'cooldownMin', 'probability']) delete current[key];
+          if (!Object.keys(current).length) delete groupChimeOverridesDraft[gid];
           renderGroupChimeOverrides();
         });
+        if (hasExtraCustom) {
+          const fields = [
+            ['followUpMaxReplies', '跟进次数'], ['followUpWindowMs', '跟进时间（毫秒）'],
+            ['followUpSameSpeakerOnly', '只跟进原发言人'], ['followUpSameSpeakerFastMs', '同人快速跟进（毫秒）'],
+            ['followUpSemanticMinSim', '语义相似度门槛'], ['coldSessionIdleMin', '冷会话间隔（分钟）'],
+            ['requireInterestOrOwner', '限定兴趣词或主人'], ['chimeKeywordsOverride', '独立兴趣词'],
+          ];
+          const details = document.createElement('details');
+          details.className = 'override-extra muted';
+          const summary = document.createElement('summary');
+          summary.textContent = '查看已设置的高级项';
+          details.appendChild(summary);
+          for (const [key, label] of fields) {
+            if (!Object.hasOwn(ov, key)) continue;
+            const div = document.createElement('div');
+            div.textContent = label + ' · ' + (typeof ov[key] === 'boolean' ? (ov[key] ? '开启' : '关闭') : String(ov[key]));
+            details.appendChild(div);
+          }
+          row.appendChild(details);
+        }
         box.appendChild(row);
       }
     }
@@ -4856,19 +4359,25 @@
         const isSel = selectedWhitelist.has(g.group_id);
         const row = document.createElement('label');
         row.className = 'group-item' + (isSel ? ' selected' : '');
-        const initial = (g.group_name || '群').trim().slice(0, 1);
+        const name = String(g.group_name || '').trim();
         row.innerHTML = `
           <span style="display:flex;align-items:center;gap:10px;min-width:0">
-            <input type="checkbox" class="group-wl-cb" data-gid="${g.group_id}" ${isSel ? 'checked' : ''} style="accent-color:#34d399;width:15px;height:15px;cursor:pointer" />
-            <span class="group-ava">${initial}</span>
+            <input type="checkbox" class="group-wl-cb" style="accent-color:#34d399;width:15px;height:15px;cursor:pointer" />
+            <span class="group-ava"></span>
             <span style="display:flex;flex-direction:column;min-width:0">
-              <span style="font-weight:700;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${g.group_name || '(未命名群)'}</span>
-              <span class="mono muted" style="font-size:11.5px">${g.group_id} · ${g.member_count} 人</span>
+              <span class="group-label" style="font-weight:700;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+              <span class="mono muted" style="font-size:11.5px"></span>
             </span>
           </span>
           <span class="chip ${isSel ? 'ok' : ''}" style="flex-shrink:0">${isSel ? '白名单已启用' : '未启用'}</span>
         `;
-        row.querySelector('input').addEventListener('change', (e) => {
+        row.querySelector('.group-ava').textContent = Array.from(name)[0] || '群';
+        row.querySelector('.group-label').textContent = name || '(未命名群)';
+        row.querySelector('.mono').textContent = `${g.group_id} · ${g.member_count} 人`;
+        const checkbox = row.querySelector('input');
+        checkbox.dataset.gid = g.group_id;
+        checkbox.checked = isSel;
+        checkbox.addEventListener('change', (e) => {
           const checked = e.target.checked;
           if (checked) selectedWhitelist.add(g.group_id);
           else selectedWhitelist.delete(g.group_id);
@@ -4892,15 +4401,21 @@
         toast(r?.error || '拉取群列表失败，请确认 SnowLuma 已登录', true);
         return;
       }
-      cachedGroups = r.groups || [];
-      selectedWhitelist = new Set((r.allowedGroups || r.groupWhitelist || []).map(String));
-      if ($('allowedGroups')) $('allowedGroups').value = Array.from(selectedWhitelist).join(', ');
+      cachedGroups = (r.groups || []).map(g => ({...g, group_id: String(g.group_id), group_name: String(g.group_name || '')}));
+      selectedWhitelist = readGroupSelection();
       $('groupListMeta').textContent = `共拉取到 ${cachedGroups.length} 个已加群聊，当前白名单已选 ${selectedWhitelist.size} 个。`;
       renderGroupList();
       renderGroupChimeOverrides();
       toast(`已刷新 ${cachedGroups.length} 个群聊`);
     });
-    $('allowedGroups')?.addEventListener('change', renderGroupChimeOverrides);
+    function readGroupSelection() {
+      return new Set($('allowedGroups').value.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean));
+    }
+    $('allowedGroups')?.addEventListener('change', () => {
+      selectedWhitelist = readGroupSelection();
+      renderGroupList();
+      renderGroupChimeOverrides();
+    });
     $('groupChimeCooldownMin')?.addEventListener('input', renderGroupChimeOverrides);
     $('groupChimeMaxPerHour')?.addEventListener('input', renderGroupChimeOverrides);
     $('groupSearchInput')?.addEventListener('input', renderGroupList);
@@ -4908,11 +4423,13 @@
       for (const g of cachedGroups) selectedWhitelist.add(g.group_id);
       if ($('allowedGroups')) $('allowedGroups').value = Array.from(selectedWhitelist).join(', ');
       renderGroupList();
+      renderGroupChimeOverrides();
     });
     $('clearGroupsBtn')?.addEventListener('click', () => {
       selectedWhitelist.clear();
       if ($('allowedGroups')) $('allowedGroups').value = '';
       renderGroupList();
+      renderGroupChimeOverrides();
     });
     $('chimeInProb')?.addEventListener('input', (e) => {
       const v = Number(e.target.value) || 0;
@@ -4927,8 +4444,8 @@
       toast('已恢复默认插话关键词，记得点「保存群聊设置」生效');
     });
     $('saveWhitelistBtn')?.addEventListener('click', async () => {
-      const rawList = ($('allowedGroups')?.value || '').split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
-      const list = rawList.length ? rawList : Array.from(selectedWhitelist);
+      const list = [...readGroupSelection()];
+      if (list.some(id => !/^\d{5,15}$/.test(id))) return toast('白名单中有无效群号，请检查后保存', true);
       const ignoredBots = ($('ignoredBotIds')?.value || '').split(/[,，\s]+/).map((s) => s.trim()).filter((s) => /^\d{5,15}$/.test(s));
       await callTool('qq_config_update', {
         allowedGroups: list,
@@ -4947,31 +4464,11 @@
         chimeKeywords: $('chimeKeywords') ? $('chimeKeywords').value.trim() : undefined,
         allowAllGroups: Boolean($('allowAllGroups')?.checked),
         allowPrivateNonOwner: Boolean($('allowPrivateNonOwner')?.checked),
-        groupAdminEnabled: Boolean($('groupAdminEnabled')?.checked),
       });
       await refreshStatus();
       const followUpVal = Math.max(0, Math.min(10, Number($('groupFollowUpReplies')?.value ?? 0)));
       $('groupListMeta').textContent = `已保存群聊权限与白名单：共 ${list.length} 个群，随机插话概率 ${Number($('chimeInProb')?.value) || 0}%，唤醒跟进 ${followUpVal} 次。`;
       toast(`已保存群聊设置（白名单 ${list.length} 个群 · 插话 ${Number($('chimeInProb')?.value) || 0}% · 跟进 ${followUpVal} 次）`);
-    });
-
-    // Permission Preset Templates
-    const PERM_PRESETS = {
-      safe: { requireMentionInGroup: true, groupChimeInProbability: 0, allowAllGroups: false, allowPrivateNonOwner: false, groupAdminEnabled: false, groupDebounceMs: 3000, label: '保守安全（默认）' },
-      active: { requireMentionInGroup: true, groupChimeInProbability: 15, allowAllGroups: false, allowPrivateNonOwner: false, groupAdminEnabled: false, groupDebounceMs: 3000, label: '活跃互动' },
-      admin: { requireMentionInGroup: true, groupChimeInProbability: 0, allowAllGroups: false, allowPrivateNonOwner: false, groupAdminEnabled: true, groupDebounceMs: 3000, label: '管理员群管助手' },
-      minimal: { requireMentionInGroup: true, groupChimeInProbability: 0, allowAllGroups: false, allowPrivateNonOwner: false, groupAdminEnabled: false, groupDebounceMs: 5000, label: '极简纯文字' },
-    };
-    document.querySelectorAll('[data-perm-preset]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const key = btn.dataset.permPreset;
-        const p = PERM_PRESETS[key];
-        if (!p) return;
-        const { label, ...patch } = p;
-        await callTool('qq_config_update', patch);
-        await refreshStatus();
-        toast(`已应用权限模板：${label}`);
-      });
     });
 
     // Sessions & Chat History
@@ -4996,9 +4493,6 @@
           title: isWork ? `💼 ${baseTitle} · 工作模式` : baseTitle,
           subId: cleanKey,
         };
-      }
-      if (cleanKey === 'mc:main' || cleanKey.startsWith('mc:')) {
-        return { kind: 'other', id: cleanKey, title: `⛏️ Minecraft · ${cleanKey}`, subId: cleanKey };
       }
       return { kind: 'other', id: cleanKey, title: cleanKey, subId: cleanKey };
     }
@@ -5061,7 +4555,8 @@
         idSpan.className = 'mono';
         idSpan.textContent = meta.subId;
         const timeSpan = document.createElement('span');
-        timeSpan.textContent = (turns ? `当前${turns}轮 · ` : '') + fmtTime(lastAt);
+        const isCurrent = Boolean(c.conversation_id || c.conversationId);
+        timeSpan.textContent = (isCurrent ? `当前 ${turns} 轮` : '历史记录') + ' · ' + fmtTime(lastAt);
         subRow.appendChild(idSpan);
         subRow.appendChild(timeSpan);
         infoCol.appendChild(subRow);
@@ -5085,13 +4580,20 @@
       if (state?.sessions) renderSessionsList(state.sessions);
 
       const limit = Number($('sessLimitSelect')?.value) || 50;
-      const r = await callTool('qq_chat_history', { chatKey: key, limit });
+      const seq = ++historySequence;
       const msgBox = $('sessMessages');
       if (!msgBox) return;
-      if (!r?.ok) {
-        msgBox.innerHTML = `<div class="muted" style="color:var(--err)">加载失败：${r?.error || '请确认已重载插件'}</div>`;
+      msgBox.textContent = '正在加载会话记录…';
+      let r;
+      try {
+        r = await readPanelTool('qq_chat_history', { chatKey: key, limit });
+        if (!r?.ok || !Array.isArray(r.messages) || (r.chatKey && r.chatKey !== key))
+          throw new PanelToolError('会话记录不完整');
+      } catch {
+        if (seq === historySequence) msgBox.textContent = '会话记录加载失败，请点击重新加载';
         return;
       }
+      if (seq !== historySequence) return;
       if (r.avatars && typeof r.avatars === 'object') {
         if (!state) state = {};
         state.avatars = { ...(state.avatars || {}), ...r.avatars };
@@ -5197,6 +4699,7 @@
       const r = await callTool('qq_chat_history', { action: 'clear' });
       if (!r?.ok) return toast(`清空失败：${r?.error || '请重载插件'}`, true);
       toast(`已清空全部会话消息（共 ${r.deleted ?? 0} 条）`);
+      ++historySequence;
       if ($('sessMessages')) $('sessMessages').innerHTML = '<div class="muted">会话消息已清空。</div>';
       await refreshStatus();
     });
@@ -5207,32 +4710,13 @@
       const r = await callTool('qq_chat_history', { action: 'clear', chatKey: key });
       if (!r?.ok) return toast(`清空失败：${r?.error || '请重载插件'}`, true);
       toast(`已清空 ${key} 的消息（共 ${r.deleted ?? 0} 条）`);
-      await loadSessionHistory(key);
+      if (!currentSessKey || currentSessKey === key) await loadSessionHistory(key);
       await refreshStatus();
     });
 
-    $('catWsCopyBtn')?.addEventListener('click', async () => {
-      const p = ($('catWsPath')?.textContent || '').trim();
-      if (!p || p === '--') return;
-      try {
-        await navigator.clipboard.writeText(p);
-        toast('已复制 cat-workspace 路径，请添加到左侧 hepcat-bot/gateway 文件夹列表');
-      } catch {
-        const range = document.createRange();
-        range.selectNodeContents($('catWsPath'));
-        const sel = window.getSelection();
-        sel.removeAllRanges();
-        sel.addRange(range);
-        toast('已选中路径，请按 Ctrl+C 复制');
-      }
-    });
-
-    $('catWsDismissBtn')?.addEventListener('click', async () => {
-      await callTool('qq_config_update', { catWorkspaceMountDismissed: true });
-      $('catWsBanner')?.classList.add('hidden');
-      toast('已确认挂载隔离工作区');
-    });
-
+    function tokenInputTotal(row) {
+      return (Number(row.inputTokens) || 0) + (Number(row.cachedReadTokens) || 0) + (Number(row.cachedWriteTokens) || 0);
+    }
     function fmtTok(n) {
       const v = Number(n) || 0;
       if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
@@ -5245,30 +4729,46 @@
       return String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     }
 
+    function tokenPlaceholder(message) {
+      for (const el of $('tokKpiGrid')?.querySelectorAll('.tok-kpi-val, .tok-kpi-sub') || []) el.textContent = '--';
+      for (const id of ['tokTotalSub', 'tokTrendChart', 'tokChatList', 'tokModelList', 'tokRecentList']) {
+        if ($(id)) $(id).textContent = message;
+      }
+      if ($('tokChatCount')) $('tokChatCount').textContent = '--';
+    }
+
     async function loadTokenUsage() {
+      const seq = ++tokenSequence;
       const rangeHours = Number($('tokRangeSelect')?.value ?? 24);
       const labelMap = { 24: '最近 24 小时', 168: '最近 7 天', 720: '最近 30 天', 0: '全部时间' };
       if ($('tokBadge')) $('tokBadge').textContent = labelMap[rangeHours] || `${rangeHours}h`;
-      const res = await callTool('qq_token_usage', { action: 'stats', rangeHours });
-      if (!res?.ok) {
-        if ($('tokTotalSub')) $('tokTotalSub').textContent = res?.error || '加载失败';
+      tokenPlaceholder('正在加载用量…');
+      let res;
+      try {
+        res = await readPanelTool('qq_token_usage', { action: 'stats', rangeHours });
+        if (!res?.ok || !res.summary) throw new PanelToolError('用量数据不完整');
+      } catch {
+        if (seq === tokenSequence) tokenPlaceholder('用量加载失败，请点击刷新');
         return;
       }
-      const s = res.summary || {};
+      if (seq !== tokenSequence) return;
+      const s = res.summary;
       if ($('tokTotal')) $('tokTotal').textContent = fmtTok(s.totalTokens);
       if ($('tokTotalSub')) {
-        const estNote = s.estimatedCalls > 0 ? `（含 ${s.estimatedCalls} 次估算）` : '（精确 usage）';
-        $('tokTotalSub').textContent = `共 ${s.calls || 0} 次调用 ${s.calls ? estNote : ''}`;
+        $('tokTotalSub').textContent = `实测 ${fmtTok(s.measuredTokens)}（${s.measuredCalls || 0} 次） · 估算 ${fmtTok(s.estimatedTokens)}（${s.estimatedCalls || 0} 次）`;
       }
       if ($('tokReply')) $('tokReply').textContent = fmtTok(s.replyTokens);
-      if ($('tokReplySub')) $('tokReplySub').textContent = `${s.replyCalls || 0} 次有效回复`;
+      if ($('tokReplySub')) $('tokReplySub').textContent = `${s.replyCalls || 0} 次调用`;
       if ($('tokSilent')) $('tokSilent').textContent = `${s.silentRatio || 0}%`;
-      if ($('tokSilentSub')) $('tokSilentSub').textContent = `${fmtTok(s.silentTokens)} · ${s.silentCalls || 0} 次 NO_REPLY`;
+      if ($('tokSilentSub')) $('tokSilentSub').textContent = `${fmtTok(s.silentTokens)} · ${s.silentCalls || 0} 次调用`;
       if ($('tokCache')) $('tokCache').textContent = `${s.cacheHitRate || 0}%`;
-      if ($('tokCacheSub')) $('tokCacheSub').textContent = `缓存命中 ${fmtTok(s.cachedReadTokens)}`;
+      if ($('tokCacheSub')) {
+        const cwNote = s.cachedWriteTokens > 0 ? ` · 写入 ${fmtTok(s.cachedWriteTokens)}` : '';
+        $('tokCacheSub').textContent = `实测缓存命中 ${fmtTok(s.measuredCachedTokens)}${cwNote}`;
+      }
       if ($('tokThought')) $('tokThought').textContent = fmtTok(s.thoughtTokens);
       if ($('tokThoughtSub')) $('tokThoughtSub').textContent = `占总消耗 ${s.thoughtRatio || 0}%`;
-      if ($('tokIo')) $('tokIo').textContent = `${fmtTok(s.inputTokens)} / ${fmtTok(s.outputTokens)}`;
+      if ($('tokIo')) $('tokIo').textContent = `${fmtTok(s.measuredInputTokens)} / ${fmtTok(s.measuredOutputTokens)}`;
       if ($('tokIoSub')) $('tokIoSub').textContent = `后台任务 ${fmtTok(s.bgTokens)}（${s.bgCalls || 0} 次）`;
 
       // 24h stacked bar chart
@@ -5314,7 +4814,7 @@
             const isGroup = ckStr.startsWith('group:');
             const tag = isGroup
               ? '群聊'
-              : (ckStr.endsWith(':work') ? '工作' : (ckStr.startsWith('mc:') ? 'MC' : (ckStr.startsWith('private:') ? '私聊' : '系统')));
+              : (ckStr.endsWith(':work') ? '工作' : (ckStr.startsWith('private:') ? '私聊' : '系统'));
             return `<div class="tok-chat-row">
               <div style="flex:1;min-width:180px">
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -5332,7 +4832,7 @@
                 <span class="tok-pill">总计 <b>${fmtTok(c.totalTokens)}</b>（${c.calls}次）</span>
                 <span class="tok-pill ok">缓存 ${c.cacheHitRate}%</span>
                 <span class="tok-pill ${c.silentRatio >= 30 ? 'warn' : ''}">沉默 ${c.silentRatio}%（${c.silentCalls}）</span>
-                <span class="tok-pill">入 ${fmtTok(c.inputTokens)} / 出 ${fmtTok(c.outputTokens)}${c.thoughtTokens ? ` / 思 ${fmtTok(c.thoughtTokens)}` : ''}</span>
+                <span class="tok-pill">入 ${fmtTok(tokenInputTotal(c))} / 出 ${fmtTok(c.outputTokens)}${c.thoughtTokens ? ` / 思 ${fmtTok(c.thoughtTokens)}` : ''}</span>
               </div>
             </div>`;
           }).join('');
@@ -5349,7 +4849,7 @@
               <div><span class="mono" style="font-weight:600">${escapeTokHtml(m.model)}</span> <span class="chip">${escapeTokHtml(m.backend || '-')}</span></div>
               <div class="tok-chat-stats">
                 <span class="tok-pill"><b>${fmtTok(m.totalTokens)}</b> · ${m.calls}次</span>
-                <span class="tok-pill">入 ${fmtTok(m.inputTokens)} / 缓 ${fmtTok(m.cachedReadTokens)} / 出 ${fmtTok(m.outputTokens)}</span>
+                <span class="tok-pill">入 ${fmtTok(tokenInputTotal(m))} · 其中命中 ${fmtTok(m.cachedReadTokens)} / 出 ${fmtTok(m.outputTokens)}</span>
               </div>
             </div>`).join('');
       }
@@ -5358,7 +4858,7 @@
       const recent = Array.isArray(res.recent) ? res.recent : [];
       const recentList = $('tokRecentList');
       if (recentList) {
-        const srcLabel = { chat: '对话', follow_up: '追问', chime_in: '插嘴', name_mention: '提及名字', proactive: '主动', poke: '戳一戳', memory_distill: '记忆提炼', memory_maintain: '记忆维护', weekly_audit: '周度整理', safety_audit: '安全审计', chime_filter: '插嘴过滤' };
+        const srcLabel = { chat: '对话', follow_up: '追问', chime_in: '插嘴', name_mention: '提及名字', proactive: '主动', poke: '戳一戳', memory_distill: '记忆提炼', rotation_memory: '轮换前记忆', memory_maintain: '记忆维护', wiki_compile: '人物 Wiki', mimic_evolve: '风格同步', mimic_card_evolve: '人设演进', media_bypass: '媒体摘要', weekly_audit: '周度整理', safety_audit: '安全审计', chime_filter: '插嘴过滤' };
         recentList.innerHTML = recent.length === 0
           ? '<div class="muted">暂无数据</div>'
           : recent.map((r) => `<div class="tok-chat-row" style="padding:6px 10px">
@@ -5366,10 +4866,11 @@
                 <span class="muted mono">${fmtTime(r.ts)}</span>
                 <span class="mono" style="margin-left:6px">${escapeTokHtml(r.chatKey)}</span>
                 <span class="chip" style="margin-left:4px">${srcLabel[r.source] || escapeTokHtml(r.source)}</span>
-                ${r.isSilent ? '<span class="tok-pill warn" style="margin-left:4px">NO_REPLY</span>' : ''}
+                ${r.isBackground ? '<span class="tok-pill" style="margin-left:4px">后台</span>' : r.isSilent ? '<span class="tok-pill warn" style="margin-left:4px">NO_REPLY</span>' : ''}
                 ${r.estimated ? '<span class="muted" style="font-size:10px;margin-left:4px">估算</span>' : ''}
               </div>
               <div class="tok-chat-stats">
+                <span class="muted" style="font-size:11px">入 ${fmtTok(tokenInputTotal(r))} · 其中命中 ${fmtTok(r.cachedReadTokens)} · 出 ${fmtTok(r.outputTokens)}</span>
                 <span class="tok-pill"><b>${fmtTok(r.totalTokens)}</b></span>
                 <span class="muted" style="font-size:11px">${r.durationMs ? `${(r.durationMs / 1000).toFixed(1)}s` : ''}</span>
               </div>
@@ -5392,8 +4893,7 @@
     let pwDetailData = null;
     let pwEditing = false;
     let pwEditTags = [];
-    let pwLoading = false;
-    let pwActiveSub = 'wall';
+    let wallSequence = 0;
     let pwRelatedCache = new Map();
 
     function pwEsc(s) {
@@ -5444,7 +4944,7 @@
       if (uri) {
         const img = document.createElement('img');
         img.loading = 'lazy';
-        img.src = uri;
+        setAvatarSource(img, uri);
         img.alt = label;
         img.onerror = () => {
           wrap.textContent = (label || qq || '?').slice(0, 1).toUpperCase();
@@ -5456,41 +4956,29 @@
       return wrap;
     }
 
-    function switchPwSubTab(target) {
-      pwActiveSub = target || 'wall';
-      document.querySelectorAll('[data-pw-sub]').forEach((b) => {
-        b.classList.toggle('on', b.getAttribute('data-pw-sub') === pwActiveSub);
-      });
-      $('pwPaneWall')?.classList.toggle('hidden', pwActiveSub !== 'wall');
-      $('pwPaneChats')?.classList.toggle('hidden', pwActiveSub !== 'chats');
-      $('pwPaneLegacy')?.classList.toggle('hidden', pwActiveSub !== 'legacy');
-      if (pwActiveSub === 'wall') ensurePersonaWallLoaded();
-      if (pwActiveSub === 'chats') renderPwChats();
+    function pwWallVisible() {
+      return !$('tab-memory').classList.contains('hidden') && !$('pwPaneWall').classList.contains('hidden');
     }
 
-    document.querySelectorAll('[data-pw-sub]').forEach((btn) => {
-      btn.addEventListener('click', () => switchPwSubTab(btn.getAttribute('data-pw-sub')));
-    });
-
-    async function ensurePersonaWallLoaded(force = false) {
-      if (pwLoading) return;
-      if (pwList !== null && !force) {
-        renderPwList();
-        return;
-      }
-      await loadPersonaWall();
+    function pwHasEditor() {
+      return pwEditing || Boolean($('pwDetail')?.querySelector('.wiki-editor, [data-editing="1"]'));
     }
 
-    async function loadPersonaWall({ keepSelected = true } = {}) {
-      if (pwLoading) return;
-      pwLoading = true;
+    async function ensurePersonaWallLoaded() {
+      await loadPersonaWall({ refreshDetail: !pwHasEditor() });
+    }
+
+    async function loadPersonaWall({ keepSelected = true, refreshDetail = true } = {}) {
+      const stamp = ++wallSequence;
+      const startQQ = pwSelectedQQ;
       const rowsEl = $('pwRows');
       if (pwList === null && rowsEl) rowsEl.innerHTML = '<div class="pw-empty">⏳ 加载人物墙中…</div>';
       try {
-        const r = await callTool('qq_persona_wall_overview', {
+        const r = await readPanelTool('qq_persona_wall_overview', {
           includeAvatars: true,
           groupNames: pwGroupNameMap(),
         });
+        if (stamp !== wallSequence) return;
         if (!r?.ok) {
           if (rowsEl) rowsEl.innerHTML = `<div class="pw-empty">加载失败：${pwEsc(r?.message || '未知错误')}</div>`;
           return;
@@ -5508,6 +4996,10 @@
           $('pwMetaHint').textContent = `共 ${pwList.length} 人 · ${withNotes} 人有记忆 · ${withAff} 人有好感记录`;
         }
         populatePwFilters();
+        if (!refreshDetail || (keepSelected && (pwHasEditor() || startQQ !== pwSelectedQQ))) {
+          renderPwList();
+          return;
+        }
         const prevExists = keepSelected && pwSelectedQQ && pwList.some((p) => p.qq === pwSelectedQQ);
         if (!prevExists) {
           pwSelectedQQ = window.innerWidth > 760 && pwList[0] ? pwList[0].qq : '';
@@ -5516,9 +5008,10 @@
         if (pwSelectedQQ) await loadPwDetail(pwSelectedQQ, { keepEditing: false });
         else renderPwEmptyDetail();
       } catch (err) {
+        if (stamp !== wallSequence) return;
         if (rowsEl) rowsEl.innerHTML = `<div class="pw-empty">加载失败：${pwEsc(err?.message || err)}</div>`;
       } finally {
-        pwLoading = false;
+        if (pwList === null && $('pwQuery')) $('pwQuery').placeholder = '加载失败，请刷新人物墙';
       }
     }
 
@@ -5638,6 +5131,8 @@
 
         btn.appendChild(who);
         btn.addEventListener('click', () => {
+          if (!canLeaveWikiEdit()) return;
+          $('pwDetail')?.querySelector('.wiki-editor')?.cancelEdit();
           pwSelectedQQ = p.qq;
           pwEditing = false;
           pwRelatedCache.clear();
@@ -5655,16 +5150,18 @@
 
     async function loadPwDetail(qq, { keepEditing = false, notesLimit = 20 } = {}) {
       const el = $('pwDetail');
-      if (!el || !qq) return;
+      if (!el || !qq || qq !== pwSelectedQQ) return;
+      const seq = ++personSequence;
       if (!pwDetailData || pwDetailData.person?.qq !== qq) {
         el.innerHTML = '<div class="card"><div class="pw-empty">⏳ 加载人物详情…</div></div>';
       }
       try {
-        const r = await callTool('qq_persona_wall_person', {
+        const r = await readPanelTool('qq_persona_wall_person', {
           qq,
           notesLimit: Math.max(20, Math.min(100, Number(notesLimit) || 20)),
           groupNames: pwGroupNameMap(),
         });
+        if (seq !== personSequence || qq !== pwSelectedQQ) return;
         if (!r?.ok) {
           el.innerHTML = `<div class="card"><div class="pw-empty">${pwEsc(r?.message || '人物详情没读出来')}</div></div>`;
           return;
@@ -5673,15 +5170,305 @@
           if (!state) state = {};
           state.avatars = { ...(state.avatars || {}), ...r.avatars };
         }
+        pwRelatedCache.clear();
         pwDetailData = r;
+        const preview = pwList?.find(row => row.qq === qq);
+        if (preview && r.person) {
+          for (const key of ['affinity', 'affinityEvents', 'notes', 'notesTotal', 'noMemory']) {
+            if (r.person[key] !== undefined) preview[key] = r.person[key];
+          }
+          renderPwList();
+        }
         if (!keepEditing) {
           pwEditing = false;
           pwEditTags = [...(r.person?.tags || [])];
         }
         renderPwDetail();
       } catch (err) {
+        if (seq !== personSequence || qq !== pwSelectedQQ) return;
         el.innerHTML = `<div class="card"><div class="pw-empty">加载失败：${pwEsc(err?.message || err)}</div></div>`;
       }
+    }
+
+    function wikiKey(text) {
+      return String(text || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+    }
+
+    // An input to a synthesis is evidence to check, not a citation for every sentence.
+    function rankWikiSources(sources, sentence, filter) {
+      const key = wikiKey(sentence);
+      const query = wikiKey(filter);
+      const pairs = new Set();
+      for (let i = 0; i + 1 < key.length; i++) pairs.add(key.slice(i, i + 2));
+      return sources.map(row => {
+        const fact = wikiKey(row.displayText || row.content);
+        const exact = key.length >= 4 && key === fact;
+        let hits = 0;
+        for (const pair of pairs) if (fact.includes(pair)) hits++;
+        const score = exact ? 2 : hits / Math.max(1, pairs.size);
+        return { row, score, exact, fact };
+      }).filter(({ row, fact }) => !query || fact.includes(query) || String(row.id) === query)
+        .sort((a, b) => b.score - a.score);
+    }
+
+    function wikiSourceLabel(row) {
+      const scope = String(row.scope || '');
+      const group = scope.startsWith('group:') ? scope.slice(6) : '';
+      const where = group ? '群聊 ' + (pwGroupNameMap()[group] || group)
+        : scope.startsWith('private:') ? '私聊' : scope.startsWith('user:') ? '个人' : '公共';
+      return '#' + row.id + ' · ' + where + ' · ' + fmtTime(row.said_at || row.created_at);
+    }
+
+    function wikiElement(tag, cls, label) {
+      const node = document.createElement(tag);
+      if (tag === 'button') node.type = 'button';
+      node.className = cls;
+      if (label) node.textContent = label;
+      return node;
+    }
+
+    function wikiIsCurrent(d) {
+      return d === pwDetailData && d.person.qq === pwSelectedQQ;
+    }
+
+    async function recompileWiki(qq) {
+      const r = await callTool('qq_memory_compile_wiki', { userId: qq, force: true, maxPeople: 1 });
+      if (!(r?.ok && r.compiled > 0)) throw new PanelToolError(r?.reason || '暂无足够的有效记忆，稍后可重试');
+    }
+
+    function showWikiEditor(d, row, list, anchor) {
+      if (!wikiIsCurrent(d)) return;
+      if (pwEditing || list.querySelector('[data-editing="1"]')) {
+        return toast('请先保存或取消正在编辑的内容', true);
+      }
+      const old = list.querySelector('.wiki-editor');
+      if (old) {
+        if (old.dataset.busy) return;
+        if (old.dataset.id === String(row.id)) return old.querySelector('textarea').focus();
+        if (!canLeaveWikiEdit()) return;
+        old.cancelEdit();
+      }
+      ++personSequence; // Ignore a detail response that was already in flight before editing.
+      const qq = d.person.qq;
+      const source = { id: row.id, qq, expectedRevision: row.revision };
+      const item = Array.from(list.querySelectorAll('[data-memory-id]')).find(el => el.dataset.memoryId === String(row.id));
+      const edit = wikiElement('div', 'wiki-editor');
+      edit.dataset.id = String(row.id);
+      const label = wikiElement('label', 'field', '纠正原始记忆 ' + wikiSourceLabel(row));
+      const input = wikiElement('textarea', '');
+      input.rows = 4;
+      input.defaultValue = input.value = row.displayText || row.content || '';
+      label.appendChild(input);
+      const status = wikiElement('div', 'muted wiki-help', '保存后旧 Wiki 会失效。选「保存并重编」会调用模型重新整理此人。');
+      status.setAttribute('role', 'status');
+      const actions = wikiElement('div', 'row');
+      const save = wikiElement('button', 'btn primary sm', '保存');
+      const both = wikiElement('button', 'btn sm', '保存并重编');
+      const retire = wikiElement('button', 'btn danger sm', '标为过时');
+      const cancel = wikiElement('button', 'btn sm', '取消');
+      actions.append(save, both, retire, cancel);
+      edit.append(label, status, actions);
+      edit.cancelEdit = () => {
+        edit.remove();
+        item?.classList.remove('hidden');
+      };
+      cancel.addEventListener('click', () => {
+        edit.cancelEdit();
+        anchor.focus({ preventScroll: true });
+        anchor.scrollIntoView({ block: 'center' });
+      });
+      async function submit(action) {
+        if (edit.dataset.busy || !wikiIsCurrent(d)) return;
+        status.classList.remove('wiki-error');
+        const content = input.value.trim();
+        const retiring = action === 'retire';
+        if (retiring) {
+          if (!confirm('将这条记忆标为过时？旧 Wiki 会失效，可在「已过时」列表恢复记忆。')) return;
+        } else if (!content || content === input.defaultValue.trim()) {
+          status.textContent = !content ? '请填写事实，或将这条记忆标为过时。' : '内容未变化，请先修改原始记忆。';
+          input.focus();
+          return;
+        }
+        edit.dataset.busy = '1';
+        for (const el of [input, save, both, retire, cancel]) el.disabled = true;
+        status.textContent = '正在更新原始记忆…';
+        try {
+          if (retiring) await callTool('qq_memory_supersede', source);
+          else await callTool('qq_memory_update', { ...source, content });
+        } catch (err) {
+          delete edit.dataset.busy;
+          for (const el of [input, save, both, retire, cancel]) el.disabled = false;
+          status.textContent = err?.message || '没有保存成功，请重试';
+          status.classList.add('wiki-error');
+          return;
+        }
+        let outcome = retiring ? '原始记忆已标为过时' : '原始记忆已保存';
+        let warning = false;
+        if (wikiIsCurrent(d)) {
+          $('pwWikiBody').textContent = '原始记忆已更新，等待重新合成。';
+          $('pwWikiSourcesBtn').disabled = true;
+          $('pwWikiRebuildBtn').disabled = true;
+          $('pwWikiSources').hidden = true;
+        }
+        if (action === 'both') {
+          status.textContent = outcome + '，正在重编 Wiki…';
+          try {
+            await recompileWiki(qq);
+            outcome += '，Wiki 已重编';
+          } catch (err) {
+            outcome += '，Wiki 未重编。' + err.message;
+            warning = true;
+          }
+        }
+        if (wikiIsCurrent(d)) {
+          edit.cancelEdit();
+          await loadPwDetail(qq, { notesLimit: Math.max(20, (d.notes || []).length) });
+          if (qq === pwSelectedQQ) $('pwWikiCard')?.scrollIntoView({ block: 'center' });
+        }
+        pwRelatedCache.clear();
+        refreshStatus({ skipWall: true }).catch(() => toast('记忆已更新，请刷新列表', true));
+        toast(outcome, warning);
+      }
+      save.addEventListener('click', () => submit('save'));
+      both.addEventListener('click', () => submit('both'));
+      retire.addEventListener('click', () => submit('retire'));
+      if (item) {
+        item.before(edit);
+        item.classList.add('hidden');
+      } else {
+        // A compiled source may be outside the first page of this person's notes.
+        list.querySelector('.card-head').after(edit);
+      }
+      input.focus({ preventScroll: true });
+      edit.scrollIntoView({ block: 'center' });
+    }
+
+    function canLeaveWikiEdit() {
+      const form = $('pwDetail')?.querySelector('.wiki-editor');
+      if (!form) return true;
+      if (form.dataset.busy) {
+        toast('正在更新原始记忆，请稍候');
+        return false;
+      }
+      const draft = form.querySelector('textarea');
+      return draft.value === draft.defaultValue || confirm('放弃还没保存的原始记忆修改？');
+    }
+
+    function renderPersonWiki(d, notesCard) {
+      const p = d.person;
+      const text = String(p.wikiCard || '').trim();
+      const compiled = d.wikiSourceMode === 'compiled';
+      const rows = (Array.isArray(d.wikiSources) ? d.wikiSources : [])
+        .filter(r => Number.isSafeInteger(r.id) && r.id > 0 && r.revision && r.content);
+      const canEdit = !p.noMemory && rows.length > 0;
+      const card = wikiElement('div', 'card');
+      card.id = 'pwWikiCard';
+      const header = wikiElement('div', 'card-head');
+      const title = wikiElement('h2', 'card-title', '人物 Wiki');
+      const controls = wikiElement('div', 'row');
+      const toggle = wikiElement('button', 'btn sm', text ? '纠错 · 查原记忆' : '查看原记忆');
+      toggle.id = 'pwWikiSourcesBtn';
+      toggle.setAttribute('aria-controls', 'pwWikiSources');
+      toggle.setAttribute('aria-expanded', 'false');
+      toggle.disabled = !canEdit;
+      const rebuild = wikiElement('button', 'btn sm', text ? '重新合成' : '立即合成');
+      rebuild.id = 'pwWikiRebuildBtn';
+      rebuild.disabled = Boolean(p.noMemory);
+      rebuild.addEventListener('click', async () => {
+        if (rebuild.disabled || !wikiIsCurrent(d)) return;
+        if (pwHasEditor()) return toast('请先保存或取消正在编辑的内容', true);
+        rebuild.disabled = true;
+        rebuild.textContent = '合成中…';
+        try {
+          await recompileWiki(p.qq);
+          if (!wikiIsCurrent(d) || pwHasEditor()) return;
+          await loadPwDetail(p.qq, { notesLimit: Math.max(20, (d.notes || []).length) });
+          if (pwSelectedQQ === p.qq) $('pwWikiCard')?.scrollIntoView({ block: 'center' });
+          toast('人物 Wiki 已更新');
+        } catch (err) {
+          toast(err?.message || '合成失败，请重试', true);
+        } finally {
+          rebuild.disabled = Boolean(p.noMemory);
+          rebuild.textContent = text ? '重新合成' : '立即合成';
+        }
+      });
+      controls.append(toggle, rebuild);
+      header.append(title, controls);
+      const body = wikiElement('div', 'wiki-body');
+      body.id = 'pwWikiBody';
+      const date = text && p.wikiUpdatedAt ? '更新于 ' + fmtTime(p.wikiUpdatedAt) + ' · ' : '';
+      const intro = wikiElement('div', 'muted wiki-help', date + (p.noMemory ? '此人已开启「不再记住」。'
+        : !canEdit ? '暂无可核对的有效原始记忆。'
+        : text ? '点选有误的句子查找原始记忆。' : '核对原始记忆后可重新合成。'));
+      const picker = wikiElement('div', 'wiki-sources');
+      picker.id = 'pwWikiSources';
+      picker.hidden = true;
+      card.append(header, intro, body, picker);
+      if (!text || !canEdit) body.textContent = text || '尚未合成人物 Wiki。';
+      if (!canEdit) return card;
+      const head = wikiElement('div', 'between');
+      const heading = compiled ? '合成时提供的原始记忆' : '候选记忆';
+      head.append(wikiElement('strong', '', heading + ' · ' + rows.length + ' 条'));
+      const help = wikiElement('div', 'muted wiki-help', compiled
+        ? '一条概括可能来自多条记忆，请核对原文再改。'
+        : text ? '旧卡没有保存来源记录。以下是当前可用的候选记忆，请先核对。' : '这些记忆可用于下一次合成。');
+      const query = wikiElement('input', '');
+      query.type = 'search';
+      query.placeholder = '输入关键词或记忆编号';
+      query.setAttribute('aria-label', '筛选此人的原始记忆');
+      const count = wikiElement('div', 'muted wiki-help');
+      count.setAttribute('aria-live', 'polite');
+      const result = wikiElement('div', 'wiki-matches');
+      picker.append(head, help, query, count, result);
+      let selected = '';
+      function showRows() {
+        const matches = rankWikiSources(rows, selected, query.value);
+        count.textContent = matches.length ? (selected && matches[0].score > 0
+          ? '已按所选句子的文字相似度排序，点击原文跳转修改。'
+          : '点击原文跳转到「记得的事」修改。') : '没有匹配的原文，试试更短的关键词。';
+        result.replaceChildren();
+        for (const { row } of matches) {
+          const btn = wikiElement('button', 'wiki-match');
+          btn.dataset.sourceId = String(row.id);
+          btn.append(wikiElement('span', '', row.displayText || row.content),
+            wikiElement('span', 'muted', wikiSourceLabel(row) + ' · 去修改 →'));
+          btn.addEventListener('click', () => showWikiEditor(d, row, notesCard, btn));
+          result.appendChild(btn);
+        }
+        result.scrollTop = 0;
+        return matches;
+      }
+      function reveal(open, sentence = '') {
+        selected = sentence;
+        toggle.textContent = open ? '收起原记忆' : text ? '纠错 · 查原记忆' : '查看原记忆';
+        toggle.setAttribute('aria-expanded', String(open));
+        picker.hidden = !open;
+        query.value = '';
+        for (const btn of body.querySelectorAll('.wiki-sentence')) btn.setAttribute('aria-pressed', String(btn.textContent === sentence));
+        if (!open) return;
+        const matches = showRows();
+        if (sentence && compiled && matches[0]?.exact && !matches[1]?.exact) {
+          showWikiEditor(d, matches[0].row, notesCard, result.firstElementChild);
+        } else {
+          picker.scrollIntoView({ block: 'nearest' });
+        }
+      }
+      toggle.addEventListener('click', () => reveal(picker.hidden));
+      query.addEventListener('input', showRows);
+      if (text) {
+        for (const sentence of text.split(/(?<=[。！？；])|(\n+)/u).filter(Boolean)) {
+          if (!wikiKey(sentence)) {
+            body.append(document.createTextNode(sentence));
+            continue;
+          }
+          const part = wikiElement('button', 'wiki-sentence', sentence);
+          part.setAttribute('aria-pressed', 'false');
+          part.title = '查找这句话的原始记忆';
+          part.addEventListener('click', () => reveal(true, sentence));
+          body.append(part);
+        }
+      }
+      return card;
     }
 
     function renderPwDetail() {
@@ -5708,6 +5495,8 @@
       backBtn.className = 'btn sm';
       backBtn.textContent = '← 返回名单';
       backBtn.addEventListener('click', () => {
+        if (!canLeaveWikiEdit()) return;
+        $('pwDetail')?.querySelector('.wiki-editor')?.cancelEdit();
         pwSelectedQQ = '';
         pwEditing = false;
         renderPwList();
@@ -5755,6 +5544,7 @@
       editToggle.className = 'btn sm' + (pwEditing ? '' : ' primary');
       editToggle.textContent = pwEditing ? '收起编辑' : '编辑印象';
       editToggle.addEventListener('click', () => {
+        if (!canLeaveWikiEdit()) return;
         pwEditing = !pwEditing;
         if (pwEditing) pwEditTags = [...(p.tags || [])];
         renderPwDetail();
@@ -5985,48 +5775,8 @@
         el.appendChild(traits);
       }
 
-      // Objective Fact Wiki Card (Layer-2 synthesized page)
-      if (!p.is_automated) {
-        const wikiCardEl = document.createElement('div');
-        wikiCardEl.className = 'card';
-        const hasWiki = Boolean(p.wikiCard && p.wikiCard.trim());
-        const wikiTimeStr = p.wikiUpdatedAt ? fmtTime(p.wikiUpdatedAt) : '';
-        const wikiHead = document.createElement('div');
-        wikiHead.className = 'card-head';
-        wikiHead.innerHTML = `<div>
-          <h2 class="card-title">📚 客观事实 Wiki 页</h2>
-          <div class="muted" style="font-size:11.5px;margin-top:2px;">${hasWiki ? `后台增量自动维护，已综合碎片记忆去重纠错${wikiTimeStr ? ' · 更新于 ' + pwEsc(wikiTimeStr) : ''}` : '暂未合成（满 3 条记忆后后台自动增量合成，也可点击右侧立即合成）'}</div>
-        </div>`;
-        const recompileBtn = document.createElement('button');
-        recompileBtn.type = 'button';
-        recompileBtn.className = 'btn sm';
-        recompileBtn.textContent = hasWiki ? '重新合成' : '立即合成';
-        recompileBtn.addEventListener('click', async () => {
-          recompileBtn.disabled = true;
-          recompileBtn.textContent = '合成中...';
-          try {
-            const r = await callTool('qq_memory_compile_wiki', { userId: p.qq, force: true, maxPeople: 1 });
-            if (r?.ok && r.compiled > 0) {
-              toast('Wiki 页合成完成');
-              await loadPersonaWall({ keepSelected: true });
-            } else {
-              toast(r?.reason || '暂无足够记忆可合成', true);
-            }
-          } catch (err) {
-            toast(err?.message || '合成失败', true);
-          } finally {
-            recompileBtn.disabled = false;
-            recompileBtn.textContent = hasWiki ? '重新合成' : '立即合成';
-          }
-        });
-        wikiHead.appendChild(recompileBtn);
-        wikiCardEl.appendChild(wikiHead);
-        const wikiBody = document.createElement('div');
-        wikiBody.style.cssText = 'font-size:13px;line-height:1.65;white-space:pre-wrap;word-break:break-word;margin-top:8px;' + (hasWiki ? '' : 'color:var(--muted);');
-        wikiBody.textContent = hasWiki ? p.wikiCard : '尚未合成客观事实 Wiki 页（目前回退使用简短印象）。';
-        wikiCardEl.appendChild(wikiBody);
-        el.appendChild(wikiCardEl);
-      }
+      const notesCard = document.createElement('div');
+      if (!p.is_automated) el.appendChild(renderPersonWiki(d, notesCard));
 
       // Affinity Card
       const affCard = document.createElement('div');
@@ -6068,6 +5818,7 @@
       affSaveBtn.textContent = '保存好感度';
       affSaveBtn.disabled = Boolean(p.noMemory && !p.isOwner);
       affSaveBtn.addEventListener('click', async () => {
+        if (!affScoreIn.value.trim()) return toast('请填写好感度，留空不会修改分数', true);
         const n = Number(affScoreIn.value);
         if (!Number.isFinite(n) || n < -100 || n > 100) return toast('好感度需在 -100 到 100 之间', true);
         affSaveBtn.disabled = true;
@@ -6155,9 +5906,17 @@
           swIn.checked = false;
           return;
         }
-        const r = await callTool('qq_memory_no_memory', { userId: p.qq, enabled: enable });
-        toast(r?.ok ? (enable ? '已设为不再记住' : '已恢复记忆') : (r?.error || '操作失败'), !r?.ok);
-        await loadPersonaWall({ keepSelected: true });
+        swIn.disabled = true;
+        try {
+          await callTool('qq_memory_no_memory', { userId: p.qq, enabled: enable });
+          toast(enable ? '已设为不再记住' : '已恢复记忆');
+        } catch (err) {
+          swIn.checked = !enable;
+          toast(err?.message || '隐私设置保存失败', true);
+          return;
+        } finally {
+          swIn.disabled = Boolean(p.isOwner);
+        }
         await refreshStatus();
       });
       const sl = document.createElement('span');
@@ -6184,7 +5943,7 @@
           if (r?.ok) {
             pwSelectedQQ = '';
             await loadPersonaWall({ keepSelected: false });
-            await refreshStatus();
+            await refreshStatus({ skipWall: true });
           }
         });
         permActs.appendChild(delPersonBtn);
@@ -6199,7 +5958,7 @@
         toast(r?.message || (r?.ok ? '已清理' : '清理失败'), !r?.ok);
         if (r?.ok) {
           await loadPersonaWall({ keepSelected: true });
-          await refreshStatus();
+          await refreshStatus({ skipWall: true });
         }
       });
       permActs.appendChild(resetBtn);
@@ -6259,7 +6018,6 @@
       }
 
       // Notes Card
-      const notesCard = document.createElement('div');
       notesCard.className = 'card';
       notesCard.innerHTML = `<div class="card-head"><h2 class="card-title">记得的事 ${d.notesLive ?? liveNotes.length}</h2></div>`;
       if (liveNotes.length) {
@@ -6278,16 +6036,21 @@
         moreBtn.className = 'btn sm';
         moreBtn.textContent = `加载更多（已显示 ${notes.length}/${d.notesTotal}）`;
         moreBtn.addEventListener('click', async () => {
+          if (moreBtn.disabled) return;
+          const label = moreBtn.textContent;
           moreBtn.disabled = true;
           moreBtn.textContent = '加载中…';
           try {
-            const r = await callTool('qq_persona_wall_notes', { qq: p.qq, limit: 20, offset: notes.length });
-            if (r?.ok && Array.isArray(r.list)) {
-              pwDetailData = { ...pwDetailData, notes: [...notes, ...r.list] };
-              renderPwDetail();
-            }
+            const r = await readPanelTool('qq_persona_wall_notes', { qq: p.qq, limit: 20, offset: notes.length });
+            if (pwDetailData !== d || pwSelectedQQ !== p.qq || (typeof pwHasEditor === 'function' && pwHasEditor())) return;
+            if (!r?.ok || !Array.isArray(r.list)) throw new PanelToolError('人物记忆数据不完整');
+            pwDetailData = { ...d, notes: [...notes, ...r.list] };
+            renderPwDetail();
+          } catch {
+            if (pwDetailData === d && pwSelectedQQ === p.qq) toast('更多记忆加载失败，请重试', true);
           } finally {
             moreBtn.disabled = false;
+            moreBtn.textContent = label;
           }
         });
         moreWrap.appendChild(moreBtn);
@@ -6312,9 +6075,10 @@
     }
 
     function buildPwFactEl(m, tiers = []) {
-      const isOld = Number(m.obsolete) !== 0;
+      const isOld = Number(m.obsolete || 0) !== 0;
       const row = document.createElement('div');
       row.className = 'pw-fact' + (isOld ? ' old' : '');
+      row.dataset.memoryId = String(m.id);
       const dot = document.createElement('span');
       dot.className = 'pw-dot t' + (m.tier ?? 2);
       row.appendChild(dot);
@@ -6363,8 +6127,13 @@
       relBtn.textContent = '看看相关记忆';
       const relBody = document.createElement('div');
       relBody.className = 'hidden';
+      let relatedSequence = 0;
+      let retryRelated = false;
       relBtn.addEventListener('click', async () => {
-        const open = relBody.classList.contains('hidden');
+        const seq = ++relatedSequence;
+        const person = pwDetailData;
+        const open = retryRelated || relBody.classList.contains('hidden');
+        retryRelated = false;
         relBody.classList.toggle('hidden', !open);
         relBtn.textContent = open ? '收起相关记忆' : '看看相关记忆';
         if (!open) return;
@@ -6373,10 +6142,18 @@
           return;
         }
         relBody.innerHTML = '<div class="muted" style="padding:4px 0;">查找中…</div>';
-        const res = await callTool('qq_memory_related', { id: m.id, limit: 6 });
-        const list = res?.list || [];
-        pwRelatedCache.set(m.id, list);
-        renderRelItems(relBody, list);
+        try {
+          const res = await readPanelTool('qq_memory_related', { id: m.id, limit: 6 });
+          if (seq !== relatedSequence || person !== pwDetailData) return;
+          if (!res?.ok || !Array.isArray(res.list)) throw new PanelToolError('相关记忆数据不完整');
+          renderRelItems(relBody, res.list);
+          pwRelatedCache.set(m.id, res.list);
+        } catch {
+          if (seq !== relatedSequence || person !== pwDetailData) return;
+          relBody.textContent = '相关记忆加载失败';
+          relBtn.textContent = '重试相关记忆';
+          retryRelated = true;
+        }
       });
       relWrap.appendChild(relBtn);
       relWrap.appendChild(relBody);
@@ -6405,7 +6182,6 @@
         edBtn.addEventListener('click', () => {
           if (main.dataset.editing === '1') return;
           main.dataset.editing = '1';
-          const origHtml = textDiv.innerHTML;
           const box = document.createElement('div');
           const ta = document.createElement('textarea');
           ta.rows = 3;
@@ -6416,7 +6192,7 @@
           ctrl.style.cssText = 'margin-top:6px;gap:6px;flex-wrap:wrap;';
           const tierSel = document.createElement('select');
           tierSel.style.width = 'auto';
-          for (const t of (tiers.length ? tiers : [{ id: 4, label: '短暂', days: 1 }, { id: 1, label: '琐碎', days: 7 }, { id: 5, label: '小事', days: 15 }, { id: 2, label: '一般', days: 30 }, { id: 3, label: '重要', days: 60 }, { id: 0, label: '永久', days: null }])) {
+          for (const t of (tiers.length ? tiers : [{ id: 4, label: '短暂', days: 3 }, { id: 1, label: '琐碎', days: 14 }, { id: 5, label: '小事', days: 30 }, { id: 2, label: '一般', days: 90 }, { id: 3, label: '重要', days: 180 }, { id: 0, label: '永久', days: null }])) {
             const opt = document.createElement('option');
             opt.value = String(t.id);
             opt.textContent = t.label + (t.days ? ` · ${t.days}天` : '');
@@ -6440,15 +6216,32 @@
           });
           sv.addEventListener('click', async () => {
             const nextContent = ta.value.trim();
-            if (!nextContent) return;
-            sv.disabled = true;
-            const r1 = await callTool('qq_memory_update', { id: m.id, content: nextContent });
+            if (!nextContent || sv.disabled) return;
             const nextTier = Number(tierSel.value);
-            if (Number.isInteger(nextTier) && nextTier !== Number(m.tier)) {
-              await callTool('qq_memory_promote', { id: m.id, tier: nextTier });
+            const selected = pwSelectedQQ;
+            sv.disabled = cn.disabled = ta.disabled = tierSel.disabled = true;
+            let stage = 'content';
+            try {
+              if (nextContent !== textDiv.textContent.trim()) {
+                await callTool('qq_memory_update', { id: m.id, content: nextContent });
+                m.displayText = textDiv.textContent = nextContent;
+              }
+              stage = 'tier';
+              if (Number.isInteger(nextTier) && nextTier !== Number(m.tier)) {
+                await callTool('qq_memory_promote', { id: m.id, tier: nextTier });
+                m.tier = nextTier;
+              }
+              stage = 'refresh';
+              if (selected === pwSelectedQQ) {
+                await loadPwDetail(selected, { keepEditing: pwEditing, notesLimit: Math.max(20, (pwDetailData?.notes || []).length) });
+              }
+              toast('改好了');
+            } catch (err) {
+              const prefix = stage === 'refresh' ? '已保存，刷新失败' : stage === 'tier' ? '级别保存失败' : '内容保存失败';
+              toast(prefix + (err?.message ? '，' + err.message : ''), true);
+            } finally {
+              sv.disabled = cn.disabled = ta.disabled = tierSel.disabled = false;
             }
-            toast(r1?.ok !== false ? '改好了' : (r1?.reason || '修改失败'), r1?.ok === false);
-            await loadPwDetail(pwSelectedQQ, { keepEditing: pwEditing, notesLimit: Math.max(20, (pwDetailData?.notes || []).length) });
           });
           ctrl.appendChild(tierSel);
           ctrl.appendChild(sv);
@@ -6492,7 +6285,6 @@
       const grid = $('pwChatsGrid');
       if (!grid) return;
       const list = Array.isArray(state?.impressions) ? state.impressions : [];
-      if ($('pwChatsCnt')) $('pwChatsCnt').textContent = String(list.length);
       if (!list.length) {
         grid.innerHTML = '<div class="card" style="grid-column:1/-1;"><div class="pw-empty">还没有群印象，在群里待一阵子就会慢慢形成。</div></div>';
         return;
@@ -6623,6 +6415,17 @@
         grid.appendChild(card);
       }
     }
+    // Other detail actions can rebuild the entire panel. Keep the source draft until the user finishes it.
+    $('pwDetail').addEventListener('click', event => {
+      const editor = $('pwDetail').querySelector('.wiki-editor');
+      if (!editor || editor.contains(event.target)) return;
+      if (event.target.closest('.pw-back, .wiki-match, .wiki-sentence, #pwWikiSourcesBtn')) return;
+      if (event.target.closest('button, .mem-switch, input[type="checkbox"]')) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        toast('请先保存或取消正在编辑的原始记忆', true);
+      }
+    }, true);
 
     $('pwQuery')?.addEventListener('input', () => renderPwList());
     $('pwGroupFilter')?.addEventListener('change', () => renderPwList());
@@ -6630,9 +6433,7 @@
     $('pwStatusFilter')?.addEventListener('change', () => renderPwList());
     $('pwRefreshBtn')?.addEventListener('click', async () => {
       await refreshStatus();
-      await loadPersonaWall({ keepSelected: true });
-      renderPwChats();
-      toast('已刷新人物墙');
+      toast(pwHasEditor() ? '名单已刷新，保留正在编辑的内容' : '已刷新人物墙');
     });
 
     app.ontoolresult = (res) => {
@@ -6642,7 +6443,6 @@
     app.connect().then(() => {
       refreshStatus();
       if (document.querySelector('.tab.active')?.dataset?.tab === 'tokens') loadTokenUsage();
-      if (document.querySelector('.tab.active')?.dataset?.tab === 'profiles') ensurePersonaWallLoaded();
     }).catch(() => {});
   </script>
 </body>

@@ -1,8 +1,5 @@
 // Owner slash-command dispatcher extracted from gateway.mjs.
-import { spawn } from "node:child_process";
-import fs from "node:fs";
 import os from "node:os";
-import path from "node:path";
 import {
   MODEL_PLACEHOLDER_MAP,
   VALID_THINKING_LEVELS,
@@ -16,7 +13,6 @@ import {
 import { truncateText as safeTruncate } from "../../../shared/md-to-plain.mjs";
 import {
   clearTokenUsage,
-  deleteChatSession,
   getChatSession,
   getLastChatContextTokens,
   getLastTokenUsage,
@@ -37,15 +33,15 @@ import {
   summarizeCustomStickerTags,
 } from "../../../shared/stickers.mjs";
 import { syncCatWorkspace } from "../../../shared/workspace.mjs";
+import { resetNotice } from "./session-reset.mjs";
 
 export function createOwnerSlashCommandHandler(ctx) {
   const {
     execFileAsync,
-    gatewayEntryPath,
+    requestGatewayRestart,
     getSelfId,
     getOwnerAcpClient,
     getChatAcpClient,
-    mcBridge,
     resolveAgyBinary,
     resolveStealImageSource,
     replyCommandOutput,
@@ -54,7 +50,7 @@ export function createOwnerSlashCommandHandler(ctx) {
     isGroupMuted,
     listActiveMutedGroups,
     abortChatInFlight,
-    cleanupOldConversation,
+    resetChatSession,
     applyTierToModelId,
     resolveChatModelId,
     isAutoRouterModel,
@@ -62,6 +58,9 @@ export function createOwnerSlashCommandHandler(ctx) {
     chatQueues,
     groupTimers,
     groupBuffers,
+    groupFirstAt,
+    groupDebounceSeq,
+    onPause,
     privateTimers,
     privateBuffers,
     privateFirstAt,
@@ -93,6 +92,14 @@ export function createOwnerSlashCommandHandler(ctx) {
     controlSillyTavern,
     formatProfileReport,
   } = reports;
+
+  function discardGroup(gid) {
+    if (groupTimers.has(gid)) clearTimeout(groupTimers.get(gid));
+    groupTimers.delete(gid);
+    groupBuffers.delete(gid);
+    groupFirstAt?.delete(gid);
+    groupDebounceSeq?.set(gid,(groupDebounceSeq.get(gid) || 0) + 1);
+  }
 
   async function handleOwnerSlashCommand(evt, text, cfg, { replyToId = null, images = [] } = {}) {
     const selfIdStr = String(getSelfId() || "").trim();
@@ -237,39 +244,23 @@ export function createOwnerSlashCommandHandler(ctx) {
       await replyCommandOutput(evt, lines.join("\n"));
       return true;
     }
-    if (cmd === "/mc" || cmd === "/minecraft") {
-      if (!mcBridge) {
-        await replyCommandOutput(evt, "Minecraft 桥接模块未加载喵~");
-        return true;
-      }
-      await mcBridge.handleMcSlashCommand(arg, evt);
-      return true;
-    }
     if (cmd === "/status") {
-      const mcSum = mcBridge?.getRuntimeSummary?.();
-      const mcPart = mcSum ? ` | MC: ${mcSum.enabled ? (mcSum.busy ? "执行中" : "托管中") : "已停"}` : "";
       await replyCommandOutput(
         evt,
-        `状态: ${cfg.paused ? "已暂停" : "运行中"} | 试运行: ${cfg.dryRun ? "开" : "关"} | 人设: ${cfg.activePersona}${mcPart}`,
+        `状态: ${cfg.paused ? "已暂停" : "运行中"} | 试运行: ${cfg.dryRun ? "开" : "关"} | 人设: ${cfg.activePersona}`,
       );
       return true;
     }
     if (evt.message_type === "private" && (cmd === "/tasks" || cmd === "/worklist")) {
       const senderId = String(evt.user_id || "");
       const modeVal = getOwnerPrivateMode(senderId);
-      const curMode = modeVal === "work" ? "工作模式" : (modeVal === "mc" ? "MC模式" : "聊天模式");
+      const curMode = modeVal === "work" ? "工作模式" : "聊天模式";
       const workRun = activeChatRuns.get(`private:${senderId}:work`);
       const chatRun = activeChatRuns.get(`private:${senderId}`);
-      const mcSum = mcBridge?.getRuntimeSummary?.();
       const fmt = (run) => (run ? `运行中（已跑 ${Math.round((Date.now() - run.startedAt) / 1000)}s）` : "空闲");
-      const mcLine = mcSum
-        ? (mcSum.busy
-          ? `运行中（${mcSum.source || "mc"}，已跑 ${Math.round((Date.now() - mcSum.startedAt) / 1000)}s）`
-          : (mcSum.enabled ? "托管待命" : "未启动"))
-        : "未加载";
       await replyCommandOutput(
         evt,
-        `当前模式：【${curMode}】\n· 工作会话：${fmt(workRun)}\n· 聊天会话：${fmt(chatRun)}\n· MC 会话：${mcLine}`,
+        `当前模式：【${curMode}】\n· 工作会话：${fmt(workRun)}\n· 聊天会话：${fmt(chatRun)}`,
       );
       return true;
     }
@@ -301,11 +292,6 @@ export function createOwnerSlashCommandHandler(ctx) {
       const targetKey = isGroup
         ? `group:${evt.group_id}`
         : getOwnerPrivateChatKey(evt.user_id, isOwnerPriv);
-      if (targetKey === "mc:main" && mcBridge) {
-        await mcBridge.abortActiveMcTurn("qq /stop");
-        await replyCommandOutput(evt, "⏹️ 已急停 MC 当前任务并中止本轮回复（mc:main 上下文已保留）。");
-        return true;
-      }
       const existing = getChatSession(targetKey);
       const runningInfo = activeChatRuns.get(targetKey);
       const hadPrivBuffered = Boolean(!isGroup && privateBuffers?.has?.(targetKey));
@@ -314,11 +300,7 @@ export function createOwnerSlashCommandHandler(ctx) {
       activeChatRuns.delete(targetKey);
       if (isGroup) {
         const gid = String(evt.group_id);
-        if (groupTimers.has(gid)) {
-          clearTimeout(groupTimers.get(gid));
-          groupTimers.delete(gid);
-        }
-        groupBuffers.delete(gid);
+        discardGroup(gid);
       } else {
         if (privateTimers?.has?.(targetKey)) {
           clearTimeout(privateTimers.get(targetKey));
@@ -374,11 +356,7 @@ export function createOwnerSlashCommandHandler(ctx) {
       const mins = minRaw && /^\d+$/.test(minRaw) ? Math.max(1, Math.min(10080, Number(minRaw))) : 60;
       const until = Date.now() + mins * 60_000;
       groupMutedUntil.set(gid, until);
-      if (groupTimers.has(gid)) {
-        clearTimeout(groupTimers.get(gid));
-        groupTimers.delete(gid);
-      }
-      groupBuffers.delete(gid);
+      discardGroup(gid);
       groupFollowUpState.delete(gid);
       groupChimeInState.delete(gid);
       await replyCommandOutput(
@@ -446,11 +424,7 @@ export function createOwnerSlashCommandHandler(ctx) {
       if (existed) {
         saveConfig({ ...cfg, allowedGroups: nextList });
       }
-      if (groupTimers.has(gid)) {
-        clearTimeout(groupTimers.get(gid));
-        groupTimers.delete(gid);
-      }
-      groupBuffers.delete(gid);
+      discardGroup(gid);
       groupFollowUpState.delete(gid);
       groupChimeInState.delete(gid);
       const warn = cfg.allowAllGroups ? "\n⚠️ 注意：当前「允许所有群」开关仍为开启状态，发 /白名单 仅白名单 后退白才会拦截该群。" : "";
@@ -610,6 +584,13 @@ export function createOwnerSlashCommandHandler(ctx) {
     }
     if (cmd === "/pause" || cmd === "/silent") {
       saveConfig({ ...cfg, paused: true });
+      onPause?.();
+      for (const gid of new Set([...groupTimers.keys(), ...groupBuffers.keys()])) discardGroup(gid);
+      for (const timer of privateTimers.values()) clearTimeout(timer);
+      privateTimers.clear();
+      privateBuffers.clear();
+      privateFirstAt?.clear();
+      privateDebounceSeq?.clear();
       await replyCommandOutput(evt, "已进入静音暂停状态（指令仍可用）。");
       return true;
     }
@@ -835,10 +816,6 @@ export function createOwnerSlashCommandHandler(ctx) {
         return true;
       }
       const targetKey = getOwnerPrivateChatKey(evt.user_id, Boolean(cfg.ownerQQ && String(evt.user_id) === String(cfg.ownerQQ)));
-      if (targetKey === "mc:main") {
-        await replyCommandOutput(evt, "MC 模式（mc:main）不走自动思考档位路由，直接用 `/model <家族> [档位]` 切换 MC 模型喵~");
-        return true;
-      }
       let sub = (cmd === "/think" || cmd === "/tier") ? String(arg || "").trim().toLowerCase() : cmd.slice(1);
       if (sub === "med") sub = "medium";
       if (!sub || sub === "status") {
@@ -1027,8 +1004,7 @@ export function createOwnerSlashCommandHandler(ctx) {
       const helpLines = [
         "📖 主人可用指令列表：",
         "· /help | /帮助 — 查看本指令列表",
-        "· /status | /tasks | /切换 | /工作 | /聊天 | /mc模式 — 运行状态与三模式会话",
-        "· /mc [start|stop|状态|model|goal|clear|<指令>] — 小基米专属 Minecraft 托管与直控",
+        "· /status | /tasks | /切换 | /工作 | /聊天 — 运行状态与工作、聊天会话",
         "· /控制台 | /panel — 获取 Web 控制台地址",
         "· /监控 [会话|日志 词|恢复] — 全局排障监控与单点恢复 ACP",
         "· /手机 | /服务 [重启 名] — 手机电量温度体检 & 遥控外围服务",
@@ -1036,7 +1012,7 @@ export function createOwnerSlashCommandHandler(ctx) {
         "· /账号 [更新] | /清理会话 [天数] — agy 版本账号与会话瘦身",
         "· /额度 | /quota — 实时查询模型剩余额度与会话上下文（ACP）",
         "· /token | /用量 [24h|7d|30d|all|清空] | /本轮用量 | /上下文 — 用量与上下文",
-        "· /停 | /reset — 中止当前回复（保留上下文）/ 重置会话",
+        "· /停 | /reset 或 /new — 中止当前回复（保留上下文）/ 重置会话",
         "· /静音 [分钟] | /解禁 — 单群临时静音与解除",
         "· /加白 | /退白 | /白名单 — 群白名单快速管理",
         "· /model [全局] <家族> [档位] | /think [auto|off|low|med|high|xhigh] | /persona <人设> — 模型/思考路由/人设",
@@ -1050,27 +1026,21 @@ export function createOwnerSlashCommandHandler(ctx) {
       return true;
     }
     if (cmd === "/重启" || cmd === "/restart") {
-      await replyCommandOutput(evt, "🔄 收到！正在重启网关服务，稍等几秒就好~");
-      setTimeout(() => {
+      await requestGatewayRestart("owner_command", 600, async state => {
+        const text = state === "deferred"
+          ? "已安排重启，等当前任务结束后执行。"
+          : "🔄 收到！正在重启网关服务，稍等几秒就好~";
         try {
-          const startScript = "/opt/hepcat-bot/start-acp.sh";
-          const logPath = "/root/logs/hepcat.log";
-          fs.mkdirSync(path.dirname(logPath), { recursive: true });
-          const cmdStr = fs.existsSync(startScript)
-            ? `sleep 1; exec "${startScript}" >> "${logPath}" 2>&1`
-            : `sleep 1; exec "${process.execPath}" "${gatewayEntryPath}" >> "${logPath}" 2>&1`;
-          const child = spawn("/bin/bash", ["-c", cmdStr], {
-            detached: true,
-            stdio: "ignore",
-            env: process.env,
-          });
-          child.unref();
+          // OneBot normally times out in 8s. A stuck transport must not leave
+          // the gateway permanently reserved for a restart.
+          const deadline = globalThis.AbortSignal?.timeout?.(10000);
+          const sent = replyCommandOutput(evt,text);
+          if (!deadline) await sent;
+          else await Promise.race([sent,new Promise(done => deadline.addEventListener("abort",done,{once:true}))]);
         } catch (err) {
-          log(`restart spawn failed: ${err?.message || String(err)}`);
+          log?.("Restart confirmation failed", err?.message || String(err));
         }
-        try { ctx.cleanupBeforeExit?.(); } catch {}
-        process.exit(0);
-      }, 600);
+      });
       return true;
     }
     if (cmd === "/额度" || cmd === "/quota") {
@@ -1121,48 +1091,32 @@ export function createOwnerSlashCommandHandler(ctx) {
         });
       return true;
     }
-    if (cmd === "/reset" || cmd === "/老吴") {
+    if (cmd === "/reset" || cmd === "/new" || cmd === "/老吴") {
       const targetKey = evt.message_type === "group" && evt.group_id
         ? `group:${evt.group_id}`
         : getOwnerPrivateChatKey(evt.user_id, Boolean(cfg.ownerQQ && String(evt.user_id) === String(cfg.ownerQQ)));
-      if (targetKey === "mc:main" && mcBridge) {
-        await mcBridge.abortActiveMcTurn("qq /reset");
-        mcBridge.resetMcSessionState();
-        await replyCommandOutput(evt, "已重置 MC 专属会话（mc:main），世界路标和长期记忆已保留喵~");
-        return true;
-      }
-      const oldConvId = getChatSession(targetKey)?.conversationId;
-      const deleted = deleteChatSession(targetKey);
-      onceTierHints.delete(targetKey);
-      lastRoutedTier.delete(targetKey);
-      abortChatInFlight(targetKey);
-      if (oldConvId) {
-        cleanupOldConversation(oldConvId).catch(() => {});
-      }
-      if (evt.message_type === "group" && evt.group_id) {
-        const gid = String(evt.group_id);
-        if (groupTimers.has(gid)) {
-          clearTimeout(groupTimers.get(gid));
-          groupTimers.delete(gid);
+      const reset = await resetChatSession(targetKey, cfg, () => {
+        onceTierHints.delete(targetKey);
+        lastRoutedTier.delete(targetKey);
+        if (evt.message_type === "group" && evt.group_id) {
+          const gid = String(evt.group_id);
+          discardGroup(gid);
+          groupFollowUpState.delete(gid);
+          groupChimeInState.delete(gid);
+        } else {
+          if (privateTimers?.has?.(targetKey)) {
+            clearTimeout(privateTimers.get(targetKey));
+            privateTimers.delete(targetKey);
+          }
+          privateBuffers?.delete?.(targetKey);
+          privateFirstAt?.delete?.(targetKey);
+          if (privateDebounceSeq) privateDebounceSeq.set(targetKey, (privateDebounceSeq.get(targetKey) || 0) + 1);
         }
-        groupBuffers.delete(gid);
-        groupFollowUpState.delete(gid);
-        groupChimeInState.delete(gid);
-      } else {
-        if (privateTimers?.has?.(targetKey)) {
-          clearTimeout(privateTimers.get(targetKey));
-          privateTimers.delete(targetKey);
-        }
-        privateBuffers?.delete?.(targetKey);
-        privateFirstAt?.delete?.(targetKey);
-        if (privateDebounceSeq) privateDebounceSeq.set(targetKey, (privateDebounceSeq.get(targetKey) || 0) + 1);
-      }
-      await replyCommandOutput(
-        evt,
-        deleted
-          ? `已重置当前会话（${targetKey}），下一条消息会开启全新对话（长期记忆保留）。`
-          : `当前会话（${targetKey}）本就是空的，下一条消息会直接开新对话。`,
-      );
+      });
+      const workReset = targetKey.endsWith(":work") && !reset.changed;
+      await replyCommandOutput(evt, workReset
+        ? (reset.hadSession ? "已重置当前会话，下一条工作消息将开启新任务。" : "当前会话已为空，下一条工作消息将开启新任务。")
+        : resetNotice(targetKey,reset));
       return true;
     }
     return false;

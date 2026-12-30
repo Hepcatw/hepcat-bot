@@ -4,7 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
+import { checkTargetAllowed } from "./outbound.mjs";
 import { loadConfig, resolveOneBotConnection } from "./config.mjs";
+import { getDrawStartStickerPath } from "./stickers.mjs";
 
 dns.setDefaultResultOrder("ipv4first");
 
@@ -31,7 +33,7 @@ export async function generateImage(prompt, opts = {}) {
   const host = location === "global"
     ? "aiplatform.googleapis.com"
     : `${location}-aiplatform.googleapis.com`;
-  const url = `https://${host}/v1/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(location)}/publishers/google/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const url = `https://${host}/v1/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(location)}/publishers/google/models/${encodeURIComponent(model)}:generateContent`;
 
   const reqParts = [];
   const refList = [];
@@ -60,21 +62,21 @@ export async function generateImage(prompt, opts = {}) {
 
   const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(180000),
   });
 
   if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`Vertex AI image gen failed (${res.status}): ${errText.slice(0, 400)}`);
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`Vertex AI image gen failed (${res.status})`);
   }
 
   const data = await res.json();
   const parts = data?.candidates?.[0]?.content?.parts || [];
   const imgPart = parts.find((p) => p?.inlineData?.data);
   if (!imgPart) {
-    throw new Error(`No image returned: ${JSON.stringify(data).slice(0, 400)}`);
+    throw new Error("No image returned by provider");
   }
 
   const mimeType = imgPart.inlineData.mimeType || "image/png";
@@ -87,8 +89,16 @@ export async function generateImage(prompt, opts = {}) {
   return { filePath, mimeType, bytes: buf.length, model };
 }
 
+function allowedRecipient(cfg, userId, groupId) {
+  if (cfg?.dryRun !== false || cfg?.paused || !!groupId === !!userId) return false;
+  const id = String(groupId || userId);
+  return /^\d{5,15}$/.test(id) && checkTargetAllowed(cfg, groupId ? "group" : "private", id).ok;
+}
+
 export async function sendImageToQQ(filePath, { userId, groupId } = {}) {
-  const conn = resolveOneBotConnection(loadConfig());
+  const cfg = loadConfig();
+  if (!allowedRecipient(cfg, userId, groupId)) return { status: "skipped", reason: "outbound_disabled" };
+  const conn = resolveOneBotConnection(cfg);
   const baseUrl = String(conn.httpUrl || "http://127.0.0.1:3002").replace(/\/+$/, "");
   const token = String(conn.httpToken || "");
   const b64 = fs.readFileSync(filePath).toString("base64");
@@ -103,6 +113,7 @@ export async function sendImageToQQ(filePath, { userId, groupId } = {}) {
   const res = await fetch(endpoint, {
     method: "POST",
     headers,
+    redirect: "error",
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(30000),
   });
@@ -114,7 +125,9 @@ export async function sendImageToQQ(filePath, { userId, groupId } = {}) {
 }
 
 export async function sendTextToQQ(text, { userId, groupId } = {}) {
-  const conn = resolveOneBotConnection(loadConfig());
+  const cfg = loadConfig();
+  if (!allowedRecipient(cfg, userId, groupId)) return { status: "skipped", reason: "outbound_disabled" };
+  const conn = resolveOneBotConnection(cfg);
   const baseUrl = String(conn.httpUrl || "http://127.0.0.1:3002").replace(/\/+$/, "");
   const token = String(conn.httpToken || "");
   const endpoint = groupId ? `${baseUrl}/send_group_msg` : `${baseUrl}/send_private_msg`;
@@ -128,6 +141,7 @@ export async function sendTextToQQ(text, { userId, groupId } = {}) {
   const res = await fetch(endpoint, {
     method: "POST",
     headers,
+    redirect: "error",
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(10000),
   });
@@ -151,36 +165,57 @@ if (process.argv[1] && import.meta.url === `file://${fs.realpathSync(process.arg
   if (args.includes("--bg")) {
     const childArgs = [fs.realpathSync(process.argv[1]), ...args.filter((a) => a !== "--bg")];
     const logFd = fs.openSync("/tmp/hepcat-draw.log", "a");
-    const child = spawn(process.execPath, childArgs, { detached: true, stdio: ["ignore", logFd, logFd] });
-    child.unref();
-    fs.closeSync(logFd);
+    let child;
+    try {
+      child = spawn(process.execPath, childArgs, { detached: true, stdio: ["ignore", logFd, logFd] });
+      child.unref();
+    } finally {
+      fs.closeSync(logFd);
+    }
     console.log(JSON.stringify({ status: "queued", pid: child.pid }));
     process.exit(0);
   }
   let prompt = "";
   let userId = "";
   let groupId = "";
+  let noStartSticker = false;
   const refImages = [];
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--help" || args[i] === "-h") {
-      console.log("Usage: gen-image [--bg] <prompt> [--ref <imagePath> ...] [--send-private <qq>] [--send-group <group>]");
+      console.log("Usage: gen-image [--bg] [--no-start-sticker] <prompt> [--ref <imagePath> ...] [--send-private <qq>] [--send-group <group>]");
       process.exit(0);
     }
+    else if (args[i] === "--no-start-sticker") { noStartSticker = true; }
     else if (args[i] === "--send-private") { userId = args[++i] || ""; }
     else if (args[i] === "--send-group") { groupId = args[++i] || ""; }
     else if (args[i] === "--ref") { const p = args[++i] || ""; if (p) refImages.push(p); }
     else { prompt = prompt ? `${prompt} ${args[i]}` : args[i]; }
   }
   if (!prompt) {
-    console.error("Usage: gen-image [--bg] <prompt> [--ref <imagePath> ...] [--send-private <qq>] [--send-group <group>]");
+    console.error("Usage: gen-image [--bg] [--no-start-sticker] <prompt> [--ref <imagePath> ...] [--send-private <qq>] [--send-group <group>]");
     process.exit(1);
   }
   try {
+    if (userId || groupId) {
+      const cfg = loadConfig();
+      if (!allowedRecipient(cfg, userId, groupId)) {
+        console.log("SKIPPED: outbound disabled");
+        process.exit(0);
+      }
+    }
+    if ((userId || groupId) && !noStartSticker) {
+      const startSticker = getDrawStartStickerPath();
+      if (startSticker && fs.existsSync(startSticker)) {
+        await sendImageToQQ(startSticker, { userId, groupId }).catch((err) => {
+          console.error(`[${new Date().toISOString()}] START_STICKER_ERROR:`, err?.message || String(err));
+        });
+      }
+    }
     const result = await generateImage(prompt, { refImages });
     console.log(JSON.stringify(result));
     if (userId || groupId) {
       const sent = await sendImageToQQ(result.filePath, { userId, groupId });
-      console.log("SENT:", JSON.stringify(sent));
+      console.log(sent?.status === "skipped" ? "SKIPPED" : "SENT");
     }
   } catch (err) {
     console.error(`[${new Date().toISOString()}] DRAW_ERROR:`, err?.message || String(err));

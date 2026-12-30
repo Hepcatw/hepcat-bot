@@ -1,0 +1,107 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { isolate, peer, bot } from "./support/sandbox.mjs";
+import { makeBridge } from "./support/bridge.mjs";
+
+test("privacy and correction across the live prompt and durable data", async t => {
+  const {mem,db} = await isolate(t);
+  const bridge = await makeBridge();
+  const dm="private:"+peer, group="group:123456", other="group:234567";
+  const save = (scope,content,extra={}) => mem.saveMemory({scope,content,aboutQQ:peer,subject:"小桥",...extra});
+  const say = (chatKey,text,senderId=peer) => mem.appendChatLog({chatKey,senderId,text,botId:bot});
+  const text = async (...args) => {
+    const {history,text}=await bridge(...args);
+    return JSON.stringify([history,text]);
+  };
+  await t.test("private Wiki, global relationship, person scope and another group stay out of the prompt",async()=>{
+    mem.saveUserProfile({userId:peer,alias:"仅私聊别称",style:"私有风格",impression:"私有印象"});
+    mem.saveUserWikiCard(peer,"私有卡片");
+    mem.saveRelation({subjName:"小桥",subjQQ:peer,pred:"住在",objName:"私有地点"});
+    save(dm,"咖啡口味私有一号");
+    save("user:"+peer,"咖啡口味私有二号");
+    save(other,"咖啡口味跨群三号");
+    save(group,"咖啡口味本群四号");
+    const g=await text(group,"咖啡口味");
+    assert.doesNotMatch(g,/私有|跨群|仅私聊/);
+    assert.match(g,/本群四号/);
+    const p=await text(dm,"咖啡口味");
+    assert.match(p,/私有卡片/);
+    assert.doesNotMatch(p,/本群四号|跨群/);
+  });
+  await t.test("edits retire obsolete evidence, embeddings, in-flight Wiki and associations",async()=>{
+    const content="见面地点改成青山茶馆";
+    const old=save(dm,content);
+    say(dm,content);
+    say(dm,"青山茶馆见",bot);
+    mem.saveUserWikiCard(peer,"青山茶馆是见面的地方");
+    mem.saveChatImpression({chatKey:dm,shortTerm:"青山茶馆"});
+    db.prepare("INSERT INTO memory_assoc(from_id,to_id,weight) VALUES(?,?,1)").run(old.id,1);
+    await text(dm,"见面地点");
+    const {compilePersonWikiCards}=await import("../shared/memory-distiller.mjs");
+    const wiki=await compilePersonWikiCards({}, {userId:peer,force:true,customCompileFn:async()=>{
+      assert.ok(mem.updateMemoryContent(old.id,"见面地点改成明月公园").ok);
+      return "小桥会在青山茶馆和朋友一起见面。";
+    }});
+    assert.equal(wiki.compiled,0);
+    assert.equal(mem.getUserProfile(peer).wiki_card,"");
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM memory_assoc").get().n,0);
+    const prompt=await text(dm,"见面地点");
+    assert.match(prompt,/明月公园/);
+    assert.doesNotMatch(prompt,/青山/);
+    assert.match(db.prepare("SELECT history_json FROM memories WHERE id=?").get(old.id).history_json,/青山/);
+    assert.equal(mem.reviseMemory(old.id,{content:"过时的地点",saidAt:1}).blocked,true);
+    assert.ok(mem.reviseMemory(old.id,{content:"见面地点改成南星车站"}).ok);
+    assert.doesNotMatch(await text(dm,"见面地点"),/明月/);
+    const r=mem.forgetMemoriesByQuery("南星车站",peer);
+    assert.equal(r.count,1);
+    assert.doesNotMatch(await text(dm,"见面地点"),/南星/);
+    assert.match(await text(group,"咖啡口味"),/本群四号/);
+  });
+  await t.test("forgetting before distillation invalidates only matching logs, including generated replies",async()=>{
+    say(dm,"叫我阿雀");
+    say(dm,"好啊阿雀",bot);
+    say(dm,"今天在吃面包");
+    await text(dm,"你好");
+    const r=mem.forgetMemoriesByQuery("阿雀",peer);
+    assert.ok(r.changed);
+    const p=await text(dm,"叫什么");
+    assert.doesNotMatch(p,/阿雀/);
+    assert.match(p,/面包/);
+    assert.doesNotMatch(JSON.stringify(mem.getChatLogsAfter(dm)),/阿雀/);
+    assert.ok(db.prepare("SELECT COUNT(*) AS n FROM chat_log WHERE text LIKE '%阿雀%'").get().n>0);
+  });
+  await t.test("opt-out clears derived views and prevents re-ingestion even after opt-in",async()=>{
+    const personal = save(dm,"私聊测试极光");
+    say(dm,"私聊测试极光");
+    say(dm+":work","工作测试极光");
+    say(group,"群测试极光");
+    say(group,"群回答极光",bot);
+    say(group,"另一个人的消息","12345678");
+    mem.saveUserWikiCard(peer,"极光卡片");
+    mem.setNoMemoryUser(peer,true);
+    assert.equal(mem.getUserProfile(peer),null);
+    assert.equal(mem.saveUserWikiCard(peer,"复活卡片").blocked,true);
+    assert.equal(mem.saveUserProfile({userId:peer,alias:"复活别名"}).blocked,true);
+    assert.equal(mem.restoreMemory(personal.id).blocked,true);
+    assert.equal(mem.listWikiCompileCandidates({userId:peer,force:true}).length,0);
+    assert.equal(say(group,"不要记这条"),0);
+    assert.equal(save(group,"不要记这条").blocked,true);
+    for (const key of [dm,dm+":work",group]) assert.doesNotMatch(await text(key,"测试什么"),/极光|卡片|工作测试/);
+    mem.setNoMemoryUser(peer,false);
+    assert.doesNotMatch(await text(group,"测试什么"),/极光|不要记这条/);
+    assert.match(await text(group,"测试什么"),/另一个人的消息/);
+    assert.equal(mem.getRecentChatLog(dm).length,0);
+  });
+  await t.test("reset of owner private memory keeps identity but removes personal content",async()=>{
+    mem.saveUserProfile({userId:peer, nickname:"小桥", alias:"旧称"});
+    mem.saveUserWikiCard(peer,"过期内容");
+    mem.upsertChatSession(dm,"abc");
+    mem.upsertChatSession(dm+":work","def");
+    say(dm,"私聊旧话");
+    assert.equal(mem.forgetPerson(peer,{ownerQQ:peer}).ok,false);
+    assert.ok(mem.resetPersonPrivateMemory(peer,{ownerQQ:peer}).sessionReset);
+    assert.equal(mem.getUserProfile(peer).nickname,"小桥");
+    assert.doesNotMatch(await text(dm,"看看"),/过期内容|旧称|私聊旧话/);
+    assert.equal(mem.getChatSession(dm+":work"),null);
+  });
+});

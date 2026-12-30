@@ -21,12 +21,12 @@ export function isProfileMarkedAsOtherBot(profile) {
   const rel = String(profile.relationship || "");
   return OTHER_BOT_REL_RE.test(rel);
 }
-const FOLLOW_UP_DIRECT_CUE_RE = /(?:猫猫|猫娘|大小姐|哈基米|真的吗|为啥|为什么|然后呢|继续|展开说说|啥意思|什么意思|怎么说)/i;
+const FOLLOW_UP_DIRECT_CUE_RE = /(?:真的吗|为啥|为什么|然后呢|继续|展开说说|啥意思|什么意思|怎么说)/i;
 const SLASH_CMD_RE = /^(?:@\d{5,15}\s+)*\/[^\s]+/;
 export const CHIME_COOLDOWN_MS = 10 * 60 * 1000;
 export const CHIME_AFTER_BOT_SPOKE_MS = 3 * 60 * 1000;
 export const CHIME_NO_REPLY_BACKOFF_MS = 15 * 60 * 1000;
-export const CHIME_COLD_SESSION_IDLE_MS = 30 * 60 * 1000;
+export const CHIME_COLD_SESSION_IDLE_MS = 20 * 60 * 1000;
 export const CHIME_WINDOW_MS = 60 * 60 * 1000;
 export const CHIME_MAX_PER_WINDOW = 4;
 export const CHIME_MIN_HUMAN_MSGS_SINCE_BOT = 5;
@@ -36,8 +36,8 @@ const MAX_TRACKED_MSG_IDS = 120;
 
 // Compile & cache dynamic keyword regex from user-editable comma/space-separated string.
 // Short ASCII words (<=4 chars like AI/GPT/bug/GPU/CPU/iOS/LOL/cos) get word boundaries.
-let cachedKeywordsRaw = null;
-let cachedKeywordsRe = null;
+const compiledKeywordsCache = new Map();
+const MAX_KEYWORDS_CACHE = 32;
 
 function escapeRegexLiteral(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -47,7 +47,7 @@ export function compileChimeKeywordsRegex(rawKeywords) {
   const raw = rawKeywords === undefined || rawKeywords === null
     ? DEFAULT_CHIME_KEYWORDS
     : String(rawKeywords);
-  if (raw === cachedKeywordsRaw) return cachedKeywordsRe;
+  if (compiledKeywordsCache.has(raw)) return compiledKeywordsCache.get(raw);
 
   const tokens = [...new Set(
     raw
@@ -56,24 +56,24 @@ export function compileChimeKeywordsRegex(rawKeywords) {
       .filter((s) => s.length > 0 && s.length <= 40),
   )];
 
-  if (tokens.length === 0) {
-    cachedKeywordsRaw = raw;
-    cachedKeywordsRe = null;
-    return null;
+  let compiled = null;
+  if (tokens.length > 0) {
+    const parts = tokens.map((tok) => {
+      const esc = escapeRegexLiteral(tok);
+      return /^[a-z0-9]{1,4}$/i.test(tok) ? `\\b${esc}\\b` : esc;
+    });
+    try {
+      compiled = new RegExp(`(?:${parts.join("|")})`, "i");
+    } catch {
+      compiled = null;
+    }
   }
-
-  const parts = tokens.map((tok) => {
-    const esc = escapeRegexLiteral(tok);
-    return /^[a-z0-9]{1,4}$/i.test(tok) ? `\\b${esc}\\b` : esc;
-  });
-
-  try {
-    cachedKeywordsRe = new RegExp(`(?:${parts.join("|")})`, "i");
-  } catch {
-    cachedKeywordsRe = null;
+  if (compiledKeywordsCache.size >= MAX_KEYWORDS_CACHE) {
+    const oldest = compiledKeywordsCache.keys().next().value;
+    if (oldest !== undefined) compiledKeywordsCache.delete(oldest);
   }
-  cachedKeywordsRaw = raw;
-  return cachedKeywordsRe;
+  compiledKeywordsCache.set(raw, compiled);
+  return compiled;
 }
 
 // Profanity, gaming trash-talk, insults, or crude/vulgar banter — never barge into these on chime-in
@@ -86,7 +86,7 @@ const QUESTION_BANTER_RE = /[?？]|怎么(?:办|回事|弄|搞|样|了)|为(?:�
 const LOW_VALUE_FILLER_RE = /^(?:哈+|呵+|嘿+|嘻+|嗯+|哦+|噢+|喔+|啊+|呀+|唉+|哎+|诶+|好|好的|好哒|好耶|行|可以|收到|明白|了解|知道了|ok|okay|yes|no|nice|good|cool|wow|草|艹|典|孝|急|乐|麻|赢|寄|润|6+|233+|88+|1|0|\+1|确实|的确|同意|附议|有道理|牛|牛逼|nb|强|厉害|绝|真假|真的吗|是吗|对|对的|不对|没有|没|有|在|在吗|在的|来了|走了|睡了|早|早安|晚安|拜拜|再见|谢了|谢谢|辛苦了|加油|冲|笑死|无语|服了|行吧|算了|随便|不知道|不清楚|等等|稍等)$/i;
 
 // Dead-end acknowledgments for follow-up (keeps conversational continuations like "真的吗?" / "然后呢" / "为什么")
-const FOLLOW_UP_DEAD_END_RE = /^(?:哈+|呵+|嘿+|嘻+|嗯+|哦+|噢+|喔+|啊+|好|好的|好哒|好耶|行|行吧|可以|收到|明白|了解|知道了|ok|okay|nice|good|草|艹|6+|233+|88+|1|\+1|确实|的确|同意|牛|牛逼|nb|强|厉害|谢了|谢谢|辛苦了|拜拜|再见|睡了|早|早安|晚安|算了|随便)$/i;
+const FOLLOW_UP_DEAD_END_RE = /^(?:哈+|呵+|嘿+|嘻+|嗯+|哦+|噢+|喔+|啊+|好|好的|好哒|好耶|行|行吧|还好|还行|没事|没事了|不客气|不用谢|可以|收到|明白|了解|知道了|ok|okay|nice|good|草|艹|6+|233+|88+|1|\+1|确实|的确|同意|牛|牛逼|nb|强|厉害|谢了|谢谢|辛苦了|拜拜|再见|睡了|早|早安|晚安|算了|随便)$/i;
 
 function stripForQualityCheck(raw) {
   return String(raw || "")
@@ -170,6 +170,7 @@ function addBoundedId(map, groupId, msgId) {
 export function createGroupChimeEngine({
   getSelfId = () => "",
   getUserProfile = () => null,
+  listUserProfiles = null,
   isNoiseOnlyMessage = () => false,
   embedTextFn = embedLocalText,
   nowFn = () => Date.now(),
@@ -180,6 +181,79 @@ export function createGroupChimeEngine({
   const recentHumanMsgIds = new Map(); // groupId -> Set<messageId>
   const recentOtherBotMsgIds = new Map(); // groupId -> Set<messageId>
   const detectedOtherBots = new Map(); // senderId -> detectedAtMs
+  const knownBotNames = new Set(); // short/normalized names of other bots for roll-call filtering
+  let botNamesSeeded = false;
+
+  function addKnownBotName(rawName) {
+    const raw = String(rawName || "").trim();
+    if (!raw) return;
+    const candidates = [raw];
+    const stripped = raw.replace(/[（(][^）)]*[）)]/g, "").trim();
+    if (stripped && stripped !== raw) candidates.push(stripped);
+    for (const part of raw.split(/[·•/|,，、]+/)) {
+      const p = part.trim();
+      if (p) candidates.push(p);
+    }
+    for (const c of candidates) {
+      if (c.length < 2 || c.length > 24 || /^\d+$/.test(c)) continue;
+      if (knownBotNames.size >= 300) break;
+      knownBotNames.add(c);
+    }
+  }
+
+  function ensureBotNamesSeeded() {
+    if (botNamesSeeded || typeof listUserProfiles !== "function") return;
+    botNamesSeeded = true;
+    try {
+      const all = listUserProfiles(0) || [];
+      for (const p of all) {
+        if (!isProfileMarkedAsOtherBot(p)) continue;
+        addKnownBotName(p.nickname);
+        if (p.alias) addKnownBotName(p.alias);
+      }
+    } catch {}
+  }
+
+  function getGroupOverride(groupId, cfg = {}) {
+    const gid = String(groupId || "").trim();
+    return (cfg?.groupChimeOverrides && typeof cfg.groupChimeOverrides === "object" && cfg.groupChimeOverrides[gid]) || {};
+  }
+
+  function resolveGroupFollowUpPolicy(groupId, cfg = {}) {
+    const ov = getGroupOverride(groupId, cfg);
+    const rawMax = (ov.followUpMaxReplies !== undefined && ov.followUpMaxReplies !== null && ov.followUpMaxReplies !== "")
+      ? Number(ov.followUpMaxReplies)
+      : Number(cfg?.groupFollowUpReplies || 0);
+    const maxReplies = Math.max(0, Math.min(10, Number.isFinite(rawMax) ? Math.round(rawMax) : 0));
+
+    const rawWindow = (ov.followUpWindowMs !== undefined && ov.followUpWindowMs !== null && ov.followUpWindowMs !== "")
+      ? Number(ov.followUpWindowMs)
+      : FOLLOW_UP_WINDOW_MS;
+    const windowMs = Math.max(15_000, Math.min(600_000, Number.isFinite(rawWindow) ? Math.round(rawWindow) : FOLLOW_UP_WINDOW_MS));
+
+    const rawFast = (ov.followUpSameSpeakerFastMs !== undefined && ov.followUpSameSpeakerFastMs !== null && ov.followUpSameSpeakerFastMs !== "")
+      ? Number(ov.followUpSameSpeakerFastMs)
+      : FOLLOW_UP_SAME_SPEAKER_FAST_MS;
+    const sameSpeakerFastMs = Math.max(0, Math.min(120_000, Number.isFinite(rawFast) ? Math.round(rawFast) : FOLLOW_UP_SAME_SPEAKER_FAST_MS));
+
+    const rawSim = (ov.followUpSemanticMinSim !== undefined && ov.followUpSemanticMinSim !== null && ov.followUpSemanticMinSim !== "")
+      ? Number(ov.followUpSemanticMinSim)
+      : FOLLOW_UP_SEMANTIC_MIN_SIM;
+    const semanticMinSim = Math.max(0.2, Math.min(0.95, Number.isFinite(rawSim) ? rawSim : FOLLOW_UP_SEMANTIC_MIN_SIM));
+
+    return {
+      maxReplies,
+      windowMs,
+      sameSpeakerFastMs,
+      semanticMinSim,
+      sameSpeakerOnly: Boolean(ov.followUpSameSpeakerOnly),
+    };
+  }
+
+  function getHumanItems(items, cfg = {}) {
+    if (!Array.isArray(items) || items.length === 0) return [];
+    return items.filter((m) => !isKnownOtherBot(m.senderId, cfg));
+  }
 
   function ensureState(groupId) {
     const gid = String(groupId || "");
@@ -244,7 +318,7 @@ export function createGroupChimeEngine({
     }
   }
 
-  function recordInboundGroupMessage(groupId, { messageId = "", senderId = "", text = "", isAutomated = false, cfg = {} } = {}) {
+  function recordInboundGroupMessage(groupId, { messageId = "", senderId = "", senderName = "", text = "", isAutomated = false, cfg = {} } = {}) {
     const gid = String(groupId || "");
     if (!gid) return;
     const sid = String(senderId || "").trim();
@@ -256,6 +330,12 @@ export function createGroupChimeEngine({
     const isOtherBot = Boolean(isAutomated || looksLikeBotOutput || isKnownOtherBot(sid, cfg));
     if (isOtherBot) {
       if (messageId) addBoundedId(recentOtherBotMsgIds, gid, messageId);
+      if (senderName) addKnownBotName(senderName);
+      try {
+        const prof = getUserProfile(sid);
+        if (prof?.nickname) addKnownBotName(prof.nickname);
+        if (prof?.alias) addKnownBotName(prof.alias);
+      } catch {}
       const s = ensureState(gid);
       s.lastOtherBotSpokeAt = nowFn();
       return;
@@ -298,18 +378,25 @@ export function createGroupChimeEngine({
     s.lastChimeAttemptAt = nowFn();
   }
 
-  function recordBotGroupSpoke(groupId, { isChimeIn = false, messageIds = [], replyText = "", addressedUserIds = [] } = {}) {
+  function recordBotGroupSpoke(groupId, { isChimeIn = false, isReactOnly = false, messageIds = [], replyText = "", addressedUserIds = [], cfg = {} } = {}) {
     const s = ensureState(groupId);
     const now = nowFn();
     s.humanMsgsSinceBot = 0;
     s.lastBotSpokeAt = now;
-    const cleanReply = String(replyText || "").replace(/\s+/g, " ").trim().slice(0, 220);
-    if (cleanReply) {
-      s.lastBotReplyText = cleanReply;
-      s.lastBotReplyVec = null;
-    }
-    if (Array.isArray(addressedUserIds) && addressedUserIds.length > 0) {
-      s.lastAddressedUsers = new Set(addressedUserIds.map((u) => String(u || "").trim()).filter(Boolean));
+    if (!isReactOnly) {
+      const cleanReply = String(replyText || "").replace(/\s+/g, " ").trim().slice(0, 220);
+      if (cleanReply) {
+        s.lastBotReplyText = cleanReply;
+        s.lastBotReplyVec = null;
+      }
+      if (Array.isArray(addressedUserIds) && addressedUserIds.length > 0) {
+        const humanAddressed = addressedUserIds
+          .map((u) => String(u || "").trim())
+          .filter((u) => u && !isKnownOtherBot(u, cfg));
+        if (humanAddressed.length > 0) {
+          s.lastAddressedUsers = new Set(humanAddressed);
+        }
+      }
     }
     if (isChimeIn) {
       s.lastChimeSuccessAt = now;
@@ -331,7 +418,7 @@ export function createGroupChimeEngine({
     return items.every((m) => isKnownOtherBot(m.senderId, cfg));
   }
 
-  function isOtherBotInteraction(groupId, items, cfg = {}) {
+  function isOtherBotInteraction(groupId, items, cfg = {}, { allowBanterWindow = true } = {}) {
     if (!items || items.length === 0) return false;
     const selfStr = String(getSelfId() || "").trim();
     const ownerStr = String(cfg?.ownerQQ || "").trim();
@@ -351,7 +438,8 @@ export function createGroupChimeEngine({
     });
     if (allTargetOtherBot) return true;
 
-    // 3. Tight 20s banter immediately after another bot replied (unless owner/self/botName is involved)
+    // 3. Tight 20s banter immediately after another bot replied (follow-up only; disabled for chime-in & addressed fast-path)
+    if (!allowBanterWindow) return false;
     const s = groupState.get(String(groupId || ""));
     if (s && s.lastOtherBotSpokeAt && (nowFn() - s.lastOtherBotSpokeAt) <= OTHER_BOT_BANTER_WINDOW_MS) {
       const combined = items.map((m) => String(m.text || "")).join("\n");
@@ -367,43 +455,111 @@ export function createGroupChimeEngine({
     return false;
   }
 
+  function isValidNameMention(groupId, items, cfg = {}) {
+    const botName = String(cfg?.botName || "").trim();
+    if (!botName || !Array.isArray(items) || items.length === 0) return false;
+    ensureBotNamesSeeded();
+    const selfStr = String(getSelfId() || "").trim();
+    const botNameLower = botName.toLowerCase();
+
+    for (const m of items) {
+      const txt = String(m.text || "");
+      if (!txt.includes(botName)) continue;
+      // Ignore third-person mentions inside messages explicitly @-ing someone else
+      const mentions = [...txt.matchAll(/@(\d{5,15})\b/g)].map((x) => x[1]);
+      if (mentions.length > 0 && (!selfStr || !mentions.includes(selfStr))) {
+        continue;
+      }
+      // Ignore another bot's roll-call / ranking list that mentions >=2 other known bots alongside botName
+      if (isKnownOtherBot(m.senderId, cfg)) {
+        const txtLower = txt.toLowerCase();
+        let otherBotHits = 0;
+        for (const bn of knownBotNames) {
+          const bnLower = bn.toLowerCase();
+          if (bnLower === botNameLower || bnLower.includes(botNameLower) || botNameLower.includes(bnLower)) continue;
+          if (txtLower.includes(bnLower)) {
+            otherBotHits += 1;
+            if (otherBotHits >= 2) break;
+          }
+        }
+        if (otherBotHits >= 2) continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
   function evaluateFollowUp(groupId, items, cfg = {}) {
     if (!items || items.length === 0) return { allow: false, reason: "empty" };
-    if (isAllAutomatedSenders(items, cfg)) return { allow: false, reason: "automated_bot" };
-    if (isOtherBotInteraction(groupId, items, cfg)) return { allow: false, reason: "other_bot_interaction" };
-    if (isOnlyMentioningOthers(items, getSelfId())) return { allow: false, reason: "mentioning_others" };
-    if (items.every((m) => m.replyToId && isReplyToOtherHuman(groupId, m.replyToId))) {
+    // Evaluate strictly on human messages so co-occurring other-bot replies never bypass filters or inflate similarity
+    const humanItems = getHumanItems(items, cfg);
+    if (humanItems.length === 0) return { allow: false, reason: "automated_bot" };
+
+    const s = groupState.get(String(groupId || ""));
+    // Pre-reply race guard: drop buffered messages that arrived before our bot finished speaking
+    const freshItems = s?.lastBotSpokeAt
+      ? humanItems.filter((m) => !m.receivedAt || m.receivedAt > s.lastBotSpokeAt)
+      : humanItems;
+    if (freshItems.length === 0) return { allow: false, reason: "pre_bot_reply_batch" };
+
+    const policy = resolveGroupFollowUpPolicy(groupId, cfg);
+    const addressed = (m) => s?.lastAddressedUsers?.has(String(m.senderId || "").trim());
+    // Apply the speaker rule before direct cues and the no-reference fast
+    // path. An earlier message from the addressee must not unlock a later
+    // message from someone else in the same debounce batch.
+    if (policy.sameSpeakerOnly && !addressed(freshItems.at(-1))) {
+      return { allow: false, reason: "same_speaker_only" };
+    }
+    const fromAddressedSpeaker = freshItems.some(addressed);
+    const sinceBotSpokeMs = s?.lastBotSpokeAt ? (nowFn() - s.lastBotSpokeAt) : Infinity;
+    const isFastSameSpeaker = Boolean(fromAddressedSpeaker && sinceBotSpokeMs <= policy.sameSpeakerFastMs);
+
+    if (isOtherBotInteraction(groupId, freshItems, cfg, { allowBanterWindow: !isFastSameSpeaker })) {
+      return { allow: false, reason: "other_bot_interaction" };
+    }
+    if (isOnlyMentioningOthers(freshItems, getSelfId())) return { allow: false, reason: "mentioning_others" };
+    if (freshItems.every((m) => m.replyToId && isReplyToOtherHuman(groupId, m.replyToId))) {
       return { allow: false, reason: "replying_to_other_human" };
     }
-    if (items.every((m) => isNoiseOnlyMessage(m.text) || isFollowUpDeadEndText(m.text))) {
+    if (freshItems.every((m) => isNoiseOnlyMessage(m.text) || isFollowUpDeadEndText(m.text))) {
       return { allow: false, reason: "dead_end_filler" };
     }
-    if (items.every((m) => stripForQualityCheck(m.text).length === 0)) {
+    if (freshItems.every((m) => stripForQualityCheck(m.text).length === 0)) {
       return { allow: false, reason: "media_only_no_text" };
     }
-    return { allow: true, reason: "ok" };
+    return {
+      allow: true,
+      reason: "ok",
+      freshItems,
+      fromAddressedSpeaker,
+      sinceBotSpokeMs,
+      policy,
+    };
   }
 
   async function evaluateFollowUpSemantic(groupId, items, cfg = {}) {
     const syncEval = evaluateFollowUp(groupId, items, cfg);
     if (!syncEval.allow) return syncEval;
+    if (syncEval.policy?.sameSpeakerOnly) return { allow: true, reason: "same_speaker_only" };
 
     const s = groupState.get(String(groupId || ""));
     if (!s || !s.lastBotReplyText) return { allow: true, reason: "ok_no_ref" };
 
+    const freshItems = syncEval.freshItems || getHumanItems(items, cfg);
+    const policy = syncEval.policy || resolveGroupFollowUpPolicy(groupId, cfg);
     const botName = String(cfg?.botName || "").trim();
-    const combined = items.map((m) => String(m.text || "").trim()).filter(Boolean).join(" ");
-    // Fast allow: same addressed speaker within tight 45s window, or explicit bot-directed cue
-    const fromAddressedSpeaker = items.some((m) => s.lastAddressedUsers?.has(String(m.senderId || "").trim()));
-    const sinceBotSpokeMs = s.lastBotSpokeAt ? (nowFn() - s.lastBotSpokeAt) : Infinity;
-    if (fromAddressedSpeaker && sinceBotSpokeMs <= FOLLOW_UP_SAME_SPEAKER_FAST_MS) {
+    const combined = freshItems.map((m) => String(m.text || "").trim()).filter(Boolean).join(" ");
+    // Fast allow: same addressed speaker within policy window
+    if (syncEval.fromAddressedSpeaker && syncEval.sinceBotSpokeMs <= policy.sameSpeakerFastMs) {
       return { allow: true, reason: "same_speaker_fast" };
     }
-    if (FOLLOW_UP_DIRECT_CUE_RE.test(combined) || (botName && combined.includes(botName))) {
+    // Explicit conversational continuation cue (only on messages not @-ing someone else)
+    const cueItems = freshItems.filter((m) => !isOnlyMentioningOthers([m], getSelfId()));
+    const cueText = cueItems.map((m) => String(m.text || "").trim()).filter(Boolean).join(" ");
+    if (cueText && (FOLLOW_UP_DIRECT_CUE_RE.test(cueText) || (botName && cueText.includes(botName)))) {
       return { allow: true, reason: "direct_cue" };
     }
-
-    // Different speaker without direct cue -> verify semantic continuity via local 0-token ONNX
+    // Verify semantic continuity when neither a fast reply nor a cue matched.
     if (typeof embedTextFn !== "function") return { allow: true, reason: "no_embedder" };
     try {
       if (!s.lastBotReplyVec) {
@@ -413,8 +569,8 @@ export function createGroupChimeEngine({
       const msgVec = await embedTextFn(combined.slice(0, 220));
       if (!msgVec) return { allow: true, reason: "embed_unavailable" };
       const sim = cosineSimilarity(s.lastBotReplyVec, msgVec);
-      if (sim < FOLLOW_UP_SEMANTIC_MIN_SIM) {
-        return { allow: false, reason: `semantic_topic_shift(sim=${sim.toFixed(2)})`, sim };
+      if (sim < policy.semanticMinSim) {
+        return { allow: false, reason: `semantic_topic_shift(sim=${sim.toFixed(2)}<${policy.semanticMinSim})`, sim };
       }
       return { allow: true, reason: `semantic_hit(sim=${sim.toFixed(2)})`, sim };
     } catch {
@@ -424,8 +580,7 @@ export function createGroupChimeEngine({
 
   function evaluateChimeIn(groupId, items, cfg = {}, { hasSession = true, sessionIdleMs = 0 } = {}) {
     if (!items || items.length === 0) return { allow: false, reason: "empty" };
-    const gid = String(groupId || "").trim();
-    const ov = (cfg.groupChimeOverrides && typeof cfg.groupChimeOverrides === "object" && cfg.groupChimeOverrides[gid]) || {};
+    const ov = getGroupOverride(groupId, cfg);
     const rawProb = (ov.probability !== undefined && ov.probability !== null && ov.probability !== "")
       ? Number(ov.probability)
       : Number(cfg.groupChimeInProbability || 0);
@@ -465,31 +620,41 @@ export function createGroupChimeEngine({
 
     const ownerQQ = String(cfg.ownerQQ || "").trim();
 
-    // Quality vetoes
-    if (isAllAutomatedSenders(items, cfg)) return { allow: false, reason: "automated_bot" };
-    if (isOtherBotInteraction(groupId, items, cfg)) return { allow: false, reason: "other_bot_interaction" };
-    if (isOnlyMentioningOthers(items, getSelfId(), ownerQQ)) return { allow: false, reason: "mentioning_others" };
-    if (isRepeatPlusOneChain(items)) return { allow: false, reason: "repeat_chain" };
-    if (items.every((m) => isNoiseOnlyMessage(m.text) || isLowValueFillerText(m.text))) {
+    // Evaluate quality vetoes & signal scoring strictly on human messages (prevent other-bot replies from
+    // bypassing @otherBot / slash-cmd / too-short vetoes or falsely triggering interest keywords & lively boost)
+    const humanItems = getHumanItems(items, cfg);
+    if (humanItems.length === 0) return { allow: false, reason: "automated_bot" };
+    if (isOtherBotInteraction(groupId, humanItems, cfg, { allowBanterWindow: false })) {
+      return { allow: false, reason: "other_bot_interaction" };
+    }
+    if (isOnlyMentioningOthers(humanItems, getSelfId(), ownerQQ)) return { allow: false, reason: "mentioning_others" };
+    if (isRepeatPlusOneChain(humanItems)) return { allow: false, reason: "repeat_chain" };
+    if (humanItems.every((m) => isNoiseOnlyMessage(m.text) || isLowValueFillerText(m.text))) {
       return { allow: false, reason: "low_value_filler" };
     }
 
-    const distinctSpeakers = new Set(items.map((m) => String(m.senderId || "")).filter(Boolean));
+    const distinctSpeakers = new Set(humanItems.map((m) => String(m.senderId || "")).filter(Boolean));
     // Avoid barging into a single-speaker direct quote-reply to another human
-    if (distinctSpeakers.size === 1 && items.every((m) => m.replyToId && isReplyToOtherHuman(groupId, m.replyToId))) {
+    if (distinctSpeakers.size === 1 && humanItems.every((m) => m.replyToId && isReplyToOtherHuman(groupId, m.replyToId))) {
       return { allow: false, reason: "private_quote_exchange" };
     }
 
-    const combinedText = items.map((m) => String(m.text || "")).join("\n");
-    if (PROFANITY_CONFLICT_RE.test(combinedText)) {
+    // Keep profanity/conflict safety check across ALL items in the batch
+    const allCombinedText = items.map((m) => String(m.text || "")).join("\n");
+    if (PROFANITY_CONFLICT_RE.test(allCombinedText)) {
       return { allow: false, reason: "profanity_or_conflict" };
     }
+
+    const combinedText = humanItems.map((m) => String(m.text || "")).join("\n");
     const cleanLen = stripForQualityCheck(combinedText).length;
 
-    const interestRe = compileChimeKeywordsRegex(cfg.chimeKeywords);
+    const rawKw = (typeof ov.chimeKeywordsOverride === "string" && ov.chimeKeywordsOverride.trim())
+      ? ov.chimeKeywordsOverride
+      : cfg.chimeKeywords;
+    const interestRe = compileChimeKeywordsRegex(rawKw);
     const hitInterest = Boolean(interestRe && interestRe.test(combinedText));
     const hitOwner = Boolean(
-      (ownerQQ && (items.some((m) => String(m.senderId) === ownerQQ) || combinedText.includes(`@${ownerQQ}`)))
+      (ownerQQ && (humanItems.some((m) => String(m.senderId) === ownerQQ) || combinedText.includes(`@${ownerQQ}`)))
       || /老大/.test(combinedText),
     );
     const hitQuestionOrBanter = QUESTION_BANTER_RE.test(combinedText);
@@ -502,8 +667,16 @@ export function createGroupChimeEngine({
       return { allow: false, reason: "too_short" };
     }
 
-    // Cold-session guard: avoid 0-cache cold starts on generic banter when KV cache is already cold (>=30m or no session)
-    const isColdSession = !hasSession || sessionIdleMs >= CHIME_COLD_SESSION_IDLE_MS;
+    if (ov.requireInterestOrOwner === true && !hitInterest && !hitOwner) {
+      return { allow: false, reason: "require_interest_or_owner" };
+    }
+
+    // Cold-session guard: avoid 0-cache cold starts on generic banter when KV cache is likely cold (>=20m or no session)
+    const rawColdMin = (ov.coldSessionIdleMin !== undefined && ov.coldSessionIdleMin !== null && ov.coldSessionIdleMin !== "")
+      ? Number(ov.coldSessionIdleMin)
+      : Math.round(CHIME_COLD_SESSION_IDLE_MS / 60000);
+    const coldIdleMs = Math.max(5, Math.min(120, Number.isFinite(rawColdMin) ? rawColdMin : 20)) * 60 * 1000;
+    const isColdSession = !hasSession || sessionIdleMs >= coldIdleMs;
     if (isColdSession && !hitInterest && !hitOwner) {
       return { allow: false, reason: "cold_session_low_signal" };
     }
@@ -529,6 +702,10 @@ export function createGroupChimeEngine({
     if (hints.length === 0) {
       multiplier *= 0.5;
     }
+    // In cold sessions (>=20m idle or no session), damp flat keyword chime-ins by 0.5x unless owner or question/banter is present
+    if (isColdSession && !hitOwner && !hitQuestionOrBanter) {
+      multiplier *= 0.5;
+    }
 
     const shHour = getShanghaiHour(now);
     if (shHour >= 2 && shHour < 7) {
@@ -550,6 +727,12 @@ export function createGroupChimeEngine({
     };
   }
 
+  function isAddressedSpeaker(groupId, senderId) {
+    const sid = String(senderId || "").trim();
+    if (!sid) return false;
+    return Boolean(groupState.get(String(groupId || ""))?.lastAddressedUsers?.has(sid));
+  }
+
   return {
     recordBotMessageIds,
     recordInboundGroupMessage,
@@ -562,5 +745,8 @@ export function createGroupChimeEngine({
     evaluateFollowUpSemantic,
     evaluateChimeIn,
     isKnownOtherBot,
+    isAddressedSpeaker,
+    isValidNameMention,
+    resolveGroupFollowUpPolicy,
   };
 }
