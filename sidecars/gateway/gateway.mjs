@@ -55,7 +55,7 @@ import {
   sendPrivateMsg,
   setMsgEmojiLike,
 } from "../../shared/onebot.mjs";
-import { sendFormattedQQMessage, stripInlineMemoryTags } from "../../shared/outbound.mjs";
+import { checkTargetAllowed, sendFormattedQQMessage, stripInlineMemoryTags } from "../../shared/outbound.mjs";
 import { createAffinityEvidence, quoteAuthorRows, sentAddresses } from "./lib/affinity-evidence.mjs";
 import { memoryScopeAllowed, memoryUserAllowed, memoryExcludedIds, mixedProfileEvidence } from "../../shared/memory-access.mjs";
 import { stripAffinityTags, normalizeAffinity } from "../../shared/memory-v2-helpers.mjs";
@@ -1839,6 +1839,13 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       log(`Skipped relay for ${chatKey} (model already called qq_send_message)`);
       return { replied: true };
     }
+    // Revalidate each direct OneBot action, including reactions without a text bubble.
+    const liveDeliveryConfig = () => {
+      if (cfg.paused || cfg.dryRun) return null;
+      const live = loadConfig();
+      if (live.paused || live.dryRun || live.botQQ !== cfg.botQQ) return null;
+      return checkTargetAllowed(live, relayTarget.targetType, relayTarget.targetId).ok ? live : null;
+    };
     const rawCleanReply = isOwnerWorkMode ? cleanReplyCandidate
       : String(reply.text || "").trim().replace(/(?:^|\n)\s*NO_REPLY\s*(?:\n|$)/g, "\n").trim();
     if (!rawCleanReply || rawCleanReply === "NO_REPLY" || (!isOwnerWorkMode && /^NO_REPLY\b/.test(rawCleanReply))) {
@@ -1848,8 +1855,10 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
         const now = Date.now();
         const lastAt = groupNoReplyStickerAt.get(gid) || 0;
         if (gid && now - lastAt >= NO_REPLY_STICKER_COOLDOWN_MS) {
+          const live = liveDeliveryConfig();
+          if (!live) return { replied: false };
           groupNoReplyStickerAt.set(gid, now);
-          const conn = resolveOneBotConnection(cfg);
+          const conn = resolveOneBotConnection(live);
           const stickerUri = pathToFileURL(NO_REPLY_STICKER_PATH).href;
           sendGroupMsg(conn, gid, buildImageSegment(stickerUri)).then(() => {
             log(`Sent NO_REPLY eat-melon sticker to group:${gid}`);
@@ -1923,7 +1932,6 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     if (reactMatches.length > 0) {
       strippedReply = strippedReply.replace(/(?<!`)<react:[^>]+>(?!`)/gi, "").trim();
       if (relayTarget.targetType === "group") {
-        const conn = resolveOneBotConnection(cfg);
         const fallbackMsgId = relayTarget.replyToMessageId
           || relayTarget.batchItems?.[relayTarget.batchItems.length - 1]?.messageId
           || "";
@@ -1939,7 +1947,9 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
           }
           const emojiId = resolveReactionEmojiId(rawEmoji);
           if (targetMsgId && emojiId) {
-            await setMsgEmojiLike(conn, { messageId: targetMsgId, emojiId, set: true })
+            const live = liveDeliveryConfig();
+            if (!live) break;
+            await setMsgEmojiLike(resolveOneBotConnection(live), { messageId: targetMsgId, emojiId, set: true })
               .then(() => { reactionSent=true; recordDeliveredEvidence(); log(`Reacted to msg ${targetMsgId} with emoji ${emojiId}`); })
               .catch((err) => log(`Failed to react msg ${targetMsgId}:`, err?.message || String(err)));
           }
@@ -2014,18 +2024,16 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       const sentAny = Boolean(res?.ok && !res.dryRun && (res.sentCount || 0) > 0);
       const workDelivered = sentAny && !res.partial && !res.error && !res.blocked;
       // Do not log an unsent suffix as delivered or suppress a manual retry.
-      const deliveredText = isOwnerWorkMode && !workDelivered ? (res?.partialWorkText || "") : cleanReply;
+      const deliveredText = isOwnerWorkMode
+        ? (workDelivered ? cleanReply : res?.partialWorkText || "")
+        : (sentAny ? res.deliveredText ?? "" : "");
       if (sentAny && (!isOwnerWorkMode || deliveredText)) {
         if (pendingWorkCompletion && workDelivered && !isTurnAborted()) {
           recentCompletedPrivateTasks.set(chatKey, { ...pendingWorkCompletion, finishedAt: Date.now() });
         }
         recordDeliveredEvidence();
         try {
-          const logCleanText = isOwnerWorkMode ? deliveredText : res.filteredGroupText ?? stripInlineMemoryTags(stripAffinityTags(cleanReply)).cleaned
-            .replace(/<sticker:[^>]+>/gi, "")
-            .replace(/<reply:[^>]+>/gi, "")
-            .replace(/\|\|\|/g, " ")
-            .trim();
+          const logCleanText = deliveredText;
           const sentMsgId = res?.messageIds?.[0] || "";
           const addressed = sent && affinityEvidence.outgoing(chatKey, cfg, relayTarget, sent, logCleanText);
           const insertedId = appendChatLog({
@@ -2067,11 +2075,14 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       return {
         replied: isOwnerWorkMode ? workDelivered : Boolean((res?.ok && (res?.sentCount || 0) > 0) || hadReactAction),
         messageIds: Array.isArray(res?.messageIds) ? res.messageIds : [],
+        reactedOnly: hadReactAction && !sentAny,
+        ...(res?.partial && { partial: true, error: res.error }),
+        ...(res?.reason && { reason: res.reason }),
         replyText: deliveredText,
       };
     } catch (err) {
       log(`Direct relay failed for ${chatKey}:`, err?.message || String(err));
-      return { replied: false };
+      return { replied: hadReactAction, reactedOnly: hadReactAction, messageIds: [], replyText: "" };
     }
     } catch (dispatchErr) {
       if (!isTurnAborted()) {

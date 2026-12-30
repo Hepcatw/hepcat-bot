@@ -134,6 +134,7 @@ export async function sendFormattedQQMessage({
   if (!cleanId) throw new Error("targetId is required");
 
   const cfg = loadConfig();
+  if (cfg.paused) return { ok: false, blocked: true, reason: "paused", sentCount: 0, deliveredText: "", messageIds: [] };
   const gate = checkTargetAllowed(cfg, cleanType, cleanId);
   if (!gate.ok) return { ok: false, blocked: true, reason: gate.reason };
   if (literalWork && (cfg.paused || !isOwner || cleanType !== "private" || cleanId !== String(cfg.ownerQQ || "").trim())) {
@@ -228,7 +229,6 @@ export async function sendFormattedQQMessage({
     };
   }
 
-  const conn = resolveOneBotConnection(cfg);
   const stickerProb = Number.isFinite(Number(cfg.stickerSendProbability))
     ? Math.max(0, Math.min(100, Number(cfg.stickerSendProbability)))
     : 25;
@@ -371,10 +371,19 @@ export async function sendFormattedQQMessage({
 
   const results = [];
   let sendError = null;
+  let stopped = "";
   for (let i = 0; i < actions.length; i++) {
     if (i > 0) await new Promise((r) => setTimeout(r, 420));
     try {
-      results.push(await sendSegmentsToTarget(conn, cleanType, cleanId, actions[i].segments));
+      // The config may change while formatting or waiting between bubbles.
+      const live = loadConfig();
+      const access = checkTargetAllowed(live, cleanType, cleanId);
+      stopped = live.paused ? "paused" : live.dryRun ? "dryRun"
+        : live.botQQ !== cfg.botQQ ? "accountChanged"
+        : !access.ok ? access.reason
+        : literalWork && String(live.ownerQQ || "").trim() !== cleanId ? "ownerChanged" : "";
+      if (stopped) break;
+      results.push(await sendSegmentsToTarget(resolveOneBotConnection(live), cleanType, cleanId, actions[i].segments));
       // A failed bubble must never be used as evidence that the bot replied.
       try { onSentSegments?.(actions[i].segments); } catch {}
     } catch (err) {
@@ -383,17 +392,24 @@ export async function sendFormattedQQMessage({
     }
   }
   // A suppressed mention must not re-enter history as the bot's own words.
-  const filteredGroupText = filtered ? actions.slice(0,results.length).map(a=>a.segments
+  const deliveredText = actions.slice(0,results.length).map(a=>a.segments
     .map(s=>s.type==="at" ? "@"+s.data.qq : s.type==="text" ? s.data.text : "").join("").trim())
-    .filter(Boolean).join(" ") : undefined;
+    .filter(Boolean).join(" ");
+  const filteredGroupText = filtered ? deliveredText : undefined;
   const messageIds = results
     .map((r) => String(r?.data?.message_id ?? r?.message_id ?? "").trim())
     .filter(Boolean);
-  if (sendError) {
+  if (stopped && !results.length) {
+    return { ok: false, blocked: true, reason: stopped, dryRun: stopped === "dryRun",
+      sentCount: 0, messageIds, results, deliveredText, savedInlineMemories };
+  }
+  if (sendError || stopped) {
     if (results.length > 0) {
       return {
         ok: true,
         partial: true,
+        deliveredText,
+        ...(stopped && { reason: stopped }),
         ...(literalWork && { partialWorkText: actions.slice(0, results.length)
           .flatMap(a => a.segments).map(s => s.data.text).join("") }),
         filteredGroupText,
@@ -405,10 +421,10 @@ export async function sendFormattedQQMessage({
         affinityChangesApplied,
         messageIds,
         results,
-        error: sendError?.message || String(sendError),
+        error: stopped || sendError?.message || String(sendError),
       };
     }
     throw sendError;
   }
-  return { ok: true, dryRun: false, targetType: cleanType, targetId: cleanId, sentCount: results.length, savedInlineMemories, affinityChangesApplied, messageIds, results, filteredGroupText };
+  return { ok: true, dryRun: false, targetType: cleanType, targetId: cleanId, sentCount: results.length, savedInlineMemories, affinityChangesApplied, messageIds, results, filteredGroupText, deliveredText };
 }
