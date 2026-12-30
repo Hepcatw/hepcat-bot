@@ -8,7 +8,7 @@ import { readMimicStyleDelta } from "../../../shared/mimic.mjs";
 import { conflictsWithEpisodes, getConversationContext, recentReplayRows } from "../../../shared/conversation-context.mjs";
 import { memoryScopeAllowed } from "../../../shared/memory-access.mjs";
 import { quoteAuthorRows } from "./affinity-evidence.mjs";
-import { prepareGroupWiki, renderGroupWiki, allowGroupMemory, allowGroupRelation } from "../../../shared/group-wiki.mjs";
+import { roomFactIdentity, prepareGroupWiki, renderGroupWiki, allowGroupMemory, allowGroupRelation } from "../../../shared/group-wiki.mjs";
 import {
   getPromptImpression,
   getDb,
@@ -26,7 +26,7 @@ import {
   buildCrossSessionBackdrop,
   selectCrossGroupReplies,
   showBirthday,
-  stripLeadingMemoryTs,
+  stripLeadingMemoryTs, memoryPreview,
   singleRecallTerm,
 } from "../../../shared/memory-v2-helpers.mjs";
 import {
@@ -859,21 +859,28 @@ export function createContextPromptBuilder(ctx) {
         if (m.assocHop) assocMems.push(m);
         else baseMems.push(m);
       }
-      const mems = [
-        ...baseMems.slice(0, budgets.maxMemoriesPerTurn),
-        ...assocMems.slice(0, assocExtra),
-      ];
+      // Apply each budget after coverage and preview checks. Do not promote
+      // an association into an ordinary slot or acknowledge a hidden row.
+      const mems = [], previews = new Map();
+      for (const [pool,limit] of [[baseMems,budgets.maxMemoriesPerTurn],[assocMems,assocExtra]]) {
+        let count=0;
+        for (const m of pool) {
+          if (count>=limit) break;
+          if (duplicate(m)) {
+            if (profiles.length && !displayed.has(m.id)) displayed.set(m.id,m);
+            continue;
+          }
+          const body=stripLeadingMemoryTs(m.content).trim();
+          const snippet=memoryPreview(body);
+          if (!snippet) continue;
+          previews.set(m,{body,snippet});
+          mems.push(m);
+          count++;
+        }
+      }
       if (mems.length > 0) {
         const compact = mems.map(m => {
-          // Legacy cards have no reliable source list. Keep the existing
-          // exact match only when the card is present in this prompt.
-          if (duplicate(m)) {
-            if (profiles.length) displayed.set(m.id,m);
-            return "";
-          }
-          const body = stripLeadingMemoryTs(m.content).trim();
-          const snippet = truncateText(body,96);
-          if (!snippet) return "";
+          const {body,snippet}=previews.get(m);
           for (const uid of [m.about_qq,m.speaker_qq]) {
             if (/^[1-9]\d{4,14}$/.test(uid)) sourceIds.add(String(uid));
           }
@@ -881,7 +888,10 @@ export function createContextPromptBuilder(ctx) {
           const st = m.status === "hearsay" ? "(听说)" : (m.status === "guess" ? "(猜测)" : (m.status === "joke" ? "(玩梗)" : ""));
           const gp = m.memory_scope === "group" ? "[群公共]" : "";
           const ah = m.assocHop ? `(联想${m.assocHop > 1 ? m.assocHop : ""})` : "";
-          return `${gp}${st}${ah}${m.subject ? m.subject + ":" : ""}${snippet}`;
+          const identity = groupPlan && m.scope===chatKey && m.about_qq
+            ? roomFactIdentity(groupPlan,m.about_qq,m.about_name,snippet) : null;
+          const subject = identity ? identity.current+identity.note : m.subject;
+          return `${gp}${st}${ah}${subject ? subject + ":" : ""}${snippet}`;
         }).filter(Boolean).join(" | ");
         if (compact) lines.push(`[MEMORIES] ${compact}`);
       }

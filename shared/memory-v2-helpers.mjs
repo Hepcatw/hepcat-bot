@@ -80,6 +80,36 @@ export function hasTokenOverlap(textA, textB) {
   return false;
 }
 
+// Recall ranking is deliberately broader than the evidence for extending retention.
+const GENERIC_RECALL = /(?:我[们俩]?|你们?|他们?|她们?|自己|喜欢|喜爱|爱好|偏好|平时|很爱|经常|最近|以前|之前|现在|还是|什么|怎么|为什么|哪个|记得|记住|知道|觉得|想要|一个|这个|那个|可以|就是|也是|真的|非常|比较|有点|特别|一直|\b(?:the|and|likes?|love|really)\b)/giu;
+const recallTerms = text => tokenize(String(text)
+  .replace(GENERIC_RECALL," ")).filter(t=>[...t].length>1);
+export function strongRecallOverlap(query, content, subject="") {
+  const q=String(query||"").trim(), body=String(content||"").trim();
+  if (!q || !body) return false;
+  const single=singleRecallTerm(q);
+  if (single) return single===subject || body===single
+    || body.split(/[\s，,。；;、：:「」“”]+/u).includes(single)
+    || body.includes("叫"+single) && new RegExp("叫"+single+"(?:$|[，。；、 ])","u").test(body);
+  const name=String(subject||"").trim();
+
+  const strip=s=>name.length>=2 ? s.split(name).join(" ") : s;
+  const terms=new Set(recallTerms(strip(body)));
+  return recallTerms(strip(q)).some(t=>terms.has(t));
+}
+
+// Never leave an unfinished statement or drop a qualification from its main clause.
+export function memoryPreview(body,limit=96) {
+  if (body.length<=limit) return body;
+  const prefix=body.slice(0,limit-1);
+  const end=Math.max(...Array.from("。！？；;，,\n",c=>prefix.lastIndexOf(c)));
+  if (end<1) return "";
+  const tail=body.slice(end+1);
+  if (/(?:如果|只有|除非|假如|倘若|只要|前提是|条件是|当.+时|\bif\b|\bunless\b)/iu.test(prefix.slice(0,end+1))) return "";
+  if (/(?:不|没|无|勿|禁止|别再|例外|除|但|仅|只|才|否则|然而|不过|改|取消|作废|暂停|截至|截止|过期|到期|有效|期限|开始|之后|之前|如果|除非|限于|从|[年月日周天时]|(?:凌晨|上午|中午|下午|晚上|[一二三四五六七八九十两])点|[0-9]|except|unless|only|until|before|after|never|not\b|but\b)/iu.test(tail)) return "";
+  return prefix.slice(0,end+1).trimEnd()+"…";
+}
+
 export function similarity(a, b) {
   const A = new Set(tokenize(a));
   const B = new Set(tokenize(b));

@@ -54,7 +54,7 @@ function roster(db, key, bot, items, excluded, cfg) {
   const solo = Object.keys(cfg.accounts || {}).every(id=>id===bot);
   const rows = db.prepare(`SELECT p.user_id,p.nickname,p.alias,p.relationship,p.owner_fields_json,length(p.wiki_card)>0 AS has_wiki,
     (SELECT l.sender_name FROM memory_chat_log l WHERE l.sender_id=p.user_id AND l.chat_key=?
-      AND l.bot_id=? AND l.memory_visible=1 AND l.is_bot=0 ORDER BY l.created_at DESC LIMIT 1) AS room_name
+      AND l.bot_id=? AND l.memory_visible=1 AND l.is_bot=0 ORDER BY l.created_at DESC,l.id DESC LIMIT 1) AS room_name
     FROM user_profiles p WHERE p.is_automated=0`).all(key,bot);
   // SQLite may evaluate both sides of AND in a SELECT result. Only look for
   // cross-account evidence on a roster miss, never scan a regular's whole log.
@@ -259,7 +259,8 @@ export function prepareGroupWiki({db,chatKey,items,cfg,selfId,ownerQQ,blocked=ne
   // without turning an identity-only lookup into a full Wiki request.
   const episodeIds = !intent.active && /叫什么|叫啥|怎么叫|怎么喊|称呼|昵称|外号|别名|约定|约好/.test(query)
     ? ids.filter(uid=>focus.has(uid)).slice(0,MAX_PEOPLE) : extraIds;
-  return {db,chatKey,context,blocked,people,seen,ids,targets,focus,intent,extraIds,episodeIds,avoid:avoid.size ? avoid : null};
+  const currentNames=new Map(items.map(i=>[String(i.senderId),i.senderName]));
+  return {db,chatKey,context,blocked,people,currentNames,seen,ids,targets,focus,intent,extraIds,episodeIds,avoid:avoid.size ? avoid : null};
 }
 
 const digest = text => createHash("sha256").update(text).digest("hex").slice(0,24);
@@ -321,6 +322,14 @@ function entryFor(plan,person,matches,knownIds) {
   return {uid,stamp,prefix,previous,fresh,priorPartial,facts};
 }
 
+// A snapshot name is context for this fact only. Never register it as a current alias.
+export function roomFactIdentity(plan,uid,snapshot,body) {
+  const current=plan?.people?.get(String(uid))?.room || label(plan?.currentNames?.get(String(uid)));
+  const past=label(snapshot);
+  if (!current || !QQ.test(String(uid)) || !past || fold(past)===fold(current)) return null;
+  return {current:current+"("+uid+")", note:body.includes(past) ? "〔当时名片："+past+"〕" : ""};
+}
+
 export function renderGroupWiki(plan, matches=[], knownIds=null) {
   const result = {text:"",seen:[],avoid:plan?.avoid || null,ids:[],hits:[],covered:new Map(),sourceIds:new Set()};
   if (!plan) return result;
@@ -337,7 +346,10 @@ export function renderGroupWiki(plan, matches=[], knownIds=null) {
     let line=card.prefix;
     const bodies=[],routed=new Set(),rendered=new Map();
     for (const hit of card.fresh) {
-      const next=(bodies.length ? "；" : " · ")+hit.body;
+      const source=hit.id ? card.facts.find(f=>f.id===hit.id)
+        : card.facts.find(f=>f.about_name && hit.body.startsWith(f.about_name));
+      const identity=source && roomFactIdentity(plan,uid,source.about_name,hit.body);
+      const next=(bodies.length ? "；" : " · ")+(identity?.note || "")+hit.body;
       if (line.length+next.length+1>remaining) continue;
       line+=next;
       bodies.push(hit.body);
