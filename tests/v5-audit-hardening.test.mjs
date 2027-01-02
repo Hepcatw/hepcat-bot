@@ -124,10 +124,9 @@ test("v5 audit hardening: SQLite privacy & runtime P0 regressions (S1-P0-1, S1-P
 
   // S1-P1-1: history_json secrets sanitized in queryEvent!
   const mHist = mem.saveMemory({ scope: grpA, subject: "小明", aboutQQ: peer, aboutName: "小明", speakerQQ: peer, content: "小明周五去考驾照", tier: 2, saidAt: now - 2000 });
-  const fakeSecret = `${"sk-" + "proj-"}1234567890abcdefghijklmnop`;
-  db.prepare("UPDATE memories SET history_json=? WHERE id=?").run(JSON.stringify([{ at: now - 3000, content: `${fakeSecret} 绝密API密钥` }]), mHist.id);
+  db.prepare("UPDATE memories SET history_json=? WHERE id=?").run(JSON.stringify([{ at: now - 3000, content: ("sk-" + "proj-1234567890abcdefghijklmnop 绝密API密钥") }]), mHist.id);
   const histEv = queryEvent({ db, botId: bot, chatKey: grpA, ownerQQ: "99999999", requesterId: peer, nowMs: now }, { topicTerms: ["驾照"], includeHistory: true });
-  assert.doesNotMatch(JSON.stringify(histEv), new RegExp(fakeSecret.slice(0, 18)), "S1-P1-1: secrets in history_json MUST be sanitized");
+  assert.doesNotMatch(JSON.stringify(histEv), new RegExp("sk-" + "proj-1234567890"), "S1-P1-1: secrets in history_json MUST be sanitized");
 
   // S1-P0-2: memoryToolBridge invokes onToolDisclosure with disclosed userIds & scopes!
   const disclosures = [];

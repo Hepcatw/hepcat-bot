@@ -1,0 +1,386 @@
+[
+  {
+    "id": "01",
+    "name": "哈基米·收到啦",
+    "slug": "roger",
+    "category": "日常",
+    "keywords": "哈基米 hajimi roger 敬礼 接单 好的 ok salute",
+    "filename": "01_哈基米·收到啦_roger.png"
+  },
+  {
+    "id": "02",
+    "name": "哈基米·敲代码",
+    "slug": "working",
+    "category": "日常",
+    "keywords": "哈基米 hajimi working 写代码 键盘 工作 typing coding",
+    "filename": "02_哈基米·敲代码_working.png"
+  },
+  {
+    "id": "03",
+    "name": "哈基米·排队中",
+    "slug": "queue",
+    "category": "日常",
+    "keywords": "哈基米 hajimi queue 等卡 等待 沙漏 waiting queue",
+    "filename": "03_哈基米·排队中_queue.png"
+  },
+  {
+    "id": "04",
+    "name": "哈基米·喝杯咖啡",
+    "slug": "coffee",
+    "category": "日常",
+    "keywords": "哈基米 hajimi coffee 休息 摸鱼 咖啡 break coffee",
+    "filename": "04_哈基米·喝杯咖啡_coffee.png"
+  },
+  {
+    "id": "05",
+    "name": "哈基米·记下来",
+    "slug": "note",
+    "category": "日常",
+    "keywords": "哈基米 hajimi note 记录 笔记 记住 pencil notes",
+    "filename": "05_哈基米·记下来_note.png"
+  },
+  {
+    "id": "06",
+    "name": "哈基米·早安",
+    "slug": "morning",
+    "category": "日常",
+    "keywords": "哈基米 hajimi morning 起床 早上好 太阳 morning",
+    "filename": "06_哈基米·早安_morning.png"
+  },
+  {
+    "id": "07",
+    "name": "哈基米·晚安",
+    "slug": "night",
+    "category": "日常",
+    "keywords": "哈基米 hajimi night 睡觉 月亮 枕头 goodnight sleep",
+    "filename": "07_哈基米·晚安_night.png"
+  },
+  {
+    "id": "08",
+    "name": "哈基米·下班啦",
+    "slug": "bye",
+    "category": "日常",
+    "keywords": "哈基米 hajimi bye 再见 收工 拜拜 goodbye wave",
+    "filename": "08_哈基米·下班啦_bye.png"
+  },
+  {
+    "id": "09",
+    "name": "哈基米·测试全过",
+    "slug": "passed",
+    "category": "进展",
+    "keywords": "哈基米 hajimi passed 绿勾 通过 成功 tests passed",
+    "filename": "09_哈基米·测试全过_passed.png"
+  },
+  {
+    "id": "10",
+    "name": "哈基米·点赞",
+    "slug": "nice",
+    "category": "进展",
+    "keywords": "哈基米 hajimi nice 赞 好棒 厉害 thumbs up",
+    "filename": "10_哈基米·点赞_nice.png"
+  },
+  {
+    "id": "11",
+    "name": "哈基米·涨了",
+    "slug": "gain",
+    "category": "进展",
+    "keywords": "哈基米 hajimi gain 提升 上涨 进步 指标 gain improvement",
+    "filename": "11_哈基米·涨了_gain.png"
+  },
+  {
+    "id": "12",
+    "name": "哈基米·启动",
+    "slug": "launch",
+    "category": "进展",
+    "keywords": "哈基米 hajimi launch 起飞 启动 发射 rocket launch",
+    "filename": "12_哈基米·启动_launch.png"
+  },
+  {
+    "id": "13",
+    "name": "哈基米·有灵感了",
+    "slug": "lightbulb",
+    "category": "进展",
+    "keywords": "哈基米 hajimi lightbulb 灯泡 点子 主意 灵感 idea eureka",
+    "filename": "13_哈基米·有灵感了_lightbulb.png"
+  },
+  {
+    "id": "14",
+    "name": "哈基米·交付",
+    "slug": "ship",
+    "category": "进展",
+    "keywords": "哈基米 hajimi ship 打包 包裹 交付 deliver package",
+    "filename": "14_哈基米·交付_ship.png"
+  },
+  {
+    "id": "15",
+    "name": "哈基米·庆祝",
+    "slug": "party",
+    "category": "进展",
+    "keywords": "哈基米 hajimi party 礼炮 庆祝 撒花 celebrate party",
+    "filename": "15_哈基米·庆祝_party.png"
+  },
+  {
+    "id": "16",
+    "name": "哈基米·修好了",
+    "slug": "fix",
+    "category": "进展",
+    "keywords": "哈基米 hajimi fix 修复 扳手 修好 fixed repair",
+    "filename": "16_哈基米·修好了_fix.png"
+  },
+  {
+    "id": "17",
+    "name": "哈基米·查日志",
+    "slug": "inspect",
+    "category": "思考",
+    "keywords": "哈基米 hajimi inspect 排查 检查 日志 debug inspect",
+    "filename": "17_哈基米·查日志_inspect.png"
+  },
+  {
+    "id": "18",
+    "name": "哈基米·晕乎乎",
+    "slug": "dizzy",
+    "category": "思考",
+    "keywords": "哈基米 hajimi dizzy 迷糊 迷惑 转圈 dizzy",
+    "filename": "18_哈基米·晕乎乎_dizzy.png"
+  },
+  {
+    "id": "19",
+    "name": "哈基米·核对一下",
+    "slug": "compare",
+    "category": "思考",
+    "keywords": "哈基米 hajimi compare 核对 对比 验证 compare verify",
+    "filename": "19_哈基米·核对一下_compare.png"
+  },
+  {
+    "id": "20",
+    "name": "哈基米·让我想想",
+    "slug": "think",
+    "category": "思考",
+    "keywords": "哈基米 hajimi think 思考 问号 琢磨 think ponder",
+    "filename": "20_哈基米·让我想想_think.png"
+  },
+  {
+    "id": "21",
+    "name": "哈基米·啊？",
+    "slug": "shock",
+    "category": "思考",
+    "keywords": "哈基米 hajimi shock 惊讶 震惊 意外 shock wow",
+    "filename": "21_哈基米·啊？_shock.png"
+  },
+  {
+    "id": "22",
+    "name": "哈基米·线索乱了",
+    "slug": "lost",
+    "category": "思考",
+    "keywords": "哈基米 hajimi lost 混乱 线团 理不清 lost tangled",
+    "filename": "22_哈基米·线索乱了_lost.png"
+  },
+  {
+    "id": "23",
+    "name": "哈基米·抽个样",
+    "slug": "sample",
+    "category": "思考",
+    "keywords": "哈基米 hajimi sample 抽样 试验 试管 test sample",
+    "filename": "23_哈基米·抽个样_sample.png"
+  },
+  {
+    "id": "24",
+    "name": "哈基米·真的假的",
+    "slug": "doubt",
+    "category": "思考",
+    "keywords": "哈基米 hajimi doubt 质疑 怀疑 存疑 skeptical doubt",
+    "filename": "24_哈基米·真的假的_doubt.png"
+  },
+  {
+    "id": "25",
+    "name": "哈基米·又是它",
+    "slug": "bug",
+    "category": "吐槽",
+    "keywords": "哈基米 hajimi bug 复现 老毛病 错误 bug again",
+    "filename": "25_哈基米·又是它_bug.png"
+  },
+  {
+    "id": "26",
+    "name": "哈基米·先停一下",
+    "slug": "stop",
+    "category": "吐槽",
+    "keywords": "哈基米 hajimi stop 暂停 停止 等等 stop pause",
+    "filename": "26_哈基米·先停一下_stop.png"
+  },
+  {
+    "id": "27",
+    "name": "哈基米·又要重训",
+    "slug": "rerun",
+    "category": "吐槽",
+    "keywords": "哈基米 hajimi rerun 重来 重试 重跑 重训 rerun retry",
+    "filename": "27_哈基米·又要重训_rerun.png"
+  },
+  {
+    "id": "28",
+    "name": "哈基米·抓虫",
+    "slug": "squish",
+    "category": "吐槽",
+    "keywords": "哈基米 hajimi squish 抓虫 调试 bug hunt",
+    "filename": "28_哈基米·抓虫_squish.png"
+  },
+  {
+    "id": "29",
+    "name": "哈基米·显存爆了",
+    "slug": "oom",
+    "category": "吐槽",
+    "keywords": "哈基米 hajimi oom 显卡 内存不足 爆显存 OOM GPU",
+    "filename": "29_哈基米·显存爆了_oom.png"
+  },
+  {
+    "id": "30",
+    "name": "哈基米·打叉",
+    "slug": "nope",
+    "category": "吐槽",
+    "keywords": "哈基米 hajimi nope 不行 拒绝 叉号 no nope",
+    "filename": "30_哈基米·打叉_nope.png"
+  },
+  {
+    "id": "31",
+    "name": "哈基米·猫猫喷火",
+    "slug": "fire",
+    "category": "吐槽",
+    "keywords": "哈基米 hajimi fire 生气 喷火 气炸 angry fire",
+    "filename": "31_哈基米·猫猫喷火_fire.png"
+  },
+  {
+    "id": "32",
+    "name": "哈基米·再冲一次",
+    "slug": "push",
+    "category": "吐槽",
+    "keywords": "哈基米 hajimi push 加油 冲 再试 push fight",
+    "filename": "32_哈基米·再冲一次_push.png"
+  },
+  {
+    "id": "33",
+    "name": "哈基米·我的锅",
+    "slug": "oops",
+    "category": "低落",
+    "keywords": "哈基米 hajimi oops 道歉 失误 抱歉 sorry oops",
+    "filename": "33_哈基米·我的锅_oops.png"
+  },
+  {
+    "id": "34",
+    "name": "哈基米·累瘫",
+    "slug": "spent",
+    "category": "低落",
+    "keywords": "哈基米 hajimi spent 疲惫 累了 趴下 tired exhausted",
+    "filename": "34_哈基米·累瘫_spent.png"
+  },
+  {
+    "id": "35",
+    "name": "哈基米·实验跑飞",
+    "slug": "diverged",
+    "category": "低落",
+    "keywords": "哈基米 hajimi diverged 爆炸 发散 炸了 diverged experiment",
+    "filename": "35_哈基米·实验跑飞_diverged.png"
+  },
+  {
+    "id": "36",
+    "name": "哈基米·等到超时",
+    "slug": "timeout",
+    "category": "低落",
+    "keywords": "哈基米 hajimi timeout 超时 闹钟 等太久 timeout clock",
+    "filename": "36_哈基米·等到超时_timeout.png"
+  },
+  {
+    "id": "37",
+    "name": "哈基米·掉分了",
+    "slug": "down",
+    "category": "低落",
+    "keywords": "哈基米 hajimi down 下滑 下降 掉点 drop regression",
+    "filename": "37_哈基米·掉分了_down.png"
+  },
+  {
+    "id": "38",
+    "name": "哈基米·断线了",
+    "slug": "disconnect",
+    "category": "低落",
+    "keywords": "哈基米 hajimi disconnect 网络 断开 断线 disconnected offline",
+    "filename": "38_哈基米·断线了_disconnect.png"
+  },
+  {
+    "id": "39",
+    "name": "哈基米·啥也没有",
+    "slug": "empty",
+    "category": "低落",
+    "keywords": "哈基米 hajimi empty 空空 零结果 没找到 empty nothing",
+    "filename": "39_哈基米·啥也没有_empty.png"
+  },
+  {
+    "id": "40",
+    "name": "哈基米·小失落",
+    "slug": "rain",
+    "category": "低落",
+    "keywords": "哈基米 hajimi rain 下雨 难过 失落 rain sad",
+    "filename": "40_哈基米·小失落_rain.png"
+  },
+  {
+    "id": "41",
+    "name": "哈基米·比心",
+    "slug": "love",
+    "category": "互动",
+    "keywords": "哈基米 hajimi love 爱心 喜欢 比心 love heart",
+    "filename": "41_哈基米·比心_love.png"
+  },
+  {
+    "id": "42",
+    "name": "哈基米·探头",
+    "slug": "hide",
+    "category": "互动",
+    "keywords": "哈基米 hajimi hide 偷看 探头 躲 peek hide",
+    "filename": "42_哈基米·探头_hide.png"
+  },
+  {
+    "id": "43",
+    "name": "哈基米·许个愿",
+    "slug": "wish",
+    "category": "互动",
+    "keywords": "哈基米 hajimi wish 希望 许愿 祈祷 wish hope",
+    "filename": "43_哈基米·许个愿_wish.png"
+  },
+  {
+    "id": "44",
+    "name": "哈基米·送花",
+    "slug": "flowers",
+    "category": "互动",
+    "keywords": "哈基米 hajimi flowers 谢谢 感谢 鲜花 thanks flowers",
+    "filename": "44_哈基米·送花_flowers.png"
+  },
+  {
+    "id": "45",
+    "name": "哈基米·害羞",
+    "slug": "blush",
+    "category": "互动",
+    "keywords": "哈基米 hajimi blush 脸红 被夸 害羞 blush shy",
+    "filename": "45_哈基米·害羞_blush.png"
+  },
+  {
+    "id": "46",
+    "name": "哈基米·抱抱",
+    "slug": "hug",
+    "category": "互动",
+    "keywords": "哈基米 hajimi hug 安慰 拥抱 抱抱 hug comfort",
+    "filename": "46_哈基米·抱抱_hug.png"
+  },
+  {
+    "id": "47",
+    "name": "哈基米·递饼干",
+    "slug": "snack",
+    "category": "互动",
+    "keywords": "哈基米 hajimi snack 投喂 零食 饼干 cookie snack",
+    "filename": "47_哈基米·递饼干_snack.png"
+  },
+  {
+    "id": "48",
+    "name": "哈基米·小尴尬",
+    "slug": "awkward",
+    "category": "互动",
+    "keywords": "哈基米 hajimi awkward 流汗 尴尬 挠头 awkward sweat",
+    "filename": "48_哈基米·小尴尬_awkward.png"
+  }
+]

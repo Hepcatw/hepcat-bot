@@ -346,6 +346,16 @@ function effectiveConfig(parsed) {
   merged.memoryLeftGroups = groupIds(merged.memoryLeftGroups);
   merged.groupChimeOverrides = normalizeGroupChimeOverrides(merged.groupChimeOverrides);
   merged.chatIdleRotateMin = normalizeChatIdleRotateMin(merged.chatIdleRotateMin);
+  if (merged.modelFamily && isKnownModelFamily(merged.modelFamily)) {
+    merged.modelFamily = normalizeModelFamily(merged.modelFamily);
+  }
+  if (merged.chatModels && typeof merged.chatModels === "object" && !Array.isArray(merged.chatModels)) {
+    const cleanOverrides = {};
+    for (const [k, v] of Object.entries(merged.chatModels)) {
+      cleanOverrides[k] = typeof v === "string" ? canonicalizeGeminiModelId(v) : v;
+    }
+    merged.chatModels = cleanOverrides;
+  }
   return merged;
 }
 
@@ -465,12 +475,18 @@ export function saveConfig(nextCfg) {
   });
 }
 
+export function canonicalizeGeminiModelId(raw) {
+  return String(raw || "")
+    .trim()
+    .replace(/^gemini-4-(neon|carbon|hydrogen|helium)(?=-|$)/i, (_, fam) => `gemini-${fam.toLowerCase()}`);
+}
+
 export const MODEL_PLACEHOLDER_MAP = {
-  "gemini-4-hydrogen": {
-    low: "gemini-4-hydrogen-low",
-    medium: "gemini-4-hydrogen-medium",
-    high: "gemini-4-hydrogen-high",
-    xhigh: "gemini-4-hydrogen-xhigh",
+  "gemini-hydrogen": {
+    low: "gemini-hydrogen-low",
+    medium: "gemini-hydrogen-medium",
+    high: "gemini-hydrogen-high",
+    xhigh: "gemini-hydrogen-xhigh",
   },
   "gemini-helium": {
     low: "gemini-helium-low",
@@ -478,17 +494,17 @@ export const MODEL_PLACEHOLDER_MAP = {
     high: "gemini-helium-high",
     xhigh: "gemini-helium-xhigh",
   },
-  "gemini-4-carbon": {
-    low: "gemini-4-carbon-low",
-    medium: "gemini-4-carbon-medium",
-    high: "gemini-4-carbon-high",
-    xhigh: "gemini-4-carbon-high",
+  "gemini-carbon": {
+    low: "gemini-carbon-low",
+    medium: "gemini-carbon-medium",
+    high: "gemini-carbon-high",
+    xhigh: "gemini-carbon-high",
   },
-  "gemini-4-neon": {
-    low: "gemini-4-neon-low",
-    medium: "gemini-4-neon-medium",
-    high: "gemini-4-neon-high",
-    xhigh: "gemini-4-neon-xhigh",
+  "gemini-neon": {
+    low: "gemini-neon-low",
+    medium: "gemini-neon-medium",
+    high: "gemini-neon-high",
+    xhigh: "gemini-neon-xhigh",
   },
   "claude-sonnet-5.5": {
     low: "claude-sonnet-5-5-low",
@@ -505,18 +521,23 @@ export const MODEL_PLACEHOLDER_MAP = {
 };
 
 const MODEL_FAMILY_ALIASES = {
-  neon: "gemini-4-neon",
-  "gemini-neon": "gemini-4-neon",
-  g4n: "gemini-4-neon",
-  hydrogen: "gemini-4-hydrogen",
-  hydro: "gemini-4-hydrogen",
-  g4h: "gemini-4-hydrogen",
+  neon: "gemini-neon",
+  "gemini-4-neon": "gemini-neon",
+  g4n: "gemini-neon",
+  gn: "gemini-neon",
+  hydrogen: "gemini-hydrogen",
+  "gemini-4-hydrogen": "gemini-hydrogen",
+  hydro: "gemini-hydrogen",
+  g4h: "gemini-hydrogen",
+  gh: "gemini-hydrogen",
   helium: "gemini-helium",
   "gemini-4-helium": "gemini-helium",
   he: "gemini-helium",
   g4he: "gemini-helium",
-  carbon: "gemini-4-carbon",
-  g4c: "gemini-4-carbon",
+  carbon: "gemini-carbon",
+  "gemini-4-carbon": "gemini-carbon",
+  g4c: "gemini-carbon",
+  gc: "gemini-carbon",
   opus: "claude-opus-5.5",
   "claude-opus": "claude-opus-5.5",
   sonnet: "claude-sonnet-5.5",

@@ -544,5 +544,238 @@ test("v5 memory upgrade: Shanghai time, FTS5 isolation, high-traffic sampling, M
     assert.equal(ev.unavailableLogCount, 3);
   });
 
+  await t.test("v5 _meta tool traces cover all 4 tools + cacheHit + budget errors, and 100% erase on forgetPerson, setNoMemoryUser, forgetMemoriesByQuery, and chat_log recall without collateral loss", async () => {
+    mem.clearRecallLogs();
+    const pForget = "10000881";
+    const pOptOut = "10000882";
+    const pEvent = "10000883";
+    const pKeep = "10000884";
+    const recallTs = Date.parse("2027-03-15T10:30:00+08:00");
+
+    mem.savePersonaPerson(pForget, { nickname: "阿忘" });
+    mem.savePersonaPerson(pOptOut, { nickname: "阿隐" });
+    mem.savePersonaPerson(pEvent, { nickname: "阿航" });
+    mem.savePersonaPerson(pKeep, { nickname: "阿留" });
+
+    const memForget = mem.saveMemory({
+      scope: otherRoom,
+      subject: "阿忘",
+      aboutQQ: pForget,
+      aboutName: "阿忘",
+      speakerQQ: pForget,
+      content: "阿忘擅长修理复古机械表",
+      tier: 2,
+    });
+    const memOptOut = mem.saveMemory({
+      scope: otherRoom,
+      subject: "阿隐",
+      aboutQQ: pOptOut,
+      aboutName: "阿隐",
+      speakerQQ: pOptOut,
+      content: "阿隐周末练习古典吉他",
+      tier: 2,
+    });
+    const memEvt = mem.saveMemory({
+      scope: otherRoom,
+      subject: "阿航",
+      aboutQQ: pEvent,
+      aboutName: "阿航",
+      speakerQQ: pEvent,
+      content: "阿航报名了星际航行特训营",
+      tier: 2,
+    });
+    const memKeep = mem.saveMemory({
+      scope: room,
+      subject: "阿留",
+      aboutQQ: pKeep,
+      aboutName: "阿留",
+      speakerQQ: pKeep,
+      content: "阿留每天早晨坚持慢跑五公里",
+      tier: 2,
+    });
+
+    db.prepare(`
+      INSERT INTO chat_log(chat_key, sender_id, sender_name, message_id, text, created_at, bot_id, is_bot, memory_visible)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1)
+    `).run(otherRoom, pForget, "阿忘", "msg-pforget-1", "我昨天刚修好一块老怀表", recallTs, bot);
+
+    const recalledInsert = db.prepare(`
+      INSERT INTO chat_log(chat_key, sender_id, sender_name, message_id, text, created_at, bot_id, is_bot, memory_visible)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1)
+    `).run(otherRoom, pKeep, "阿留", "msg-recalled-901", "这条跨群原话稍后会被撤回", recallTs + 5000, bot);
+    const recalledLogId = Number(recalledInsert.lastInsertRowid);
+
+    const keepInsert = db.prepare(`
+      INSERT INTO chat_log(chat_key, sender_id, sender_name, message_id, text, created_at, bot_id, is_bot, memory_visible)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1)
+    `).run(room, pKeep, "阿留", "msg-keep-902", "今天天气超适合晨跑", recallTs + 9000, bot);
+    const keepLogId = Number(keepInsert.lastInsertRowid);
+
+    const bridge = createMemoryToolBridge();
+    const ownerDm = `private:${owner}`;
+    const token = bridge.getOrCreateSessionToken(ownerDm);
+    const collected = [];
+    const turn = bridge.beginTurn({
+      chatKey: ownerDm,
+      botId: bot,
+      requesterId: owner,
+      requesterIds: [owner],
+      isOwner: true,
+      ownerQQ: owner,
+      maxCalls: 5,
+      nowMs: recallTs + 60_000,
+      onToolCallLog: (entry) => collected.push(entry),
+    });
+
+    try {
+      // 1) memory_query_person + cacheHit on repeat
+      const r1 = bridge.dispatchToolCall(token, "memory_query_person", { personRef: pForget, purpose: "intro" });
+      assert.equal(r1.status, 200);
+      assert.equal(r1.body.ok, true);
+      const r1Cached = bridge.dispatchToolCall(token, "memory_query_person", { personRef: pForget, purpose: "intro" });
+      assert.equal(r1Cached.status, 200);
+      assert.equal(r1Cached.body.ok, true);
+
+      // 2) memory_query_by_date (hits 2027-03-15 logs)
+      const r2 = bridge.dispatchToolCall(token, "memory_query_by_date", {
+        timeSpec: { date: "2027-03-15" },
+        personRef: pOptOut,
+      });
+      assert.equal(r2.status, 200);
+      assert.equal(r2.body.ok, true);
+
+      // Also query pOptOut person so shownIds & previews reference pOptOut
+      const rOpt = bridge.dispatchToolCall(token, "memory_query_person", { personRef: pOptOut, purpose: "intro" });
+      assert.equal(rOpt.body.ok, true);
+
+      // 3) memory_query_event
+      const r3 = bridge.dispatchToolCall(token, "memory_query_event", { topicTerms: ["星际航行特训"] });
+      assert.equal(r3.status, 200);
+      assert.equal(r3.body.ok, true);
+
+      // 4) memory_query_evidence (on recalledLogId in otherRoom, queried from ownerDm!)
+      const r4 = bridge.dispatchToolCall(token, "memory_query_evidence", { logIds: [recalledLogId] });
+      assert.equal(r4.status, 200);
+      assert.equal(r4.body.ok, true);
+
+      // 5) Control query on pKeep (exceeds maxCalls=5 -> verify budget error trace, then run pKeep in fresh turn)
+      const rBudget = bridge.dispatchToolCall(token, "memory_query_person", { personRef: pKeep, purpose: "intro" });
+      assert.equal(rBudget.body.ok, false);
+      assert.equal(rBudget.body.reason, "turn_tool_budget_exceeded");
+
+      assert.equal(turn.getTraceRecords().length, 7);
+      assert.equal(collected.length, 7);
+      assert.equal(collected[0].meta.cacheHit, false);
+      assert.equal(collected[1].meta.cacheHit, true);
+      assert.equal(collected[1].meta.elapsedMs, 0);
+      assert.equal(collected[6].meta.ok, false);
+      assert.equal(collected[6].meta.reason, "turn_tool_budget_exceeded");
+    } finally {
+      turn.end();
+    }
+
+    // Separate clean control turn for pKeep + silent delivered:false verification
+    const keepToken = bridge.getOrCreateSessionToken(room);
+    const keepTraces = [];
+    const keepTurn = bridge.beginTurn({
+      chatKey: room,
+      botId: bot,
+      requesterId: pKeep,
+      requesterIds: [pKeep],
+      isOwner: false,
+      ownerQQ: owner,
+      nowMs: recallTs + 120_000,
+      onToolCallLog: (entry) => keepTraces.push(entry),
+    });
+    try {
+      const rk = bridge.dispatchToolCall(keepToken, "memory_query_evidence", {
+        logIds: [keepLogId],
+        memoryIds: [memKeep.id],
+      });
+      assert.equal(rk.body.ok, true);
+    } finally {
+      keepTurn.end();
+      await bridge.close();
+    }
+
+    // Commit traces to SQLite (keeping first 6 traces from ownerDm + control trace from room + legacy log)
+    for (const tr of collected.slice(0, 6)) {
+      assert.equal(mem.recordMemoryTrace({ ...tr, meta: { ...tr.meta, delivered: true } }), true);
+    }
+    assert.equal(
+      mem.recordMemoryTrace({ ...keepTraces[0], meta: { ...keepTraces[0].meta, delivered: false } }),
+      true,
+    );
+    mem.recordRecallLog({
+      whereKey: room,
+      query: "晨跑控制旧日志",
+      hits: [{ id: memKeep.id, content: "阿留每天早晨坚持慢跑五公里", _score: 0.91 }],
+      shownIds: [memKeep.id],
+    });
+
+    const initialLogs = mem.listRecallLogs(100);
+    assert.equal(initialLogs.length, 8);
+    const keepEntryBefore = initialLogs.find((l) => l.query.includes(`#${keepLogId}`));
+    assert.ok(keepEntryBefore);
+    assert.equal(keepEntryBefore.hits[0]._meta, true);
+    assert.equal(keepEntryBefore.hits[0].v, 5);
+    assert.equal(keepEntryBefore.hits[0].delivered, false);
+    assert.deepEqual(keepEntryBefore.shownIds, [memKeep.id]);
+
+    // (A) forgetPerson(pForget) -> wipes both initial + cacheHit traces of pForget
+    const fpRes = mem.forgetPerson(pForget, { ownerQQ: owner });
+    assert.equal(fpRes.ok, true);
+    assert.ok(mem.listRecallLogs(100).every((l) => !JSON.stringify(l).includes(pForget) && !JSON.stringify(l).includes("机械表")));
+    assert.equal(
+      db.prepare("SELECT COUNT(*) AS n FROM memory_recall_log WHERE bot_id=? AND (hits_json LIKE ? OR query LIKE ?)").get(bot, `%${pForget}%`, `%${pForget}%`).n,
+      0,
+    );
+
+    // (B) setNoMemoryUser(pOptOut, true) -> physically wipes pOptOut traces AND secondary read gate blocks any residual _meta row
+    assert.equal(mem.setNoMemoryUser(pOptOut, true).ok, true);
+    try {
+      assert.equal(
+        db.prepare("SELECT COUNT(*) AS n FROM memory_recall_log WHERE bot_id=? AND hits_json LIKE ?").get(bot, `%${pOptOut}%`).n,
+        0,
+      );
+      // Inject a synthetic _meta row with pOptOut in uids to prove listRecallLogs secondary gate also blocks it
+      mem.recordMemoryTrace({
+        whereKey: ownerDm,
+        query: "[layer2_cue] 阿隐线索测试",
+        shownIds: [memOptOut.id],
+        meta: { entryType: "layer2_cue", toolName: "layer2_cue", uids: [pOptOut] },
+        previews: [{ kind: "cue", uid: pOptOut, badge: "私聊线索", text: "古典吉他" }],
+      });
+      assert.ok(mem.listRecallLogs(100).every((l) => !JSON.stringify(l).includes(pOptOut)));
+      db.prepare("DELETE FROM memory_recall_log WHERE bot_id=? AND query LIKE '%阿隐线索测试%'").run(bot);
+    } finally {
+      mem.setNoMemoryUser(pOptOut, false);
+    }
+
+    // (C) forgetMemoriesByQuery("星际航行特训") -> wipes event trace (even via args/content/shownIds)
+    const fqRes = mem.forgetMemoriesByQuery("星际航行特训");
+    assert.equal(fqRes.ok, true);
+    assert.ok(mem.listRecallLogs(100).every((l) => !JSON.stringify(l).includes("星际航行特训") && !l.shownIds.includes(memEvt.id)));
+
+    // (D) Cross-room message recall (purgeChatLogMessages on otherRoom) wipes ownerDm evidence trace referencing recalledLogId!
+    const purgedCnt = mem.purgeChatLogMessages(otherRoom, ["msg-recalled-901"]);
+    assert.equal(purgedCnt, 1);
+    const remainingLogs = mem.listRecallLogs(100);
+    assert.ok(remainingLogs.every((l) => !JSON.stringify(l).includes(`#${recalledLogId}`) && !(l.hits[0]?.logIds || []).includes(recalledLogId)));
+
+    // Unrelated control v5 trace (pKeep) and legacy recall log are 100% preserved!
+    assert.equal(remainingLogs.length, 2);
+    assert.ok(remainingLogs.some((l) => l.hits[0]?._meta === true && l.shownIds.includes(memKeep.id) && l.hits[0].delivered === false));
+    assert.ok(remainingLogs.some((l) => l.query === "晨跑控制旧日志"));
+    assert.ok(memForget.id > 0);
+
+    // Verify [OTHER_GROUPS] runtime prompt injection is removed even when crossSessionEnabled=true in owner DM
+    saveConfig({ ...loadConfig(), crossSessionEnabled: true, allowedGroups: ["123456", "234567"] });
+    mem.recordBotGroupReply({ chatKey: room, messageId: "bot-grp-1", body: "大家明天记得带跑鞋", logId: keepLogId });
+    const promptBridge = await makeBridge(await import("../sidecars/gateway/lib/context-prompt.mjs"));
+    const ownerPrompt = await promptBridge(ownerDm, "最近群里都在聊什么慢跑跑鞋", owner, { isOwner: true, includePersona: false });
+    assert.doesNotMatch(ownerPrompt.text, /\[OTHER_GROUPS\]/);
+  });
+
   assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
 });

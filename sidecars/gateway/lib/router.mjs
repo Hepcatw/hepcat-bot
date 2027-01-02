@@ -1,6 +1,7 @@
 // Thinking-tier automatic router (Neon-bound) extracted from gateway.mjs.
 import {
   MODEL_PLACEHOLDER_MAP,
+  canonicalizeGeminiModelId,
   normalizeModelFamily,
   resolveModelId,
 } from "../../../shared/config.mjs";
@@ -41,7 +42,7 @@ export function createThinkingRouter(ctx) {
 
   function resolveChatModelId(cfg, chatKey) {
     const override = cfg?.chatModels && chatKey ? cfg.chatModels[chatKey] : "";
-    if (override && typeof override === "string") return override.trim();
+    if (override && typeof override === "string") return canonicalizeGeminiModelId(override);
     return resolveModelId(cfg);
   }
 

@@ -3,6 +3,7 @@ import os from "node:os";
 import {
   MODEL_PLACEHOLDER_MAP,
   VALID_THINKING_LEVELS,
+  canonicalizeGeminiModelId,
   isKnownModelFamily,
   isValidThinkingLevel,
   normalizeModelFamily,
@@ -224,7 +225,7 @@ export function createOwnerSlashCommandHandler(ctx) {
       }).format(new Date(Number(u.ts) || Date.now()));
       const lines = [
         `📊 本轮用量（${targetKey} · ${timeStr}）`,
-        `· 模型：${u.model || "未知"}${u.estimated ? "（估算）" : ""}`,
+        `· 模型：${canonicalizeGeminiModelId(u.model) || "未知"}${u.estimated ? "（估算）" : ""}`,
         `· 未命中输入：${fmtTok(inp)} | 缓存命中：${fmtTok(cread)}（${hitPct}%）`,
         `· 输出：${fmtTok(Number(u.output_tokens) || 0)} | 思考：${fmtTok(Number(u.thought_tokens) || 0)}`,
         `· 账面总计：${fmtTok(Number(u.total_tokens) || 0)} | 耗时：${((Number(u.duration_ms) || 0) / 1000).toFixed(1)}s`,
@@ -728,7 +729,7 @@ export function createOwnerSlashCommandHandler(ctx) {
         if (!second && isValidThinkingLevel(asLevelOnly)) {
           return { family: cfg.modelFamily || "gemini-helium", level: asLevelOnly, error: "" };
         }
-        // Allow combined "<family>-<level>" (e.g. "carbon-medium" / "gemini-4-neon-high")
+        // Allow combined "<family>-<level>" (e.g. "carbon-medium" / "gemini-neon-high")
         if (!second) {
           const m = first.match(/^(.+?)-(low|med|medium|high|x-?high)$/i);
           if (m && isKnownModelFamily(m[1])) {

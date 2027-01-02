@@ -195,19 +195,12 @@ test("Deployment security baseline: intentional passwordless LAN access works wh
   // Other IP still works cleanly
   assert.equal((await req("/api/tool", { method: "HEAD", headers: { host: "192.168.1.10:8091", authorization: "Bearer sec-token-9988" }, remoteAddress: "192.168.1.51" })).status, 204);
 
-  // 3) Startup scripts preserve LAN/loopback env-overridable defaults when root scripts exist
-  const rootStartPanel = path.join(REPO_ROOT, "start-panel.sh");
-  const rootStartAcp = path.join(REPO_ROOT, "start-acp.sh");
-  if (fs.existsSync(rootStartPanel) && fs.existsSync(rootStartAcp)) {
-    const startPanel = readRepo("start-panel.sh");
-    const startAcp = readRepo("start-acp.sh");
-    assert.match(startPanel, /HEPCAT_WEB_HOST="\$\{HEPCAT_WEB_HOST:-/);
-    assert.match(startPanel, /web-panel\.token/);
-    assert.match(startAcp, /HEPCAT_ACP_ADD_DIRS="\$\{HEPCAT_ACP_ADD_DIRS:-\/\}"/);
-  } else {
-    const mobileStartPanel = readRepo("mobile/start-panel.sh");
-    assert.match(mobileStartPanel, /HEPCAT_WEB_HOST="\$\{HEPCAT_WEB_HOST:-/);
-  }
+  // 3) Startup scripts preserve user's intentional LAN panel & owner "/" workflow (both env-overridable)
+  const startPanel = readRepo("start-panel.sh");
+  const startAcp = readRepo("start-acp.sh");
+  assert.match(startPanel, /HEPCAT_WEB_HOST="\$\{HEPCAT_WEB_HOST:-0\.0\.0\.0\}"/);
+  assert.match(startPanel, /web-panel\.token/);
+  assert.match(startAcp, /HEPCAT_ACP_ADD_DIRS="\$\{HEPCAT_ACP_ADD_DIRS:-\/\}"/);
 });
 
 test("guard-hook: allows v5 hepcat-memory readonly tools in restricted sessions, blocks newly sealed panel mutations in owner bridge, and protects credential filenames", () => {

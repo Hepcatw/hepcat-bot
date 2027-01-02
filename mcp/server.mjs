@@ -762,6 +762,12 @@ async function collectStatusSnapshot({ includeAvatars = true, includeObsoleteMem
         verifierLoaded: Boolean(mlHealth.verifierLoaded),
         rerankLoaded: Boolean(mlHealth.rerankLoaded),
         embedLoaded: Boolean(mlHealth.embedLoaded),
+        ...(Object.hasOwn(mlHealth, "debouncerLoaded") ? {
+          debouncerLoaded: Boolean(mlHealth.debouncerLoaded),
+          debouncerAvailable: Boolean(mlHealth.debouncerAvailable),
+          debouncerModel: String(mlHealth.debouncerModel || ""),
+          completeCalls: Number(mlHealth.stats?.completeCalls) || 0,
+        } : {}),
         rssMB: Number(mlHealth.rssMB) || 0,
         pid: Number(mlHealth.pid) || 0,
       },

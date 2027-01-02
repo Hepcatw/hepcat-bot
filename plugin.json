@@ -2,11 +2,11 @@
   "name": "hepcat-bot",
   "displayName": "Hepcat Bot",
   "version": "2.2.0",
-  "description": "Standalone QQ Bot gateway powered by Antigravity CLI (agy acp) with light/heavy dual-process isolation, 3-layer append-only ledger + objective person Wiki memory v2, decoupled background affinity with anti-abuse & anti-pollution guards, calibrated media-bypass, dynamic thinking tiers, ONNX-gated smart chime-in, Web UI, and OneBot v11 / SnowLuma.",
+  "description": "Standalone QQ Bot gateway powered by Antigravity CLI (agy acp) with Memory v5 on-demand FTS5 retrieval tools, compiled person Wiki, 6-tier retention, cloud fact auditor, vectorless weekly audit, visual retrieval trace logs, light/heavy dual-process isolation, smart debounce, Web UI, and OneBot v11.",
   "logo": "assets/logo.png",
   "suggestedPrompts": [
-    "Open the Hepcat Bot control panel to check status, Token usage, memories, and profiles",
-    "Configure model aliases, owner auto thinking-tier router, and group whitelist settings",
-    "Manage personas, stolen stickers, weather city, or review weekly memory audit behavior"
+    "Open the Hepcat Bot control panel to check status, Token usage, Memory v5 retrieval logs, and Persona Wall",
+    "Configure Gemini / Claude models, owner auto thinking-tier router, and group whitelist settings",
+    "Manage personas, stolen stickers, or trigger memory distillation and person Wiki compilation"
   ]
 }

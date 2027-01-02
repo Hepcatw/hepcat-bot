@@ -32,16 +32,12 @@ import {
   getNoMemoryUserSet,
   getRecallRevision,getAppMeta,isCurrentFact,
   getRecentChatLog,
-  getRecentGroupLogsForCrossSession,
   getPromptProfile,
   isSelfMemoryCandidate,
-  listRecentBotGroupReplies,
   listRelations,
   searchMemoriesHybrid,
 } from "../../../shared/memory.mjs";
 import {
-  buildCrossSessionBackdrop,
-  selectCrossGroupReplies,
   showBirthday,
   stripLeadingMemoryTs, memoryPreview, hasSensitiveSecret,
   singleRecallTerm,
@@ -1569,39 +1565,6 @@ export function createContextPromptBuilder(ctx) {
       semanticIds: semanticHits.filter(id=>displayed.has(id)),
       assocHits: hits.filter(m=>m.assocHop && m.assocOf).map(m=>({via:m.assocOf,id:m.id})),
     } : null;
-
-    // Owner DM only: cross-session group digest + bot group-reply ledger (super-agent)
-    if (!optedOut && isOwner && targetType === "private" && currentCfg.crossSessionEnabled !== false) {
-      try {
-        const crossHours = Math.max(1, Math.min(72, Number(currentCfg.crossSessionMaxHours) || 24));
-        const groupRows = getRecentGroupLogsForCrossSession({
-          allowedGroups: currentCfg.allowedGroups || [],
-          allowAllGroups: Boolean(currentCfg.allowAllGroups),
-          maxGroups: 8,
-          perGroup: 24,
-          maxAgeHours: crossHours,
-        }).filter((r) => !isBlockedUser(String(r.sender_id || "")) && !checkInboundSafety(r.text).blocked);
-        const digest = buildCrossSessionBackdrop(groupRows, queryText, {
-          selfId: getSelfId(),
-          limit: 12,
-          maxChars: Number(currentCfg.crossSessionMaxChars) || 400,
-        });
-        const allowedSet = new Set((currentCfg.allowedGroups || []).map((g) => String(g).trim()));
-        const botRepliesRaw = listRecentBotGroupReplies({ hours: crossHours, limit: 60 }).filter((r) => {
-          const gid = String(r.chat_key || "").slice(6);
-          return Boolean(currentCfg.allowAllGroups) || allowedSet.has(gid);
-        });
-        const replyHits = selectCrossGroupReplies(botRepliesRaw, queryText, 3);
-        const parts = [];
-        if (digest.text) parts.push(digest.text);
-        if (replyHits.length > 0) {
-          parts.push(`我最近在群里说过: ${replyHits.map((r) => `[群${String(r.chat_key).slice(6)}] ${truncateText(r.body, 72)}`).join(" | ")}`);
-        }
-        if (parts.length > 0) {
-          pushExtraDedup("other_groups", `[OTHER_GROUPS] ${parts.join(" ; ")}`);
-        }
-      } catch {}
-    }
 
     const pendingReplyAnchor = targetType === "group" && recallAllowed && groupPlan?.anchorCandidate && !versionStale()
       ? {

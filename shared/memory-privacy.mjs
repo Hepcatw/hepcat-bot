@@ -74,7 +74,8 @@ function matchingLogs(db, condition, args, keywords, botId = "") {
 }
 
 function maskLogs(db, rows, keys, confirmed = "") {
-  if (!rows.length) return;
+  const maskedIds = new Set();
+  if (!rows.length) return maskedIds;
   // 1 = normal, 0 = fully excluded, 2 = retain only an already superseded
   // appointment in the episode ledger. The raw message never goes back to
   // replay or distillation. An explicit forget always transitions 2 to 0.
@@ -92,6 +93,7 @@ function maskLogs(db, rows, keys, confirmed = "") {
       AND is_bot=0 AND sender_id<>'bot' AND sender_id<>?),9223372036854775807)`);
   const digest = db.prepare("DELETE FROM bot_group_replies WHERE bot_id=? AND chat_key=? AND ((message_id<>'' AND message_id=?) OR body=?)");
   const hideRow = r => {
+    if (Number(r.id) > 0) maskedIds.add(Number(r.id));
     const keepEpisode = revised && revised.get(r.id,confirmed,confirmed);
     hide.run(keepEpisode ? 2 : 0, r.id);
     if (r.chat_key.startsWith("group:")) digest.run(r.bot_id || "", r.chat_key, r.message_id || "", r.text);
@@ -122,6 +124,7 @@ function maskLogs(db, rows, keys, confirmed = "") {
       });
     } catch {}
   }
+  return maskedIds;
 }
 
 // Retire the affected group sessions if a human binding changes. Leave
@@ -301,7 +304,7 @@ export function expireFacts(db, rows) {
 
 // These cleanups run only on an explicit forget/correction. Changing
 // permissions never invokes them. Trace both displayed and unshown hits.
-function clearRecallEvidence(db, { ids = new Set(), query = "", uid = "", related = new Set(), botId = "" }) {
+export function clearRecallEvidence(db, { ids = new Set(), logIds = new Set(), query = "", uid = "", related = new Set(), botId = "" } = {}) {
   const bot = String(botId || "").trim();
   const del = db.prepare("DELETE FROM memory_recall_log WHERE id=?");
   const array = raw => {
@@ -314,12 +317,24 @@ function clearRecallEvidence(db, { ids = new Set(), query = "", uid = "", relate
     : db.prepare("SELECT * FROM memory_recall_log").all();
   for (const row of rows) {
     const hits = array(row.hits_json);
-    const linked = array(row.shown_ids_json).some(id=>ids.has(Number(id)))
-      || hits.some(h=>ids.has(Number(h?.id)) || ids.has(Number(h?.via)));
-    const active = !uid || scopePeer(row.where_key)===uid || related.has(row.where_key);
+    const linked = Boolean(ids?.size && (
+      array(row.shown_ids_json).some(id=>ids.has(Number(id)))
+      || hits.some(h=>ids.has(Number(h?.id)) || ids.has(Number(h?.via)))
+    ));
+    const uidInHits = Boolean(uid && hits.some(h =>
+      String(h?.uid || "") === uid || (Array.isArray(h?.uids) && h.uids.includes(uid))
+    ));
+    const uidMatched = Boolean(!query && uidInHits);
+    const logMatched = Boolean(logIds?.size && hits.some(h =>
+      logIds.has(Number(h?.logId)) || (Array.isArray(h?.logIds) && h.logIds.some(lid => logIds.has(Number(lid))))
+    ));
+    const active = !uid || scopePeer(row.where_key)===uid || related.has(row.where_key) || uidInHits;
     const literal = value => query ? matchesMemoryKeyword(value,query)
       : Boolean(uid && String(value || "").match(/\d{5,15}/g)?.includes(uid));
-    if (linked || ((active || !query) && (literal(row.query) || hits.some(h=>literal(h?.text || h?.content)))))
+    const hitLiteral = h => literal(h?.text || h?.content)
+      || literal(h?.sub)
+      || (h?._meta && h?.args ? literal(JSON.stringify(h.args)) : false);
+    if (linked || uidMatched || logMatched || ((active || !query) && (literal(row.query) || hits.some(hitLiteral))))
       count += del.run(row.id).changes;
   }
   return count;
@@ -394,6 +409,7 @@ export function invalidateFact(db, row, { mask = true, query = "", confirmed = "
   }
   const needles = [query, stripLeadingMemoryTs(row.content), row.quote].filter(x => x && x.length >= 2);
   if (uid) clearProfileEvidence(db, uid, needles, true, false, rowBot);
+  let maskedLogIds = new Set();
   if (mask && needles.length) {
     // A group correction must never hide a coincidentally identical DM.
     // Identical text by someone else in the same group is independent evidence.
@@ -402,7 +418,7 @@ export function invalidateFact(db, row, { mask = true, query = "", confirmed = "
       ? matchingLogs(db, "chat_key=? AND sender_id=?", [scope, speaker], needles, rowBot)
       : matchingLogs(db, "chat_key=?", [scope], needles, rowBot);
     if (rows.length) forgetMimicEvidence(db,{logIds:rows.map(r=>r.id)});
-    maskLogs(db, rows, keys, confirmed);
+    maskedLogIds = maskLogs(db, rows, keys, confirmed);
   }
   // Old evidence can also appear as a relation (for example "小桥 住在 西城").
   if (needles.length) {
@@ -424,7 +440,7 @@ export function invalidateFact(db, row, { mask = true, query = "", confirmed = "
     }
   }
   db.prepare("DELETE FROM memory_assoc WHERE from_id=? OR to_id=?").run(row.id,row.id);
-  clearRecallEvidence(db,{ids:new Set([row.id]),botId:rowBot});
+  clearRecallEvidence(db,{ids:new Set([row.id]),logIds:maskedLogIds,botId:rowBot});
   clearDerivedContext(db, keys, rowBot);
 }
 
@@ -453,7 +469,8 @@ export function forgetKeywordEvidence(db, query, uid, linkedKeys = [], ids = new
   }
   const senders = new Set(matches.filter(r => !r.is_bot && r.sender_id !== r.bot_id).map(r => r.sender_id));
   let cards = forgetMimicEvidence(db,{userId:uid,query,logIds:matches.map(r=>r.id)});
-  maskLogs(db, matches, keys);
+  const maskedLogIds = maskLogs(db, matches, keys);
+  for (const r of matches) if (Number(r.id) > 0) maskedLogIds.add(Number(r.id));
   const users = uid ? [uid] : (bot
     ? db.prepare("SELECT user_id FROM user_profiles WHERE bot_id=?").all(bot).map(p => p.user_id)
     : db.prepare("SELECT DISTINCT user_id FROM user_profiles").all().map(p => p.user_id));
@@ -496,7 +513,7 @@ export function forgetKeywordEvidence(db, query, uid, linkedKeys = [], ids = new
   }
 
   clearReplyEvidence(db,keys,r=>(!uid || keys.has(r.chat_key)) && matchesMemoryKeyword(r.body,query), bot);
-  const recall = clearRecallEvidence(db,{ids,query,uid,related:keys,botId:bot});
+  const recall = clearRecallEvidence(db,{ids,logIds:maskedLogIds,query,uid,related:keys,botId:bot});
   clearDerivedContext(db, keys, bot);
   return { logs:matches.length, cards, relations:count, recall, affectedChats:keys.size };
 }
@@ -512,7 +529,8 @@ export function archivePerson(db, uid, { keepIdentity = false, botId = "" } = {}
     : db.prepare(`SELECT * FROM chat_log WHERE memory_visible<>0 AND
       (sender_id=? OR chat_key IN (?,?))`).all(uid,direct,work);
   forgetMimicEvidence(db,{userId:uid,logIds:rows.map(r=>r.id)});
-  maskLogs(db,rows,keys);
+  const maskedLogIds = maskLogs(db,rows,keys);
+  for (const r of rows) if (Number(r.id) > 0) maskedLogIds.add(Number(r.id));
   const victims = bot
     ? db.prepare(`SELECT id,scope,about_qq,bot_id FROM memories
       WHERE bot_id=? AND (about_qq=? OR speaker_qq=? OR scope IN (?,?,?))`).all(bot,uid,uid,"user:"+uid,direct,work)
@@ -555,7 +573,7 @@ export function archivePerson(db, uid, { keepIdentity = false, botId = "" } = {}
     keys.add("private:" + id);
     keys.add("private:" + id + ":work");
   }
-  clearRecallEvidence(db,{ids,uid,botId:bot});
+  clearRecallEvidence(db,{ids,logIds:maskedLogIds,uid,botId:bot});
   const relations = bot
     ? db.prepare("SELECT * FROM memory_relations WHERE bot_id=? AND obsolete=0").all(bot)
     : db.prepare("SELECT * FROM memory_relations WHERE obsolete=0").all();

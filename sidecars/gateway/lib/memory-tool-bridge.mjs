@@ -1,10 +1,12 @@
 import http from "node:http";
 import crypto from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { getDb, getActiveBotId, getRecallRevision } from "../../../shared/memory.mjs";
 import { memoryUserAllowed, refreshMemoryAccess } from "../../../shared/memory-access.mjs";
 import { isBlockedUser } from "../../../shared/safety-guard.mjs";
 import { MEMORY_READONLY_TOOL_NAMES } from "../../../shared/memory-tool-schemas.mjs";
 import {
+  MAX_TOOL_RESPONSE_BYTES,
   queryPerson,
   queryByDate,
   queryEvent,
@@ -90,6 +92,323 @@ function stableJson(value) {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
   const keys = Object.keys(value).sort();
   return `{${keys.map(k => `${JSON.stringify(k)}:${stableJson(value[k])}`).join(",")}}`;
+}
+
+const QQ_TRACE_RE = /^[1-9]\d{4,14}$/;
+
+function sanitizeTraceArgs(val, depth = 0) {
+  if (depth > 3 || val === null || val === undefined) return undefined;
+  if (typeof val === "string") return val.replace(/\s+/g, " ").trim().slice(0, 120);
+  if (typeof val === "number" || typeof val === "boolean") return val;
+  if (Array.isArray(val)) {
+    return val.slice(0, 20).map((item) => sanitizeTraceArgs(item, depth + 1)).filter((v) => v !== undefined);
+  }
+  if (typeof val === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(val)) {
+      const clean = sanitizeTraceArgs(v, depth + 1);
+      if (clean !== undefined) out[k] = clean;
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function formatTimeSpecSummary(ts) {
+  if (!ts || typeof ts !== "object") return "";
+  if (ts.date) return `${ts.date}${ts.dayPart ? ` (${ts.dayPart})` : ""}`;
+  if (ts.year && ts.month && ts.day) {
+    return `${ts.year}-${String(ts.month).padStart(2, "0")}-${String(ts.day).padStart(2, "0")}${ts.dayPart ? ` (${ts.dayPart})` : ""}`;
+  }
+  if (ts.unit !== undefined) {
+    const off = Number(ts.offset) || 0;
+    const anchor = ts.reference === "anchor_date" && ts.anchorDate?.year
+      ? `${ts.anchorDate.year}-${String(ts.anchorDate.month || 1).padStart(2, "0")}-${String(ts.anchorDate.day || 1).padStart(2, "0")} `
+      : "";
+    return `${anchor}${ts.unit}${off >= 0 ? `+${off}` : off}${ts.weekday ? ` w${ts.weekday}` : ""}${ts.dayPart ? ` (${ts.dayPart})` : ""}`;
+  }
+  if (ts.startMs || ts.endMs) return `${ts.startMs || 0}~${ts.endMs || 0}`;
+  return "";
+}
+
+function formatToolTraceQuery(toolName, args = {}) {
+  if (toolName === "memory_query_person") {
+    const ref = String(args.personRef ?? "").trim();
+    const purpose = String(args.purpose || "intro").trim();
+    const facets = Array.isArray(args.facets)
+      ? args.facets.map((s) => String(s || "").trim()).filter(Boolean).join(",")
+      : String(args.facets || "").trim();
+    return `[memory_query_person] ${[ref || "(未指定)", purpose, facets].filter(Boolean).join(" · ")}`.slice(0, 160);
+  }
+  if (toolName === "memory_query_by_date") {
+    const tLabel = formatTimeSpecSummary(args.timeSpec);
+    const pref = String(args.personRef || "").trim();
+    return `[memory_query_by_date] ${[tLabel || "(时间未指定)", pref].filter(Boolean).join(" · ")}`.slice(0, 160);
+  }
+  if (toolName === "memory_query_event") {
+    const rawTerms = Array.isArray(args.topicTerms) ? args.topicTerms : (args.topicTerms ? [args.topicTerms] : []);
+    const terms = rawTerms.map((s) => String(s || "").trim()).filter(Boolean).join(" ");
+    const pref = String(args.personRef || "").trim();
+    return `[memory_query_event] ${[terms, pref].filter(Boolean).join(" · ") || "(全部事件)"}`.slice(0, 160);
+  }
+  if (toolName === "memory_query_evidence") {
+    const lids = (Array.isArray(args.logIds) ? args.logIds : []).map(Number).filter((n) => Number.isInteger(n) && n > 0).map((n) => `#${n}`);
+    const mids = (Array.isArray(args.memoryIds) ? args.memoryIds : []).map(Number).filter((n) => Number.isInteger(n) && n > 0).map((n) => `#${n}`);
+    const detail = lids.length && mids.length
+      ? `原话${lids.join(",")} · 记忆${mids.join(",")}`
+      : (lids.length ? lids.join(",") : (mids.length ? `记忆${mids.join(",")}` : "(空)"));
+    return `[memory_query_evidence] ${detail}`.slice(0, 160);
+  }
+  return `[${toolName}]`.slice(0, 160);
+}
+
+function buildToolTraceEntry({
+  turn,
+  db,
+  toolName,
+  args,
+  result,
+  elapsedMs = 0,
+  cacheHit = false,
+  responseBytes = 0,
+}) {
+  const ok = result?.ok !== false;
+  const reason = ok ? "" : String(result?.reason || "");
+  const wikiCardText = ok ? String(result?.wikiCard || result?.person?.wikiCard || "").trim() : "";
+  const counts = {
+    wiki: wikiCardText ? 1 : 0,
+    memories: ok && Array.isArray(result?.memories) ? result.memories.length : 0,
+    logs: ok
+      ? (Array.isArray(result?.recentMessages) ? result.recentMessages.length : 0)
+        + (Array.isArray(result?.timeline) ? result.timeline.length : 0)
+        + (Array.isArray(result?.logs) ? result.logs.length : 0)
+      : 0,
+    episodes: ok && Array.isArray(result?.episodes) ? result.episodes.length : 0,
+    relations: ok && Array.isArray(result?.relations) ? result.relations.length : 0,
+    candidates: ok && Array.isArray(result?.candidates) ? result.candidates.length : 0,
+  };
+
+  const shownIdSet = new Set();
+  const addShownId = (v) => {
+    const n = Number(v);
+    if (Number.isInteger(n) && n > 0) shownIdSet.add(n);
+  };
+  if (Array.isArray(args?.memoryIds)) {
+    for (const mid of args.memoryIds) addShownId(mid);
+  }
+  if (ok) {
+    if (Array.isArray(result?.memories)) {
+      for (const m of result.memories) addShownId(m?.id);
+    }
+    for (const srcArr of [result?.wikiSourceIds, result?.person?.wikiSourceIds]) {
+      if (Array.isArray(srcArr)) {
+        for (const sid of srcArr) addShownId(typeof sid === "object" ? sid?.id : sid);
+      }
+    }
+    if (wikiCardText && db && turn.botId && result?.person?.userId) {
+      try {
+        const pRow = db.prepare("SELECT wiki_sources_json FROM user_profiles WHERE bot_id=? AND user_id=?").get(turn.botId, String(result.person.userId));
+        const parsed = pRow?.wiki_sources_json ? JSON.parse(pRow.wiki_sources_json) : [];
+        if (Array.isArray(parsed)) {
+          for (const s of parsed) addShownId(typeof s === "object" ? s?.id : s);
+        }
+      } catch {}
+    }
+  }
+
+  const disclosures = extractToolDisclosures(ok ? result : null, turn.chatKey);
+  const uidSet = new Set();
+  const addUid = (v) => {
+    const s = String(v ?? "").trim();
+    if (s && s !== "bot" && s !== turn.botId) uidSet.add(s);
+  };
+  addUid(turn.requesterId);
+  for (const rid of turn.requesterIds || []) addUid(rid);
+  for (const uid of disclosures.userIds) addUid(uid);
+  const argPref = String(args?.personRef || "").trim();
+  if (QQ_TRACE_RE.test(argPref)) addUid(argPref);
+  if (ok && Array.isArray(result?.relations) && result.relations.length > 0 && db && turn.botId) {
+    try {
+      const relStmt = db.prepare("SELECT subj_qq, obj_qq, speaker_qq FROM memory_relations WHERE bot_id=? AND id=?");
+      for (const rel of result.relations) {
+        if (Number(rel?.id) > 0) {
+          const rr = relStmt.get(turn.botId, Number(rel.id));
+          if (rr) {
+            addUid(rr.subj_qq);
+            addUid(rr.obj_qq);
+            addUid(rr.speaker_qq);
+          }
+        }
+      }
+    } catch {}
+  }
+
+  const logIdSet = new Set();
+  const addLogId = (v) => {
+    const n = Number(v);
+    if (Number.isInteger(n) && n > 0) logIdSet.add(n);
+  };
+  if (Array.isArray(args?.logIds)) {
+    for (const lid of args.logIds) addLogId(lid);
+  }
+  if (ok) {
+    for (const arr of [result?.recentMessages, result?.timeline, result?.logs]) {
+      if (!Array.isArray(arr)) continue;
+      for (const l of arr) {
+        addLogId(l?.id);
+        if (Array.isArray(l?.surroundingContext)) {
+          for (const sc of l.surroundingContext) addLogId(sc?.id);
+        }
+      }
+    }
+    if (Array.isArray(result?.episodes)) {
+      for (const ep of result.episodes) addLogId(ep?.logId ?? ep?.log_id);
+    }
+  }
+
+  const scopeSet = new Set([turn.chatKey, ...disclosures.scopes].map((s) => String(s || "").trim()).filter(Boolean));
+
+  const previews = [];
+  const pushPreview = (item) => {
+    if (previews.length >= 10) return;
+    if (!item || !item.text) return;
+    previews.push(item);
+  };
+
+  if (ok) {
+    const pUid = String(result?.person?.userId || "").trim();
+    const pName = String(result?.person?.displayName || result?.person?.nickname || pUid || "").trim();
+    // 1. 人物Wiki
+    if (wikiCardText) {
+      pushPreview({
+        kind: "wiki",
+        ...(pUid ? { uid: pUid } : {}),
+        badge: "人物Wiki",
+        text: wikiCardText.replace(/\s+/g, " ").trim().slice(0, 140),
+        sub: [pName, result?.wikiUpdatedAtIso].filter(Boolean).join(" · ").slice(0, 80),
+      });
+    } else if (result?.purpose === "identity" && result?.person) {
+      pushPreview({
+        kind: "person",
+        ...(pUid ? { uid: pUid } : {}),
+        badge: "人物档案",
+        text: `${pName}${pUid && pName !== pUid ? ` (${pUid})` : ""}`.slice(0, 140),
+        sub: [result.person.relationship, result.person.alias].filter(Boolean).join(" · ").slice(0, 80),
+      });
+    }
+    // 2. 候选人物
+    if (Array.isArray(result?.candidates)) {
+      for (const c of result.candidates) {
+        if (previews.length >= 10) break;
+        const cuid = String(c?.userId || "").trim();
+        pushPreview({
+          kind: "candidate",
+          ...(cuid ? { uid: cuid } : {}),
+          badge: "候选人物",
+          text: `${c?.displayName || c?.nickname || cuid}${cuid ? ` (${cuid})` : ""}`.slice(0, 140),
+          sub: [c?.roomName && `群名:${c.roomName}`, c?.nickname && `昵称:${c.nickname}`].filter(Boolean).join(" · ").slice(0, 80),
+        });
+      }
+    }
+    // 3. 长期记忆
+    if (Array.isArray(result?.memories)) {
+      for (const m of result.memories) {
+        if (previews.length >= 10) break;
+        const mid = Number(m?.id) || 0;
+        const mUid = String(m?.aboutQQ || pUid || "").trim();
+        pushPreview({
+          kind: "memory",
+          ...(mid > 0 ? { id: mid } : {}),
+          ...(mUid ? { uid: mUid } : {}),
+          badge: mid > 0 ? `记忆#${mid}` : "记忆",
+          text: String(m?.content || m?.text || "").replace(/\s+/g, " ").trim().slice(0, 140),
+          sub: [m?.aboutName, m?.scope, m?.saidAtIso || m?.validUntil].filter(Boolean).join(" · ").slice(0, 80),
+        });
+      }
+    }
+    // 4. 人物关系
+    if (Array.isArray(result?.relations)) {
+      for (const r of result.relations) {
+        if (previews.length >= 10) break;
+        pushPreview({
+          kind: "relation",
+          ...(pUid ? { uid: pUid } : {}),
+          badge: "关系",
+          text: String(r?.text || "").replace(/\s+/g, " ").trim().slice(0, 140),
+          sub: String(r?.quote ? `依据: ${r.quote}` : "").slice(0, 80),
+        });
+      }
+    }
+    // 5. 近期动态
+    if (Array.isArray(result?.episodes)) {
+      for (const ep of result.episodes) {
+        if (previews.length >= 10) break;
+        const epLid = Number(ep?.logId ?? ep?.log_id) || 0;
+        const epUid = String(ep?.speaker || "").trim();
+        pushPreview({
+          kind: "episode",
+          ...(epLid > 0 ? { logId: epLid } : {}),
+          ...(epUid ? { uid: epUid } : {}),
+          badge: "动态",
+          text: `${ep?.slot ? `${ep.slot}: ` : ""}${ep?.value || ""}`.replace(/\s+/g, " ").trim().slice(0, 140),
+          sub: [ep?.atIso, epLid > 0 ? `原话#${epLid}` : ""].filter(Boolean).join(" · ").slice(0, 80),
+        });
+      }
+    }
+    // 6. 原始聊天记录
+    for (const arr of [result?.recentMessages, result?.timeline, result?.logs]) {
+      if (!Array.isArray(arr)) continue;
+      for (const l of arr) {
+        if (previews.length >= 10) break;
+        const lid = Number(l?.id) || 0;
+        const rawSenderId = String(l?.senderId || pUid || "").trim();
+        const lUid = rawSenderId && rawSenderId !== "bot" && rawSenderId !== turn.botId ? rawSenderId : "";
+        const sender = String(l?.senderName || pName || l?.senderId || "").trim();
+        const bodyText = String(l?.text || "").replace(/\s+/g, " ").trim();
+        if (!bodyText) continue;
+        pushPreview({
+          kind: "log",
+          ...(lid > 0 ? { logId: lid } : {}),
+          ...(lUid ? { uid: lUid } : {}),
+          badge: lid > 0 ? `原话#${lid}` : "原话",
+          text: `${sender ? `${sender}: ` : ""}${bodyText}`.slice(0, 140),
+          sub: [l?.chatKey, l?.saidAtIso || l?.atIso].filter(Boolean).join(" · ").slice(0, 80),
+        });
+      }
+    }
+  }
+
+  turn.traceSeq += 1;
+  const query = formatToolTraceQuery(toolName, args);
+  const safeArgs = sanitizeTraceArgs(args) || {};
+  return {
+    whereKey: turn.chatKey,
+    query,
+    at: Date.now(),
+    shownIds: [...shownIdSet],
+    previews,
+    meta: {
+      entryType: "tool",
+      toolName,
+      turnId: turn.turnId,
+      seq: turn.traceSeq,
+      args: safeArgs,
+      ok,
+      reason,
+      elapsedMs: Math.max(0, Math.round(Number(elapsedMs) || 0)),
+      responseBytes: Math.max(0, Math.round(Number(responseBytes) || 0)),
+      maxBytes: MAX_TOOL_RESPONSE_BYTES,
+      budgetTrimmed: Boolean(result?.budgetTrimmed || result?.coverage?.budgetTrimmed),
+      cacheHit: Boolean(cacheHit),
+      ftsDegraded: Boolean(result?.degraded || result?.ftsAvailable === false),
+      delivered: true,
+      counts,
+      uids: [...uidSet],
+      logIds: [...logIdSet],
+      scopes: [...scopeSet],
+      summaryText: query,
+    },
+  };
 }
 
 /**
@@ -206,6 +525,15 @@ export function createMemoryToolBridge({ log = () => {}, onToolDisclosure: bridg
     }
   }
 
+  function recordToolCallTrace(turn, db, params) {
+    const entry = buildToolTraceEntry({ turn, db, ...params });
+    turn.traceRecords.push(entry);
+    if (typeof turn.onToolCallLog === "function") {
+      try { turn.onToolCallLog(entry); } catch {}
+    }
+    return entry;
+  }
+
   function beginTurn({
     chatKey,
     sessionKey = "",
@@ -221,6 +549,7 @@ export function createMemoryToolBridge({ log = () => {}, onToolDisclosure: bridg
     nowMs = Date.now(),
     isAborted = () => false,
     onToolDisclosure = null,
+    onToolCallLog = null,
   }) {
     const key = String(chatKey || "").trim();
     const cleanBot = String(botId || "").trim();
@@ -251,6 +580,9 @@ export function createMemoryToolBridge({ log = () => {}, onToolDisclosure: bridg
       initialRevision,
       isAborted,
       onToolDisclosure: typeof onToolDisclosure === "function" ? onToolDisclosure : null,
+      onToolCallLog: typeof onToolCallLog === "function" ? onToolCallLog : null,
+      traceSeq: 0,
+      traceRecords: [],
       startedAt: Date.now(),
       nowMs: fixedNow,
       expiresAt: Date.now() + Math.max(10_000, Number(ttlMs) || 600_000),
@@ -263,6 +595,8 @@ export function createMemoryToolBridge({ log = () => {}, onToolDisclosure: bridg
     activeTurns.set(key, record);
     return {
       turnId,
+      getTraceRecords: () => [...record.traceRecords],
+      clearTraceRecords: () => { record.traceRecords.length = 0; },
       end: () => {
         const cur = activeTurns.get(key);
         if (cur && cur.turnId === turnId) {
@@ -323,14 +657,20 @@ export function createMemoryToolBridge({ log = () => {}, onToolDisclosure: bridg
     stats.requestCount += 1;
     if (turn.requestCount > turn.maxRequests) {
       stats.budgetBlocked += 1;
-      return {
-        status: 200,
-        body: {
-          ok: false,
-          reason: "turn_request_budget_exceeded",
-          hint: "Total memory tool request limit reached for this turn; answer concisely using evidence already gathered.",
-        },
+      const body = {
+        ok: false,
+        reason: "turn_request_budget_exceeded",
+        hint: "Total memory tool request limit reached for this turn; answer concisely using evidence already gathered.",
       };
+      recordToolCallTrace(turn, db, {
+        toolName,
+        args,
+        result: body,
+        elapsedMs: 0,
+        cacheHit: false,
+        responseBytes: Buffer.byteLength(JSON.stringify(body), "utf8"),
+      });
+      return { status: 200, body };
     }
 
     const cacheKey = `${toolName}:${stableJson(args)}`;
@@ -339,31 +679,51 @@ export function createMemoryToolBridge({ log = () => {}, onToolDisclosure: bridg
       cached.hits += 1;
       if (cached.hits > MAX_DUPLICATE_REPEATS_PER_TURN) {
         stats.duplicateBlocked += 1;
-        return {
-          status: 200,
-          body: {
-            ok: false,
-            reason: "duplicate_tool_call_limit",
-            hint: "Already returned identical result in this turn; synthesize your answer from the prior result or adjust query parameters.",
-          },
+        const body = {
+          ok: false,
+          reason: "duplicate_tool_call_limit",
+          hint: "Already returned identical result in this turn; synthesize your answer from the prior result or adjust query parameters.",
         };
+        recordToolCallTrace(turn, db, {
+          toolName,
+          args,
+          result: body,
+          elapsedMs: 0,
+          cacheHit: false,
+          responseBytes: Buffer.byteLength(JSON.stringify(body), "utf8"),
+        });
+        return { status: 200, body };
       }
       stats.cacheHitCount += 1;
       stats.deduplicated += 1;
       notifyDisclosure(turn, toolName, cached.result);
+      recordToolCallTrace(turn, db, {
+        toolName,
+        args,
+        result: cached.result,
+        elapsedMs: 0,
+        cacheHit: true,
+        responseBytes: cached.bytes ?? Buffer.byteLength(JSON.stringify(cached.result), "utf8"),
+      });
       return { status: 200, body: cached.result };
     }
 
     if (turn.executionCount >= turn.maxCalls) {
       stats.budgetBlocked += 1;
-      return {
-        status: 200,
-        body: {
-          ok: false,
-          reason: "turn_tool_budget_exceeded",
-          hint: "Memory tool call budget reached for this turn; answer concisely using evidence already gathered.",
-        },
+      const body = {
+        ok: false,
+        reason: "turn_tool_budget_exceeded",
+        hint: "Memory tool call budget reached for this turn; answer concisely using evidence already gathered.",
       };
+      recordToolCallTrace(turn, db, {
+        toolName,
+        args,
+        result: body,
+        elapsedMs: 0,
+        cacheHit: false,
+        responseBytes: Buffer.byteLength(JSON.stringify(body), "utf8"),
+      });
+      return { status: 200, body };
     }
 
     const ctx = {
@@ -384,6 +744,7 @@ export function createMemoryToolBridge({ log = () => {}, onToolDisclosure: bridg
     stats.totalCalls += 1;
     if (Object.hasOwn(stats.byTool, toolName)) stats.byTool[toolName] += 1;
 
+    const t0 = performance.now();
     try {
       let result;
       if (toolName === "memory_query_person") result = queryPerson(ctx, args);
@@ -391,6 +752,7 @@ export function createMemoryToolBridge({ log = () => {}, onToolDisclosure: bridg
       else if (toolName === "memory_query_event") result = queryEvent(ctx, args);
       else if (toolName === "memory_query_evidence") result = queryEvidence(ctx, args);
       else result = { ok: false, reason: "unknown_tool" };
+      const elapsedMs = Math.max(0, Math.round(performance.now() - t0));
       const bytes = Buffer.byteLength(JSON.stringify(result), "utf8");
       stats.totalResponseBytes += bytes;
       if (bytes > stats.maxResponseBytes) stats.maxResponseBytes = bytes;
@@ -399,14 +761,36 @@ export function createMemoryToolBridge({ log = () => {}, onToolDisclosure: bridg
       if (result?.ok === false) {
         stats.errorCount += 1;
       } else if (cacheable) {
-        turn.cache.set(cacheKey, { result, hits: 1 });
+        turn.cache.set(cacheKey, { result, hits: 1, bytes });
+      }
+      if (result?.reason !== "turn_stale" && !isRevisionStale()) {
+        recordToolCallTrace(turn, db, {
+          toolName,
+          args,
+          result,
+          elapsedMs,
+          cacheHit: false,
+          responseBytes: bytes,
+        });
       }
       notifyDisclosure(turn, toolName, result);
       return { status: 200, body: result };
     } catch (err) {
+      const elapsedMs = Math.max(0, Math.round(performance.now() - t0));
       stats.errorCount += 1;
       log("[memory-tool-bridge] tool error:", toolName, err?.message || String(err));
-      return { status: 500, body: { ok: false, reason: "query_error" } };
+      const body = { ok: false, reason: "query_error" };
+      if (!isRevisionStale()) {
+        recordToolCallTrace(turn, db, {
+          toolName,
+          args,
+          result: body,
+          elapsedMs,
+          cacheHit: false,
+          responseBytes: Buffer.byteLength(JSON.stringify(body), "utf8"),
+        });
+      }
+      return { status: 500, body };
     }
   }
 

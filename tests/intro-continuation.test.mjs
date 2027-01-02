@@ -240,7 +240,7 @@ if (process.argv[2] === "--mock-neural-child") {
         MAX_MSG_CHARS: 180,
         OWNER_MSG_CHARS: 4000,
       });
-      const paddedSecret = `Emilia的豆龙和codex怎么用？${"说明".repeat(150)} ${"sk-" + "proj-"}ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890`;
+      const paddedSecret = `Emilia的豆龙和codex怎么用？${"说明".repeat(150)} ${"sk-" + "proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"}`;
       const built = await builder.buildBridgePrompt({
         chatKey,
         targetType: "group",

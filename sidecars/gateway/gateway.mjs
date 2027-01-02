@@ -16,7 +16,9 @@ import {
   appendChatLog,
   getActiveBotId,
   getChatRevision,
+  getRecallRevision,
   recordRecallLog,
+  recordMemoryTrace,
   getMemoryChanges,
   isNoMemoryUser,
   warmMemoryIndex,
@@ -759,6 +761,7 @@ const chimeEngine = createGroupChimeEngine({
   getUserProfile,
   listUserProfiles,
   isNoiseOnlyMessage,
+  embedTextFn: null,
 });
 const affinityEvidence = createAffinityEvidence({getSelfId: () => selfId, chimeEngine, isMessageRecalled});
 const groupChimeInState = {
@@ -1780,23 +1783,37 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       }),
       model,
     });
+    let pendingV5TraceLogs = [];
+    let v5TracesCommitted = false;
+    let activeTurnInitialRecallRev = "";
+    let activeTurnRequesterIds = [];
+    const currentRecallRevision = () => (typeof getRecallRevision === "function" ? getRecallRevision(chatKey) : "");
     const activateMemoryTurn = () => {
       memoryTurnHandle?.end?.();
+      pendingV5TraceLogs = [];
+      activeTurnInitialRecallRev = currentRecallRevision();
+      const batch = Array.isArray(relayTarget?.batchItems) ? relayTarget.batchItems : [];
+      const reqSenders = [...new Set([
+        ...batch.map(it => String(it?.senderId || "").trim()),
+        ...(relayTarget?.targetType === "private" && relayTarget?.targetId ? [String(relayTarget.targetId).trim()] : []),
+      ].filter(Boolean))];
+      activeTurnRequesterIds = reqSenders;
       if (!memoryToolsAttached) {
         memoryTurnHandle = null;
         return;
       }
-      const batch = Array.isArray(relayTarget?.batchItems) ? relayTarget.batchItems : [];
-      const reqSenders = [...new Set(batch.map(it => String(it?.senderId || "").trim()).filter(Boolean))];
-      const requesterId = reqSenders.length === 1 ? reqSenders[0] : String(batch.at(-1)?.senderId || "");
+      const requesterId = reqSenders.length === 1 ? reqSenders[0] : String(batch.at(-1)?.senderId || reqSenders[0] || "");
       memoryTurnHandle = memoryToolBridge.beginTurn({
         chatKey,
-        botId: getActiveBotId(),
+        botId: typeof getActiveBotId === "function" ? getActiveBotId() : "",
         requesterId,
         requesterIds: reqSenders,
         isOwner: Boolean(isOwner && !isRestricted),
         ownerQQ: cfg.ownerQQ,
         isAborted: isTurnAborted,
+        onToolCallLog: (traceEntry) => {
+          pendingV5TraceLogs.push(traceEntry);
+        },
         onToolDisclosure: ({ userIds = [], scopes = [] } = {}) => {
           const idSet = new Set(promptSources.ids || []);
           const scopeSet = new Set(promptSources.scopes || []);
@@ -1925,8 +1942,61 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       }
     };
     let evidenceRecorded = false;
-    const recordDeliveredEvidence = () => {
-      if (evidenceRecorded || isTurnAborted() || reply.truncated || reply.modelSwitchFailed || isInternalErrorCandidate) return;
+    const commitV5MemoryTraces = ({ delivered = true } = {}) => {
+      if (v5TracesCommitted) return;
+      if (!pendingV5TraceLogs.length) {
+        v5TracesCommitted = true;
+        return;
+      }
+      if (
+        isTurnAborted() ||
+        reply?.aborted ||
+        reply?.timedOut ||
+        reply?.truncated ||
+        reply?.modelSwitchFailed ||
+        isInternalErrorCandidate ||
+        isOwnerWorkMode ||
+        chatKey.endsWith(":work")
+      ) {
+        return;
+      }
+      try {
+        if (typeof getDb === "function") getDb();
+        if (typeof memoryScopeAllowed === "function" && !memoryScopeAllowed(chatKey)) return;
+        if (currentRecallRevision() !== activeTurnInitialRecallRev) return;
+        for (const rid of activeTurnRequesterIds) {
+          if (!rid) continue;
+          if ((typeof isNoMemoryUser === "function" && isNoMemoryUser(rid))
+              || (typeof isBlockedUser === "function" && isBlockedUser(rid))) {
+            return;
+          }
+        }
+        v5TracesCommitted = true;
+        if (typeof recordMemoryTrace !== "function") return;
+        const writeBot = turnBotId || (typeof getActiveBotId === "function" ? getActiveBotId() : "");
+        for (const entry of pendingV5TraceLogs) {
+          const traceUids = Array.isArray(entry?.meta?.uids) ? entry.meta.uids : [];
+          if (traceUids.some((u) => u && (
+            (typeof isNoMemoryUser === "function" && isNoMemoryUser(u))
+            || (typeof isBlockedUser === "function" && isBlockedUser(u))
+          ))) continue;
+          recordMemoryTrace({
+            ...entry,
+            botId: writeBot,
+            meta: {
+              ...(entry.meta || {}),
+              delivered: Boolean(delivered),
+            },
+          });
+        }
+      } catch (error) {
+        log("v5 memory trace commit unavailable: " + (error?.message || String(error)));
+      }
+    };
+    const recordDeliveredEvidence = ({ textDelivered = true } = {}) => {
+      if (isTurnAborted() || reply.truncated || reply.modelSwitchFailed || isInternalErrorCandidate) return;
+      if (textDelivered) commitV5MemoryTraces({ delivered: true });
+      if (evidenceRecorded) return;
       commitSeenAndSession();
       if (deliveredTask) recentCompletedPrivateTasks.set(chatKey,{...deliveredTask,finishedAt:Date.now()});
       if (!pendingTouchMeta || chatKey.endsWith(":work")) return;
@@ -2174,6 +2244,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
     const rawCleanReply = isOwnerWorkMode ? cleanReplyCandidate
       : String(reply.text || "").trim().replace(/(?:^|\n)\s*NO_REPLY\s*(?:\n|$)/g, "\n").trim();
     if (!rawCleanReply || rawCleanReply === "NO_REPLY" || (!isOwnerWorkMode && /^NO_REPLY\b/.test(rawCleanReply))) {
+      commitV5MemoryTraces({ delivered: false });
       log(`Silent turn (NO_REPLY) for ${chatKey} (source=${source})`);
       if (source === "chat" && relayTarget?.targetType === "group" && !cfg.dryRun && fs.existsSync(NO_REPLY_STICKER_PATH)) {
         const gid = String(relayTarget.targetId || "");
@@ -2314,12 +2385,13 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
             const live = liveDeliveryConfig();
             if (!live) break;
             await setMsgEmojiLike(resolveOneBotConnection(live), { messageId: targetMsgId, emojiId, set: true })
-              .then(() => { reactionSent=true; recordDeliveredEvidence(); log(`Reacted to msg ${targetMsgId} with emoji ${emojiId}`); })
+              .then(() => { reactionSent=true; recordDeliveredEvidence({ textDelivered: false }); log(`Reacted to msg ${targetMsgId} with emoji ${emojiId}`); })
               .catch((err) => log(`Failed to react msg ${targetMsgId}:`, err?.message || String(err)));
           }
         }
       }
       if (!strippedReply && !drawStarted) {
+        if (typeof commitV5MemoryTraces === "function") commitV5MemoryTraces({ delivered: false });
         return { replied: reactionSent, reactedOnly: reactionSent, messageIds: [] };
       }
     }
@@ -2345,6 +2417,7 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
       } catch (err) {
         log(`Failed to persist silent tags for ${chatKey}:`, err?.message || String(err));
       }
+      if (typeof commitV5MemoryTraces === "function") commitV5MemoryTraces({ delivered: false });
       return { replied: hadReactAction, reactedOnly: hadReactAction, messageIds: [] };
     }
     const uncachedIn = Number(reply?.usage?.inputTokens) || 0;
@@ -2405,7 +2478,51 @@ async function dispatchToAntigravity(chatKey, buildPromptFn, relayTarget = null,
             && !reply.modelSwitchFailed && !isInternalErrorCandidate && !isSilentReply) {
           layer2CueCommitted = true;
           try {
-            commitLayer2CueExposure(pendingLayer2CueMeta, { turnId: layer2TurnId });
+            const cueRes = commitLayer2CueExposure(pendingLayer2CueMeta, { turnId: layer2TurnId });
+            if ((cueRes?.ok || cueRes?.reason === "no_injected_event") && typeof recordMemoryTrace === "function") {
+              const cueScope = String(pendingLayer2CueMeta.scope || chatKey || "").trim();
+              const cueSpeaker = String(pendingLayer2CueMeta.speakerId || "").trim();
+              if (typeof getDb === "function") getDb();
+              const scopeOk = typeof memoryScopeAllowed !== "function" || memoryScopeAllowed(cueScope);
+              const speakerOk = !cueSpeaker || (
+                (typeof isNoMemoryUser !== "function" || !isNoMemoryUser(cueSpeaker)) &&
+                (typeof isBlockedUser !== "function" || !isBlockedUser(cueSpeaker))
+              );
+              if (scopeOk && speakerOk) {
+                recordMemoryTrace({
+                  whereKey: cueScope,
+                  query: `[layer2_cue] ${pendingLayer2CueMeta.shadowSummary || "私聊极薄线索"}`,
+                  botId: pendingLayer2CueMeta.botId || turnBotId || (typeof getActiveBotId === "function" ? getActiveBotId() : ""),
+                  shownIds: pendingLayer2CueMeta.sourceFactIds || [],
+                  meta: {
+                    entryType: "layer2_cue",
+                    toolName: "layer2_cue",
+                    turnId: layer2TurnId,
+                    seq: 1,
+                    args: {
+                      ...(cueSpeaker ? { speakerId: cueSpeaker } : {}),
+                      ...(pendingLayer2CueMeta.eventStage ? { stage: pendingLayer2CueMeta.eventStage } : {}),
+                      ...(pendingLayer2CueMeta.dayKey ? { day: pendingLayer2CueMeta.dayKey } : {}),
+                    },
+                    ok: true,
+                    delivered: true,
+                    responseBytes: Buffer.byteLength(String(pendingLayer2CueMeta.shadowSummary || ""), "utf8"),
+                    maxBytes: 6000,
+                    counts: { cue: 1 },
+                    uids: [cueSpeaker].filter(Boolean),
+                    scopes: [cueScope].filter(Boolean),
+                  },
+                  previews: [{
+                    kind: "cue",
+                    ...(Number(pendingLayer2CueMeta.eventMemoryId) > 0 ? { id: Number(pendingLayer2CueMeta.eventMemoryId) } : {}),
+                    ...(cueSpeaker ? { uid: cueSpeaker } : {}),
+                    badge: "私聊线索",
+                    text: String(pendingLayer2CueMeta.shadowSummary || "").slice(0, 140),
+                    sub: `${pendingLayer2CueMeta.payloadChars || 0} 字`,
+                  }],
+                });
+              }
+            }
           } catch {}
         }
         try {

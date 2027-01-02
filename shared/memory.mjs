@@ -12,7 +12,7 @@ import { affinityRouting, installAffinitySchema } from "./affinity-evidence.mjs"
 import { DatabaseSync } from "node:sqlite";
 import {installRecallIndex,syncRecallIndex,singleFactKey,installVectorRevision,createWriter,
   createRetriever,extractContentTermsExcludingNames} from "./memcore/index.mjs";
-import { archivePerson, bumpMemoryVersion, chatRevision, clearDerivedContext, expireFacts, forgetKeywordEvidence, invalidateFact, involvesBlockedUser, retireDerivedFacts, retireGroupIdentity, scopePeer, markDataChanged } from "./memory-privacy.mjs";
+import { archivePerson, bumpMemoryVersion, chatRevision, clearDerivedContext, clearRecallEvidence, expireFacts, forgetKeywordEvidence, invalidateFact, involvesBlockedUser, retireDerivedFacts, retireGroupIdentity, scopePeer, markDataChanged } from "./memory-privacy.mjs";
 import { ensureMemoryFtsInstalled, indexFtsLogRow, indexFtsMemoryRow } from "./memory-search-fts.mjs";
 import { ensureGroupIsolationSchema } from "./memory-group-isolation.mjs";
 import {
@@ -1208,7 +1208,9 @@ export function clearChatLogs({ chatKey = "", olderThanMs = 0 } = {}) {
       setAppMeta("last_weekly_chat_log_clear_at", String(Date.now()));
     }
     if (victimRows.length > 0) {
-      detachAgedLogRefs(db, { botId: bot, logIds: victimRows.map(r => r.id) });
+      const victimIds = victimRows.map(r => Number(r.id)).filter(n => n > 0);
+      detachAgedLogRefs(db, { botId: bot, logIds: victimIds });
+      clearRecallEvidence(db, { logIds: new Set(victimIds), botId: bot });
     }
     if (cutoff === 0) {
       if (cleanKey) {
@@ -1314,12 +1316,23 @@ export function purgeChatLogMessages(chatKey, messageIds = [], fallbackSenderIds
       removed += Number(res.changes || 0);
     }
     if (purgedIds.length > 0) {
+      const retiredMemIds = new Set();
       revokeLogRefs(db, {
         botId: bot,
         logIds: purgedIds,
         reason: "purged",
         fenceAt: Date.now(),
-        onRetireRows: (retired) => retireDerivedFacts(db, retired),
+        onRetireRows: (retired) => {
+          retireDerivedFacts(db, retired);
+          for (const r of retired || []) {
+            if (Number(r?.id) > 0) retiredMemIds.add(Number(r.id));
+          }
+        },
+      });
+      clearRecallEvidence(db, {
+        ids: retiredMemIds,
+        logIds: new Set(purgedIds.map(Number).filter(n => n > 0)),
+        botId: bot,
       });
     }
     if (removed > 0) {
@@ -4192,21 +4205,116 @@ export function recordRecallLog({ whereKey = "", query = "", hits = [], shownIds
   return appendRecallLog(getDb(), { whereKey, query, hits, shownIds, botId });
 }
 
+export function recordMemoryTrace({
+  whereKey = "",
+  query = "",
+  meta = {},
+  previews = [],
+  shownIds = [],
+  botId = undefined,
+  at = undefined,
+} = {}) {
+  try {
+    const db = getDb();
+    const bot = resolveWriteBotId(db, botId);
+    if (!bot) return false;
+    const cleanQ = String(query || "").trim().slice(0, 160);
+    const safeMeta = meta && typeof meta === "object" ? meta : {};
+    const cleanShownIds = [...new Set(
+      (Array.isArray(shownIds) ? shownIds : [])
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n) && n > 0),
+    )];
+    const metaEntry = {
+      _meta: true,
+      v: 5,
+      entryType: String(safeMeta.entryType || "tool"),
+      toolName: String(safeMeta.toolName || ""),
+      turnId: String(safeMeta.turnId || ""),
+      seq: Number(safeMeta.seq) || 1,
+      args: safeMeta.args && typeof safeMeta.args === "object" && !Array.isArray(safeMeta.args) ? safeMeta.args : {},
+      ok: safeMeta.ok !== false,
+      reason: String(safeMeta.reason || ""),
+      elapsedMs: Math.max(0, Math.round(Number(safeMeta.elapsedMs) || 0)),
+      responseBytes: Math.max(0, Math.round(Number(safeMeta.responseBytes) || 0)),
+      maxBytes: Math.max(0, Math.round(Number(safeMeta.maxBytes) || 6000)),
+      budgetTrimmed: Boolean(safeMeta.budgetTrimmed),
+      cacheHit: Boolean(safeMeta.cacheHit),
+      ftsDegraded: Boolean(safeMeta.ftsDegraded),
+      delivered: safeMeta.delivered !== false,
+      counts: safeMeta.counts && typeof safeMeta.counts === "object" && !Array.isArray(safeMeta.counts) ? safeMeta.counts : {},
+      uids: [...new Set((Array.isArray(safeMeta.uids) ? safeMeta.uids : []).map((u) => String(u || "").trim()).filter(Boolean))],
+      logIds: [...new Set((Array.isArray(safeMeta.logIds) ? safeMeta.logIds : []).map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0))],
+      scopes: [...new Set((Array.isArray(safeMeta.scopes) ? safeMeta.scopes : []).map((s) => String(s || "").trim()).filter(Boolean))],
+      text: String(safeMeta.summaryText || cleanQ).slice(0, 160),
+    };
+    const compactPreviews = (Array.isArray(previews) ? previews : []).slice(0, 12).map((p) => {
+      const item = p && typeof p === "object" ? p : {};
+      const id = Number(item.id);
+      const logId = Number(item.logId);
+      const uid = String(item.uid || "").trim();
+      return {
+        kind: String(item.kind || "item").slice(0, 24),
+        ...(Number.isInteger(id) && id > 0 ? { id } : {}),
+        ...(Number.isInteger(logId) && logId > 0 ? { logId } : {}),
+        ...(uid ? { uid } : {}),
+        badge: String(item.badge || "").slice(0, 32),
+        text: String(item.text || "").replace(/\s+/g, " ").trim().slice(0, 140),
+        sub: String(item.sub || "").replace(/\s+/g, " ").trim().slice(0, 80),
+      };
+    });
+    for (const p of compactPreviews) {
+      if (p.uid && !metaEntry.uids.includes(p.uid)) metaEntry.uids.push(p.uid);
+      if (p.logId && !metaEntry.logIds.includes(p.logId)) metaEntry.logIds.push(p.logId);
+    }
+    const ts = Number.isFinite(Number(at)) && Number(at) > 0 ? Math.round(Number(at)) : Date.now();
+    db.prepare(
+      "INSERT INTO memory_recall_log (bot_id, at, where_key, query, hits_json, shown_ids_json) VALUES (?, ?, ?, ?, ?, ?)",
+    ).run(bot, ts, String(whereKey || ""), cleanQ, JSON.stringify([metaEntry, ...compactPreviews]), JSON.stringify(cleanShownIds));
+    db.prepare(
+      "DELETE FROM memory_recall_log WHERE bot_id = ? AND id NOT IN (SELECT id FROM memory_recall_log WHERE bot_id = ? ORDER BY id DESC LIMIT 200)",
+    ).run(bot, bot);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function listRecallLogs(limit = 30) {
   const db = getDb();
   const bot = getActiveBotId(db);
   if (!bot) return [];
   const safeLimit = Math.max(1, Math.min(200, Number(limit) || 30));
-  return db
-    .prepare("SELECT id, at, where_key, query, hits_json, shown_ids_json FROM memory_recall_log WHERE bot_id = ? ORDER BY id DESC LIMIT ?")
-    .all(bot, safeLimit)
-    .map((r) => {
-      let hits = [];
-      let shownIds = [];
-      try { hits = JSON.parse(r.hits_json || "[]"); } catch {}
-      try { shownIds = JSON.parse(r.shown_ids_json || "[]"); } catch {}
-      return { id: r.id, at: r.at, whereKey: r.where_key, query: r.query, hits, shownIds };
-    });
+  const rawRows = db
+    .prepare("SELECT id, at, where_key, query, hits_json, shown_ids_json FROM memory_recall_log WHERE bot_id = ? ORDER BY id DESC LIMIT 200")
+    .all(bot);
+  let hiddenLogStmt = null;
+  const isLogHidden = (lid) => {
+    const num = Number(lid);
+    if (!Number.isInteger(num) || num <= 0) return false;
+    hiddenLogStmt ??= db.prepare("SELECT memory_visible FROM chat_log WHERE bot_id = ? AND id = ? LIMIT 1");
+    const row = hiddenLogStmt.get(bot, num);
+    return Boolean(row && Number(row.memory_visible) === 0);
+  };
+  const out = [];
+  for (const r of rawRows) {
+    let hits = [];
+    let shownIds = [];
+    try { hits = JSON.parse(r.hits_json || "[]"); } catch {}
+    try { shownIds = JSON.parse(r.shown_ids_json || "[]"); } catch {}
+    const head = Array.isArray(hits) && hits[0] && hits[0]._meta === true ? hits[0] : null;
+    if (head) {
+      if (Array.isArray(head.uids) && head.uids.some((u) => u && isNoMemoryUser(u))) {
+        continue;
+      }
+      if (Array.isArray(head.logIds) && head.logIds.some(isLogHidden)) {
+        continue;
+      }
+    }
+    out.push({ id: r.id, at: r.at, whereKey: r.where_key, query: r.query, hits, shownIds });
+    if (out.length >= safeLimit) break;
+  }
+  return out;
 }
 
 export function clearRecallLogs() {
@@ -5385,13 +5493,23 @@ export function revokeMemoryLogs(logIds = [], { reason = "revoked", fenceAt = Da
   const bot = resolveWriteBotId(db, botId);
   if (!bot) return { ok: false, reason: "account_unavailable" };
   return inSavepoint(db, () => {
+    const retiredMemIds = new Set();
     const res = revokeLogRefs(db, {
       botId: bot,
       logIds,
       reason,
       fenceAt,
-      onRetireRows: (retired) => retireDerivedFacts(db, retired),
+      onRetireRows: (retired) => {
+        retireDerivedFacts(db, retired);
+        for (const r of retired || []) {
+          if (Number(r?.id) > 0) retiredMemIds.add(Number(r.id));
+        }
+      },
     });
+    const cleanLogIds = new Set((logIds || []).map(Number).filter(n => Number.isInteger(n) && n > 0));
+    if (cleanLogIds.size > 0 || retiredMemIds.size > 0) {
+      clearRecallEvidence(db, { ids: retiredMemIds, logIds: cleanLogIds, botId: bot });
+    }
     if (res.invalidatedMemories > 0 || res.reanchored > 0) bumpMemoryVersion(db);
     return { ok: true, ...res };
   });

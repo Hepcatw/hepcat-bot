@@ -17,3 +17,9 @@ Thumbs.db
 bot-config.json
 data/
 rules/AGENTS.md
+models/
+__pycache__/
+*.py[cod]
+*.db
+*.db-wal
+*.db-shm

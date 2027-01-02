@@ -222,6 +222,7 @@ export class AcpClient {
     this.activeTurns = new Map();
     this.sessionModels = new Map();
     this.sessionOptions = new Map();
+    this.availableModelIds = new Set();
     this.nextModelRecoveryAt = 0;
     this.initPromise = null;
     this.initialized = false;
@@ -590,18 +591,43 @@ export class AcpClient {
     }
   }
 
+  _canonicalModelId(raw) {
+    return String(raw || "")
+      .trim()
+      .replace(/^gemini-4-(neon|carbon|hydrogen|helium)(?=-|$)/i, (_, fam) => `gemini-${fam.toLowerCase()}`);
+  }
+
+  _recordAvailableModels(modelsBlock) {
+    if (!Array.isArray(modelsBlock?.availableModels)) return;
+    this.availableModelIds.clear();
+    for (const m of modelsBlock.availableModels) {
+      const id = String(m?.modelId || m?.id || "").trim();
+      if (id) this.availableModelIds.add(id);
+    }
+  }
+
+  _toWireModelId(cleanModel) {
+    if (this.availableModelIds.has(cleanModel)) return cleanModel;
+    const wire4 = cleanModel.replace(/^gemini-(neon|carbon|hydrogen)(?=-|$)/i, (_, fam) => `gemini-4-${fam.toLowerCase()}`);
+    if (wire4 !== cleanModel && (this.availableModelIds.size === 0 || this.availableModelIds.has(wire4))) {
+      return wire4;
+    }
+    return cleanModel;
+  }
+
   async ensureSessionModel(sessionId, model, { newSession = false, retry = true } = {}) {
     if (this.closed) throw new Error("ACP client closed");
     const proc = this.proc;
-    const cleanModel = String(model || "").trim();
+    const cleanModel = this._canonicalModelId(model);
     if (!sessionId || !cleanModel) return { ok: true, effectiveModel: this.sessionModels.get(sessionId) || "" };
     if (this.sessionModels.get(sessionId) === cleanModel) return { ok: true, effectiveModel: cleanModel };
     const options = this.sessionOptions.get(sessionId);
     // A prompt normally follows session/new or session/load immediately.
     // Avoid a third attempt when a fresh worker also rejected this ID.
     if (options?.rejectedModel === cleanModel && options.retryAt > Date.now()) return options.failure;
+    const wireModel = this._toWireModelId(cleanModel);
     try {
-      await this._sendRequest("session/set_model", { sessionId, modelId: cleanModel }, 10000);
+      await this._sendRequest("session/set_model", { sessionId, modelId: wireModel }, 10000);
       if (this.proc !== proc || this.closed) throw new Error("ACP worker changed during model selection");
       this.sessionModels.set(sessionId, cleanModel);
       if (options) delete options.rejectedModel;
@@ -648,8 +674,9 @@ export class AcpClient {
     if (!sessionId) {
       throw new Error(`ACP session/new returned no sessionId: ${JSON.stringify(res)}`);
     }
+    this._recordAvailableModels(res?.models);
     if (res?.models?.currentModelId) {
-      this.sessionModels.set(sessionId, String(res.models.currentModelId));
+      this.sessionModels.set(sessionId, this._canonicalModelId(res.models.currentModelId));
     }
     this.sessionOptions.set(sessionId, { cwd, mcpServers });
     if (model) {
@@ -669,8 +696,9 @@ export class AcpClient {
     }, 20000);
     if (this.proc !== proc || this.closed) throw new Error("ACP worker changed during session loading");
     this.sessionOptions.set(sessionId, { cwd, mcpServers });
+    this._recordAvailableModels(res?.models);
     if (res?.models?.currentModelId) {
-      this.sessionModels.set(sessionId, String(res.models.currentModelId));
+      this.sessionModels.set(sessionId, this._canonicalModelId(res.models.currentModelId));
     } else {
       this.sessionModels.delete(sessionId);
     }

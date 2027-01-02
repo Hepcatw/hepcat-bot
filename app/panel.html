@@ -436,28 +436,6 @@
     .chip.ok { border-color: rgba(52, 211, 153, 0.45); color: var(--ok); background: rgba(52, 211, 153, 0.1); }
     .chip.err { border-color: rgba(251, 113, 133, 0.45); color: var(--err); background: rgba(251, 113, 133, 0.1); }
 
-    /* Mood meter & 10-dim emotions */
-    .mood-bar-wrap { position: relative; height: 12px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: visible; }
-    .mood-bar-fill {
-      height: 100%; border-radius: 999px;
-      background: linear-gradient(90deg, #fb7185, #fbbf24 45%, #8b5cf6 75%, #34d399);
-      transition: width 0.3s ease;
-    }
-    .mood-base-mark {
-      position: absolute; top: -4px; width: 2px; height: 20px; background: rgba(255,255,255,0.65);
-      border-radius: 2px; pointer-events: none;
-    }
-    .emo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(122px, 1fr)); gap: 8px; }
-    .emo-card {
-      background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
-      padding: 8px 10px; cursor: pointer; transition: all 0.15s;
-      display: flex; flex-direction: column; gap: 5px;
-    }
-    .emo-card:hover { border-color: var(--border-hi); transform: translateY(-1px); }
-    .emo-card.top { border-color: rgba(245, 185, 66, 0.55); background: rgba(245, 185, 66, 0.08); }
-    .emo-mini-bar { height: 4px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
-    .emo-mini-fill { height: 100%; background: linear-gradient(90deg, #8b5cf6, #ec4899); border-radius: 999px; }
-
     /* Lists & cards */
     .list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
     .list li {
@@ -478,12 +456,77 @@
     .ret-bar { width: 46px; height: 4px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; display: inline-block; vertical-align: middle; }
     .ret-fill { height: 100%; background: var(--ok); }
 
-    /* Diary timeline */
-    .diary-item {
-      border: 1px solid var(--border); border-radius: 11px; padding: 11px 13px;
-      background: var(--panel-2); display: flex; flex-direction: column; gap: 6px;
+    /* v5 Memory trace cards & filter pills */
+    .recall-filter-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .recall-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 4px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+      border: 1px solid var(--border); background: rgba(255, 255, 255, 0.025); color: var(--muted);
+      cursor: pointer; transition: all 0.15s;
     }
-    .diary-text { font-size: 13px; color: var(--text); white-space: pre-wrap; line-height: 1.6; }
+    .recall-pill:hover { border-color: rgba(167, 139, 250, 0.35); color: var(--text); }
+    .recall-pill.on {
+      border-color: rgba(167, 139, 250, 0.65); color: #ede9fe;
+      background: linear-gradient(135deg, rgba(139, 92, 246, 0.25), rgba(236, 72, 153, 0.12));
+      box-shadow: 0 2px 10px rgba(139, 92, 246, 0.18);
+    }
+    .recall-pill .cnt {
+      padding: 0 5px; border-radius: 999px; font-size: 10.5px;
+      background: rgba(255, 255, 255, 0.08); color: inherit;
+    }
+    .trace-card {
+      border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px;
+      background: rgba(0, 0, 0, 0.24); display: flex; flex-direction: column; gap: 7px;
+      transition: border-color 0.16s, background 0.16s;
+    }
+    .trace-card:hover { border-color: rgba(167, 139, 250, 0.26); background: rgba(0, 0, 0, 0.3); }
+    .trace-card.is-err { border-color: rgba(251, 113, 133, 0.42); background: rgba(251, 113, 133, 0.05); }
+    .trace-card.is-silent { border-style: dashed; border-color: rgba(148, 163, 184, 0.32); }
+    .trace-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 11.5px; }
+    .trace-head-left, .trace-head-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .trace-tool-badge {
+      display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
+      border-radius: 999px; font-size: 11px; font-weight: 700; border: 1px solid transparent;
+    }
+    .trace-tool-badge.t-person { color: #ddd6fe; background: rgba(139, 92, 246, 0.18); border-color: rgba(167, 139, 250, 0.45); }
+    .trace-tool-badge.t-date { color: #bae6fd; background: rgba(14, 165, 233, 0.16); border-color: rgba(56, 189, 248, 0.42); }
+    .trace-tool-badge.t-event { color: #fde68a; background: rgba(245, 158, 11, 0.16); border-color: rgba(251, 191, 36, 0.42); }
+    .trace-tool-badge.t-evidence { color: #a7f3d0; background: rgba(16, 185, 129, 0.16); border-color: rgba(52, 211, 153, 0.42); }
+    .trace-tool-badge.t-cue { color: #fbcfe8; background: rgba(236, 72, 153, 0.16); border-color: rgba(244, 114, 182, 0.42); }
+    .trace-byte-meter {
+      display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px;
+      border-radius: 999px; font-size: 10.5px; border: 1px solid var(--border); background: var(--panel-2); color: var(--muted);
+    }
+    .trace-byte-bar { width: 38px; height: 4px; border-radius: 999px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
+    .trace-byte-fill { height: 100%; border-radius: 999px; background: var(--ok); }
+    .trace-byte-fill.warn { background: #fbbf24; }
+    .trace-byte-fill.high { background: var(--err); }
+    .trace-args { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+    .trace-arg-kv {
+      display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
+      border-radius: 7px; font-size: 11.5px; background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .trace-arg-k { color: var(--muted); }
+    .trace-arg-v { color: var(--text); font-weight: 600; }
+    .trace-summary { font-size: 11.5px; color: var(--muted); font-weight: 600; }
+    .trace-preview-list { display: flex; flex-direction: column; gap: 4px; }
+    .trace-preview-item {
+      display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      padding: 5px 8px; border-radius: 8px; background: rgba(255, 255, 255, 0.025);
+      border: 1px solid rgba(255, 255, 255, 0.04); font-size: 12px;
+    }
+    .trace-preview-main { display: flex; align-items: baseline; gap: 6px; flex: 1; min-width: 180px; }
+    .trace-kind-tag {
+      flex: 0 0 auto; padding: 1px 6px; border-radius: 5px; font-size: 10.5px; font-weight: 700;
+      background: rgba(139, 92, 246, 0.14); color: #c4b5fd; border: 1px solid rgba(167, 139, 250, 0.28);
+    }
+    .trace-kind-tag.k-wiki { background: rgba(236, 72, 153, 0.14); color: #f9a8d4; border-color: rgba(244, 114, 182, 0.32); }
+    .trace-kind-tag.k-log { background: rgba(14, 165, 233, 0.14); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.32); }
+    .trace-kind-tag.k-episode { background: rgba(245, 158, 11, 0.14); color: #fcd34d; border-color: rgba(251, 191, 36, 0.32); }
+    .trace-kind-tag.k-relation { background: rgba(16, 185, 129, 0.14); color: #6ee7b7; border-color: rgba(52, 211, 153, 0.32); }
+    .trace-preview-text { color: var(--text); word-break: break-word; line-height: 1.45; }
+    .trace-preview-sub { font-size: 11px; color: var(--muted); white-space: nowrap; }
 
     /* Persona & sticker grids */
     .persona-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 10px; }
@@ -776,7 +819,7 @@
     .kpi-val { font-size: 17px; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
     /* Pipeline / switches / presets / groups */
-    .pipe-card, .switch-item, .group-item, .persona-card, .emo-card, .diary-item, .sess-item {
+    .pipe-card, .switch-item, .group-item, .persona-card, .sess-item {
       background: rgba(255, 255, 255, 0.022);
       transition: border-color 0.2s var(--ease), background 0.2s var(--ease), transform 0.2s var(--ease), box-shadow 0.2s var(--ease);
     }
@@ -906,7 +949,6 @@
         grid-template-columns: 1fr !important;
         gap: 8px;
       }
-      .emo-grid { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 6px; }
       .sticker-grid { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 8px; max-height: 360px; }
       .card { padding: 12px !important; }
       .row, .between { gap: 8px; }
@@ -1380,7 +1422,7 @@
     <div id="tab-memory" class="stack hidden">
       <div class="card">
         <div class="card-head">
-          <h2 class="card-title">✦ 长期记忆系统（6 级留存 · 联想图 · 跨会话）</h2>
+          <h2 class="card-title">✦ 长期记忆系统（v5 按需检索 · 人物 Wiki · 6 级留存）</h2>
           <div class="row">
             <span id="memDailyChip" class="chip mono">今日已整理 —</span>
             <button id="memDistillNowBtn" class="btn primary sm">现在整理一次</button>
@@ -1392,8 +1434,7 @@
           <button id="memSubTabList" type="button" role="tab" class="on" data-mem-sub="list">记忆条目</button>
           <button id="memSubTabWall" type="button" role="tab" data-mem-sub="wall">人物墙 <span id="pwTotalCnt" class="cnt mono">0</span></button>
           <button id="memSubTabRel" type="button" role="tab" data-mem-sub="relations">人物关系 <span id="memRelCnt" class="cnt mono">0</span></button>
-          <button id="memSubTabSharing" type="button" role="tab" data-mem-sub="sharing">跨会话记忆</button>
-          <button id="memSubTabAssoc" type="button" role="tab" data-mem-sub="assoc">联想/日志 <span id="memAssocCnt" class="cnt mono">0</span></button>
+          <button id="memSubTabAssoc" type="button" role="tab" data-mem-sub="assoc">检索/日志 <span id="memAssocCnt" class="cnt mono">0</span></button>
           <button id="memSubTabSettings" type="button" role="tab" data-mem-sub="settings">记忆设置</button>
           <button id="memSubTabPrivacy" type="button" role="tab" data-mem-sub="privacy">隐私与黑名单</button>
         </div>
@@ -1401,15 +1442,15 @@
         <div class="mem-stats-grid">
           <div class="mem-stat">
             <div id="memStatActive" class="n">–</div>
-            <div id="memStatActiveSub" class="l">条长期记忆</div>
+            <div id="memStatActiveSub" class="l">条活跃记忆</div>
           </div>
           <div class="mem-stat">
-            <div id="memStatEmbed" class="n">–</div>
-            <div id="memStatEmbedSub" class="l">条向量已同步</div>
+            <div id="memStatWiki" class="n">–</div>
+            <div id="memStatWikiSub" class="l">份人物 Wiki 页</div>
           </div>
           <div class="mem-stat">
-            <div id="memStatAssoc" class="n">–</div>
-            <div id="memStatAssocSub" class="l">条联想关联</div>
+            <div id="memStatLedger" class="n">–</div>
+            <div id="memStatLedgerSub" class="l">条原始对话账本（FTS5）</div>
           </div>
           <div class="mem-stat">
             <div id="memStatLastDistill" class="n sm">暂无进度</div>
@@ -1471,7 +1512,7 @@
         <!-- Sub-tab: 记忆设置 (Aurabot-style full settings panel) -->
         <div id="memSubSettings" class="stack hidden" style="gap:12px;">
           <div class="mem-save-bar">
-            <span class="muted" style="font-size:12px;">调整后点「保存记忆设置」生效。维护和重建可在「联想/日志」中操作。</span>
+            <span class="muted" style="font-size:12px;">调整后点「保存记忆设置」生效。老化维护与调用日志可在「检索/日志」中操作。</span>
             <button id="saveMemorySettingsBtn" class="btn primary sm">保存记忆设置</button>
           </div>
 
@@ -1555,111 +1596,22 @@
             <div class="mc-head">
               <div>
                 <h3 class="mc-title">每轮想起多少</h3>
-                <p class="mc-desc">每轮回复前，按当前话题从记忆库检索最相关的几条，再视情况带出几条联想。</p>
+                <p class="mc-desc">开启 v5 按需记忆查询工具时由模型按需精准检索；关闭按需工具时，每轮按 FTS5 关键词直接召回最相关的几条记忆。</p>
               </div>
             </div>
             <div class="mem-pref-rows">
               <div class="mem-pref-row">
                 <div class="mem-pref-info">
                   <div class="mem-pref-label">每轮最多直接想起几条</div>
-                  <div class="mem-pref-hint">按关键词（BM25）+ 本地向量混合召回的直接命中上限；联想不占这个名额。</div>
+                  <div class="mem-pref-hint">关闭 v5 按需查询工具时，按 FTS5 关键词直接召回的记忆条数上限（0~10，默认 3）。</div>
                 </div>
                 <div class="mem-pref-ctrl">
                   <input id="maxMemoriesPerTurn" type="range" min="0" max="10" step="1" />
                   <span id="maxMemoriesPerTurnVal" class="mem-pref-val mono">3 条</span>
                 </div>
               </div>
-              <div class="mem-pref-row">
-                <div class="mem-pref-info">
-                  <div class="mem-pref-label">每轮最多带几条联想</div>
-                  <div class="mem-pref-hint">从直接命中节点顺着联想图扩散出来的额外记忆条数上限（0~4）。</div>
-                </div>
-                <div class="mem-pref-ctrl">
-                  <input id="assocExtraSlots" type="range" min="0" max="4" step="1" />
-                  <span id="assocExtraSlotsVal" class="mem-pref-val mono">2 条</span>
-                </div>
-              </div>
             </div>
-            <div id="memRecallSummaryNote" class="mem-note">当前效果：每轮最多直接想起 3 条 + 联想 2 条（合计最多 5 条）。</div>
-          </div>
-
-          <!-- Card 3: 记忆联想与加深 -->
-          <div class="mem-card-inner">
-            <div class="mc-head">
-              <div>
-                <h3 class="mc-title">🔗 记忆联想与加深</h3>
-                <p class="mc-desc">用本地 ONNX 向量模型离线建边（不联网、不花钱），严格按作用域与人物分桶避免串私聊。</p>
-              </div>
-            </div>
-            <div id="memVectorWarnNote" class="mem-note warn hidden">⚠️ 本地向量模型尚未就绪：记忆仍可按关键词召回，联想建边会在模型就绪后自动生效。</div>
-            <div class="mem-pref-rows">
-              <div class="mem-pref-row">
-                <div class="mem-pref-info">
-                  <div class="mem-pref-label">记忆联想（向量多跳扩散）</div>
-                  <div id="memAssocSettingHint" class="mem-pref-hint">关闭后只做直接召回，不沿联想图扩散。</div>
-                </div>
-                <div class="mem-pref-ctrl">
-                  <label class="mem-switch"><input id="assocEnabled" type="checkbox" /><span class="sl"></span></label>
-                </div>
-              </div>
-              <div class="mem-pref-row">
-                <div class="mem-pref-info">
-                  <div class="mem-pref-label">多相似才算关联（余弦相似度门槛）</div>
-                  <div class="mem-pref-hint">门槛越高，关联越少。默认 45%，保存后可在「联想/日志」重建联想图。</div>
-                </div>
-                <div class="mem-pref-ctrl">
-                  <input id="assocMinSim" type="range" min="0.25" max="0.95" step="0.01" />
-                  <span id="assocMinSimVal" class="mem-pref-val mono">45%</span>
-                </div>
-              </div>
-              <div class="mem-pref-row">
-                <div class="mem-pref-info">
-                  <div class="mem-pref-label">联想跳数</div>
-                  <div class="mem-pref-hint">1 跳 = A→B；2 跳 = A→B→C（默认）。</div>
-                </div>
-                <div class="mem-pref-ctrl">
-                  <select id="assocHops" style="width:110px;">
-                    <option value="1">1 跳</option>
-                    <option value="2">2 跳</option>
-                  </select>
-                </div>
-              </div>
-            </div>
-            <details class="mem-fold">
-              <summary><span>更多设置</span><span class="mf-sub">建边密度 · 衰减 · 行为升档（3 项）</span></summary>
-              <div class="mf-body">
-                <div class="mem-pref-rows">
-                  <div class="mem-pref-row">
-                    <div class="mem-pref-info">
-                      <div class="mem-pref-label">每条记忆最多连几条</div>
-                      <div class="mem-pref-hint">度上限（1~8，默认 4），防止单个高频节点连到半个库。</div>
-                    </div>
-                    <div class="mem-pref-ctrl">
-                      <input id="assocPerNode" type="number" min="1" max="8" />
-                    </div>
-                  </div>
-                  <div class="mem-pref-row">
-                    <div class="mem-pref-info">
-                      <div class="mem-pref-label">每多跳一次打几折</div>
-                      <div class="mem-pref-hint">2 跳传播时的分数衰减系数；默认 65%。</div>
-                    </div>
-                    <div class="mem-pref-ctrl">
-                      <input id="assocHopDecay" type="range" min="0.10" max="1.00" step="0.05" />
-                      <span id="assocHopDecayVal" class="mem-pref-val mono">65%</span>
-                    </div>
-                  </div>
-                  <div class="mem-pref-row">
-                    <div class="mem-pref-info">
-                      <div class="mem-pref-label">有效命中时自动升档</div>
-                      <div class="mem-pref-hint">再次用到这条记忆时，若累计命中天数等条件达标，就会升到下一档。</div>
-                    </div>
-                    <div class="mem-pref-ctrl">
-                      <label class="mem-switch"><input id="memoryTierGrowEnabled" type="checkbox" /><span class="sl"></span></label>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </details>
+            <div id="memRecallSummaryNote" class="mem-note">当前策略：已启用 v5 按需记忆查询工具（优先按需调用工具检索；关闭按需工具时最多直接召回 3 条）。</div>
           </div>
 
           <!-- Card 4: 人物与好感度 -->
@@ -1694,6 +1646,15 @@
             <div class="mem-pref-rows">
               <div class="mem-pref-row">
                 <div class="mem-pref-info">
+                  <div class="mem-pref-label">有效命中时自动升档</div>
+                  <div class="mem-pref-hint">再次用到这条记忆时，若累计命中天数等条件达标，就会升到下一档。</div>
+                </div>
+                <div class="mem-pref-ctrl">
+                  <label class="mem-switch"><input id="memoryTierGrowEnabled" type="checkbox" /><span class="sl"></span></label>
+                </div>
+              </div>
+              <div class="mem-pref-row">
+                <div class="mem-pref-info">
                   <div class="mem-pref-label">每日用模型压缩旧记忆</div>
                   <div class="mem-pref-hint">将符合条件的旧记忆合并为概括，可能消耗 Token。</div>
                 </div>
@@ -1714,12 +1675,12 @@
             <div id="memTierPills" class="mem-tier-pills"></div>
           </div>
 
-          <!-- Card 6: v5 记忆检索、事实审核与周度审计 -->
+          <!-- Card 6: v5 记忆引擎与周度审计 -->
           <div class="mem-card-inner">
             <div class="mc-head">
               <div>
                 <h3 class="mc-title">⚙️ v5 记忆引擎与周度审计</h3>
-                <p class="mc-desc">控制按需记忆查询工具、事实审核模式、向量同步与周度审计候选策略。</p>
+                <p class="mc-desc">控制按需只读记忆查询工具与事实审核模式，周度事实核查固定采用无向量候选检索。</p>
               </div>
             </div>
             <div class="mem-pref-rows">
@@ -1735,53 +1696,22 @@
               <div class="mem-pref-row">
                 <div class="mem-pref-info">
                   <div class="mem-pref-label">事实审核模式</div>
-                  <div class="mem-pref-hint">选择本地审核、影子对比或云端审核模式。</div>
+                  <div class="mem-pref-hint">默认推荐云端审核（cloud），也可切换为本地审核（local）。</div>
                 </div>
                 <div class="mem-pref-ctrl">
                   <select id="memoryAuditMode" style="width:150px;">
+                    <option value="cloud" selected>云端审核 (cloud)</option>
                     <option value="local">本地审核 (local)</option>
-                    <option value="shadow_compare">影子对比 (shadow_compare)</option>
-                    <option value="cloud">云端审核 (cloud)</option>
                   </select>
-                </div>
-              </div>
-              <div class="mem-pref-row">
-                <div class="mem-pref-info">
-                  <div class="mem-pref-label">启用后台向量同步</div>
-                  <div class="mem-pref-hint">定期为尚未向量化的记忆补充本地 ONNX 向量。</div>
-                </div>
-                <div class="mem-pref-ctrl">
-                  <label class="mem-switch"><input id="memoryEmbeddingSyncEnabled" type="checkbox" /><span class="sl"></span></label>
-                </div>
-              </div>
-              <div class="mem-pref-row">
-                <div class="mem-pref-info">
-                  <div class="mem-pref-label">按需工具模式下仍自动重建联想图</div>
-                  <div class="mem-pref-hint">默认仅在关闭按需工具时自动重建；勾选后按需模式下也定时重建联想图。</div>
-                </div>
-                <div class="mem-pref-ctrl">
-                  <label class="mem-switch"><input id="assocAutoRebuild" type="checkbox" /><span class="sl"></span></label>
                 </div>
               </div>
               <div class="mem-pref-row">
                 <div class="mem-pref-info">
                   <div class="mem-pref-label">周度审计候选检索模式</div>
-                  <div class="mem-pref-hint">控制周度事实核查筛选候选记忆对的方式。</div>
+                  <div class="mem-pref-hint">基于人物实体、作用域与 FTS5 词项筛选候选记忆对，无需本地向量模型。</div>
                 </div>
                 <div class="mem-pref-ctrl">
-                  <select id="weeklyAuditCandidateMode" style="width:150px;">
-                    <option value="vector">向量候选 (vector)</option>
-                    <option value="vectorless">无向量候选 (vectorless)</option>
-                  </select>
-                </div>
-              </div>
-              <div class="mem-pref-row">
-                <div class="mem-pref-info">
-                  <div class="mem-pref-label">周度审计无向量影子对比</div>
-                  <div class="mem-pref-hint">以只读方式同步统计无向量候选召回与向量候选的差异，不写入正式结果。</div>
-                </div>
-                <div class="mem-pref-ctrl">
-                  <label class="mem-switch"><input id="weeklyAuditVectorlessShadow" type="checkbox" /><span class="sl"></span></label>
+                  <span class="chip ok mono">无向量候选 (vectorless)</span>
                 </div>
               </div>
             </div>
@@ -1789,49 +1719,6 @@
 
           <div class="row" style="justify-content:flex-end;">
             <button id="saveMemorySettingsBtn2" class="btn primary sm">保存记忆设置</button>
-          </div>
-        </div>
-
-        <!-- Sub-tab: 跨会话记忆 (Aurabot-style sharing tab) -->
-        <div id="memSubSharing" class="stack hidden" style="gap:12px;">
-          <div class="mem-card-inner">
-            <div class="mc-head">
-              <div>
-                <h3 class="mc-title">跨会话记忆</h3>
-                <p class="mc-desc">让主人私聊可以回忆最近授权群聊的摘要和机器人在群里说过的回复；每个群聊自身仍保持独立会话，不串台。</p>
-              </div>
-              <button id="saveMemorySharingBtn" class="btn primary sm">保存跨会话设置</button>
-            </div>
-            <div class="mem-pref-rows">
-              <div class="mem-pref-row">
-                <div class="mem-pref-info">
-                  <div class="mem-pref-label">启用主人私聊跨群摘要与回复账本</div>
-                  <div class="mem-pref-hint">仅在主人私聊（isOwner=true）中按当前话题附带 [OTHER_GROUPS]，并过滤黑名单与不安全发言。</div>
-                </div>
-                <div class="mem-pref-ctrl">
-                  <label class="mem-switch"><input id="crossSessionEnabled" type="checkbox" /><span class="sl"></span></label>
-                </div>
-              </div>
-              <div class="mem-pref-row">
-                <div class="mem-pref-info">
-                  <div class="mem-pref-label">跨群摘要字数上限（字）</div>
-                  <div class="mem-pref-hint">控制每次注入跨群摘要的最大长度（120~1200，默认 400）。</div>
-                </div>
-                <div class="mem-pref-ctrl">
-                  <input id="crossSessionMaxChars" type="number" min="120" max="1200" step="20" />
-                </div>
-              </div>
-              <div class="mem-pref-row">
-                <div class="mem-pref-info">
-                  <div class="mem-pref-label">跨群回溯时长（小时）</div>
-                  <div class="mem-pref-hint">读取最近多少小时内的授权群消息与机器人回复账本（1~72，默认 24）。</div>
-                </div>
-                <div class="mem-pref-ctrl">
-                  <input id="crossSessionMaxHours" type="number" min="1" max="72" />
-                </div>
-              </div>
-            </div>
-            <div class="mem-note">提示：参与共享的群聊列表自动复用「群聊与权限」中的白名单；普通群友和非主人私聊不会看到其他群的内容。</div>
           </div>
         </div>
 
@@ -1849,27 +1736,24 @@
           <div id="memRelList" class="stack" style="gap:8px;"><div class="muted">暂无人物关系</div></div>
         </div>
 
-        <!-- Sub-tab: 联想/日志 -->
+        <!-- Sub-tab: 检索/日志 -->
         <div id="memSubAssoc" class="stack hidden" style="gap:10px;">
           <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;">
-            <span id="memAssocStats" class="chip">账本 0 · Wiki页 0 · 节点 0 · 边 0 · 向量 0</span>
-            <button id="assocRebuildBtn" class="btn sm">重建联想图</button>
+            <span id="memAssocStats" class="chip">活跃 0 · 永久 0 · Wiki页 0 · 账本 0 · 过时 0</span>
             <button id="memMaintainNowBtn" class="btn sm">运行老化维护</button>
             <button id="memCompileWikiBtn" class="btn sm">📚 合成人物 Wiki</button>
           </div>
-          <div class="row" style="width:100%;gap:6px;flex-wrap:wrap;">
-            <input id="assocQuery" type="text" placeholder="输入关键词预览 1~2 跳混合召回与联想扩散..." style="flex:1;min-width:180px;" />
-            <button id="assocPreviewBtn" class="btn primary sm">预览</button>
-          </div>
-          <div id="assocPreviewOut" class="stack" style="gap:6px;"><div class="muted" style="font-size:12px;">输入查询词并点「预览」查看 BM25 + 向量 RRF 与联想扩散结果（不计入命中）。</div></div>
-          <div class="row" style="justify-content:space-between;align-items:center;margin-top:4px;">
-            <strong style="font-size:12.5px;">最近召回调试日志（最多保留 200 条）</strong>
+          <div class="row" style="justify-content:space-between;align-items:center;margin-top:4px;gap:8px;flex-wrap:wrap;">
+            <div>
+              <strong style="font-size:12.5px;">v5 记忆检索与线索调用日志（最多保留 200 条）</strong>
+            </div>
             <div class="row" style="gap:6px;">
               <button id="recallRefreshBtn" class="btn sm">刷新日志</button>
               <button id="recallClearBtn" class="btn sm danger">清空日志</button>
             </div>
           </div>
-          <div id="recallLogList" class="stack" style="gap:6px;"><div class="muted" style="font-size:12px;">暂无召回日志</div></div>
+          <div id="recallFilterBar" class="recall-filter-bar" role="tablist" aria-label="检索工具筛选"></div>
+          <div id="recallLogList" class="stack" style="gap:8px;"><div class="muted" style="font-size:12px;">暂无检索调用日志</div></div>
         </div>
 
       <!-- Sub-tab: 人物墙 (Aurabot-style split view) -->
@@ -1967,10 +1851,10 @@
           <label class="field">机器人昵称 (botName)<input id="botName" type="text" /></label>
           <label class="field">具体模型 (modelFamily)
             <select id="modelFamily">
-              <option value="gemini-4-hydrogen">Gemini 4 Hydrogen（最轻量省额度）</option>
+              <option value="gemini-hydrogen">Gemini Hydrogen（最轻量省额度）</option>
               <option value="gemini-helium">Gemini Helium（极速轻量）</option>
-              <option value="gemini-4-carbon">Gemini 4 Carbon（均衡）</option>
-              <option value="gemini-4-neon">Gemini 4 Neon（主力）</option>
+              <option value="gemini-carbon">Gemini Carbon（均衡）</option>
+              <option value="gemini-neon">Gemini Neon（主力）</option>
               <option value="claude-sonnet-5.5">Claude Sonnet 5.5</option>
               <option value="claude-opus-5.5">Claude Opus 5.5</option>
             </select>
@@ -2010,7 +1894,7 @@
           <label class="field">群聊普通消息截断字数 (40~1000)<input id="maxMsgChars" type="number" min="40" max="1000" step="10" /></label>
           <label class="field">私聊/直呼消息截断字数 (80~2000)<input id="maxDirectMsgChars" type="number" min="80" max="2000" step="20" /></label>
           <div class="field" style="justify-content:center;">
-            <span>记忆召回 / 联想条数</span>
+            <span>记忆检索与保留策略</span>
             <button id="jumpMemSettingsFromBudget" type="button" class="btn sm" style="align-self:flex-start;">前往「长期记忆 → 记忆设置」</button>
           </div>
         </div>
@@ -2612,7 +2496,7 @@
       persona: ['角色塑造', '人设卡片', '浏览、编辑并一键启用人设卡。'],
       stickers: ['角色塑造', '表情包库', '内置表情预览、暗号复制与发送概率。'],
       config: ['对话行为', '模型与回复', '模型、思考强度、拆条发送、主动搭话与免打扰。'],
-      memory: ['记忆档案', '记忆与人物墙', '人物墙、分级长期记忆、人物关系、联想日志与隐私黑名单一体化管理。'],
+      memory: ['记忆档案', '记忆与人物墙', '人物墙、分级长期记忆、人物关系、按需检索日志与隐私黑名单一体化管理。'],
     };
     try {
       const lastRaw = localStorage.getItem('hepcat.lastTab');
@@ -2751,8 +2635,6 @@
 
     const dependentSettings = {
       memoryCompressEnabled: ['memoryCompressAfterDays'],
-      crossSessionEnabled: ['crossSessionMaxChars', 'crossSessionMaxHours'],
-      assocEnabled: ['assocExtraSlots', 'assocMinSim', 'assocHops', 'assocPerNode', 'assocHopDecay'],
     };
     function updateMemoryControlReadouts() {
       for (const [toggle, ids] of Object.entries(dependentSettings)) {
@@ -2765,18 +2647,18 @@
       if ($('chatIdleRotateDescVal')) $('chatIdleRotateDescVal').textContent = `空闲 ${idleMin} 分钟后`;
       if ($('chatIdleRotateBudgetVal')) $('chatIdleRotateBudgetVal').textContent = `空闲 ${idleMin} 分钟后`;
       const direct = Number($('maxMemoriesPerTurn')?.value ?? 3);
-      const assoc = Number($('assocExtraSlots')?.value ?? 2);
-      const minSim = Number($('assocMinSim')?.value ?? 0.45);
-      const decay = Number($('assocHopDecay')?.value ?? 0.65);
-      const assocOn = $('assocEnabled') ? $('assocEnabled').checked : true;
+      const onDemand = $('memoryOnDemandTools') ? $('memoryOnDemandTools').checked : true;
       if ($('maxMemoriesPerTurnVal')) $('maxMemoriesPerTurnVal').textContent = `${direct} 条`;
-      if ($('assocExtraSlotsVal')) $('assocExtraSlotsVal').textContent = `${assoc} 条`;
-      if ($('assocMinSimVal')) $('assocMinSimVal').textContent = `${Math.round(minSim * 100)}%`;
-      if ($('assocHopDecayVal')) $('assocHopDecayVal').textContent = `${Math.round(decay * 100)}%`;
       if ($('memRecallSummaryNote')) {
-        $('memRecallSummaryNote').textContent = direct === 0 ? '直接召回已关闭，本轮也不追加联想。'
-          : assocOn ? `每轮直接召回最多 ${direct} 条，联想最多 ${assoc} 条，共 ${direct + assoc} 条。`
-          : `每轮直接召回最多 ${direct} 条，联想已关闭。`;
+        if (onDemand) {
+          $('memRecallSummaryNote').textContent = direct === 0
+            ? '当前策略：已启用 v5 按需记忆查询工具（模型按需调用工具精准检索；兜底直接召回已设为 0 条）。'
+            : `当前策略：已启用 v5 按需记忆查询工具（优先按需调用工具检索；关闭按需工具时最多直接召回 ${direct} 条）。`;
+        } else {
+          $('memRecallSummaryNote').textContent = direct === 0
+            ? '当前策略：按需记忆查询工具与直接召回均已关闭，本轮不自动注入历史记忆。'
+            : `当前策略：按需记忆查询工具已关闭，每轮通过 FTS5 关键词最多直接召回 ${direct} 条记忆。`;
+        }
       }
     }
 
@@ -2788,32 +2670,38 @@
       const relations = data.relations || [];
       if ($('memRelCnt')) $('memRelCnt').textContent = String(relations.length);
       const stats = data.memoryStats || {};
-      const recalls = data.recallLogs || [];
-      if ($('memAssocCnt')) $('memAssocCnt').textContent = String(stats.assocEdges ?? recalls.length ?? 0);
-      if ($('memAssocStats')) {
-        $('memAssocStats').textContent = `账本 ${stats.ledgerCount || 0} · Wiki页 ${stats.wikiCardCount || 0} · 节点 ${stats.assocNodes || 0} · 边 ${stats.assocEdges || 0} · 向量 ${stats.embeddings || 0} · 过时 ${stats.obsolete || 0}`;
+      const recalls = Array.isArray(data.recallLogs) ? data.recallLogs : [];
+      const liveRecalls = cachedRecallLogs && cachedRecallLogs.length > recalls.length && !data.summaryOnly
+        ? cachedRecallLogs
+        : recalls;
+      if (!data.summaryOnly && (!cachedRecallLogs || recalls.length >= cachedRecallLogs.length || recalls.length === 0)) {
+        cachedRecallLogs = recalls;
       }
+      if ($('memAssocCnt')) $('memAssocCnt').textContent = String(liveRecalls.length || stats.recallLogs || 0);
 
-      // Aurabot-style top stats tiles
       const activeCnt = Number(stats.active ?? data.memoryCount ?? 0);
+      const permCnt = Number(stats.permanent ?? 0);
       const obsCnt = Number(stats.obsolete ?? 0);
       const compCnt = Number(stats.compressed ?? 0);
+      const wikiCnt = Number(stats.wikiCardCount ?? 0);
+      const ledgerCnt = Number(stats.ledgerCount ?? 0);
+      if ($('memAssocStats')) {
+        $('memAssocStats').textContent = `活跃 ${activeCnt} · 永久 ${permCnt} · Wiki页 ${wikiCnt} · 账本 ${ledgerCnt} · 过时 ${obsCnt}`;
+      }
+
       if ($('memStatActive')) $('memStatActive').textContent = String(activeCnt);
       if ($('memStatActiveSub')) {
-        const extra = [compCnt ? `概括 ${compCnt}` : '', obsCnt ? `过时 ${obsCnt}` : ''].filter(Boolean).join(' · ');
-        $('memStatActiveSub').textContent = extra ? `条长期记忆（${extra}）` : '条长期记忆';
+        const extra = [permCnt ? `永久 ${permCnt}` : '', compCnt ? `概括 ${compCnt}` : '', obsCnt ? `过时 ${obsCnt}` : ''].filter(Boolean).join(' · ');
+        $('memStatActiveSub').textContent = extra ? `条活跃记忆（${extra}）` : '条活跃记忆';
       }
-      if ($('memStatEmbed')) $('memStatEmbed').textContent = `${stats.embeddings ?? 0}`;
-      if ($('memStatEmbedSub')) {
-        $('memStatEmbedSub').textContent = stats.vectorReady === false
-          ? '条向量（本地模型未就绪）'
-          : `条向量已同步 / ${activeCnt}`;
+      if ($('memStatWiki')) $('memStatWiki').textContent = String(wikiCnt);
+      if ($('memStatWikiSub')) {
+        const relCnt = Number(stats.relations ?? relations.length ?? 0);
+        $('memStatWikiSub').textContent = relCnt ? `份人物 Wiki 页（关系 ${relCnt}）` : '份人物 Wiki 页';
       }
-      if ($('memStatAssoc')) $('memStatAssoc').textContent = String(stats.assocEdges ?? 0);
-      if ($('memStatAssocSub')) {
-        $('memStatAssocSub').textContent = stats.assocAt
-          ? `条关联 · ${new Date(stats.assocAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })}`
-          : '条联想关联';
+      if ($('memStatLedger')) $('memStatLedger').textContent = String(ledgerCnt);
+      if ($('memStatLedgerSub')) {
+        $('memStatLedgerSub').textContent = '条原始对话账本（FTS5）';
       }
       if ($('memStatLastDistill')) {
         $('memStatLastDistill').textContent = stats.lastDistillAt
@@ -2825,26 +2713,27 @@
           ? `补记进度更新 · 维护 ${stats.lastMaintDate}`
           : '补记进度更新';
       }
-      if ($('memAssocSettingHint')) {
-        $('memAssocSettingHint').textContent = `已建 ${stats.assocEdges ?? 0} 条关联（${stats.assocNodes ?? 0} 节点）${stats.assocAt ? ' · ' + new Date(stats.assocAt).toLocaleString('zh-CN', { hour12: false }) + ' 更新' : ''}；关闭后只做直接召回。`;
-      }
-      if ($('memVectorWarnNote')) {
-        const showWarn = stats.vectorReady === false && (data.config?.assocEnabled !== false);
-        $('memVectorWarnNote').classList.toggle('hidden', !showWarn);
-      }
       const mlBar = $('memMlDaemonBar');
       if (mlBar) {
         const ml = data.mlDaemon || data.mlHealth || stats.mlDaemon || null;
-        const hasVerifier = Boolean(ml && Object.prototype.hasOwnProperty.call(ml, 'verifierLoaded'));
-        const hasRerank = Boolean(ml && Object.prototype.hasOwnProperty.call(ml, 'rerankLoaded'));
+        const debounceOn = data.config?.smartDebounceEnabled !== false;
         const rssVal = Number(ml?.rssMB ?? stats.daemonRssMB);
-        if (hasVerifier || hasRerank || (Number.isFinite(rssVal) && rssVal > 0)) {
-          const parts = [];
-          if (hasVerifier) parts.push(`事实校验器 ${ml.verifierLoaded ? '已加载' : '未加载'}`);
-          if (hasRerank) parts.push(`重排器 ${ml.rerankLoaded ? '已加载' : '未加载'}`);
-          if (ml && Object.prototype.hasOwnProperty.call(ml, 'embedLoaded')) parts.push(`向量模型 ${ml.embedLoaded ? '已加载' : '未加载'}`);
+        const hasDebouncerKey = Boolean(ml && Object.prototype.hasOwnProperty.call(ml, 'debouncerLoaded'));
+        const daemonRunning = Boolean(ml && (Number(ml.pid) > 0 || (Number.isFinite(rssVal) && rssVal > 0) || ml.debouncerLoaded));
+        if (!debounceOn && !daemonRunning) {
+          mlBar.textContent = '智能防抖服务：已关闭';
+          mlBar.classList.remove('hidden');
+        } else if (daemonRunning || hasDebouncerKey) {
+          const modelName = String(ml?.debouncerModel || 'debouncer-small').trim() || 'debouncer-small';
+          const statusLabel = ml?.debouncerLoaded
+            ? `${modelName} 已加载`
+            : (ml?.debouncerAvailable === false ? '模型未就绪' : `${modelName} 按需待命`);
+          const parts = [statusLabel];
+          if (hasDebouncerKey || Number.isFinite(Number(ml?.completeCalls))) {
+            parts.push(`已判 ${Number(ml?.completeCalls) || 0} 次`);
+          }
           if (Number.isFinite(rssVal) && rssVal > 0) parts.push(`RSS ${rssVal.toFixed(1)} MB`);
-          mlBar.textContent = `ML 常驻服务：${parts.join(' · ')}`;
+          mlBar.textContent = `智能防抖服务：${parts.join(' · ')}`;
           mlBar.classList.remove('hidden');
         } else {
           mlBar.classList.add('hidden');
@@ -2861,7 +2750,7 @@
         }
       }
 
-      renderRecallLogs(recalls);
+      renderRecallLogs(liveRecalls);
 
       const relList = $('memRelList');
       if (relList) {
@@ -2893,84 +2782,382 @@
       }
     }
 
+    let recallToolFilter = 'all';
+    let cachedRecallLogs = null;
+    let currentMemSubTab = 'list';
+
+    const RECALL_TOOL_FILTERS = [
+      { key: 'all', label: '全部' },
+      { key: 'memory_query_person', label: '👤 人物查询' },
+      { key: 'memory_query_by_date', label: '📅 日期查询' },
+      { key: 'memory_query_event', label: '🔍 事件查询' },
+      { key: 'memory_query_evidence', label: '🧾 原文核证' },
+      { key: 'layer2_cue', label: '💡 极薄线索' },
+    ];
+
+    const TRACE_TOOL_VISUALS = {
+      memory_query_person: { label: '👤 人物查询', cls: 't-person' },
+      memory_query_by_date: { label: '📅 日期查询', cls: 't-date' },
+      memory_query_event: { label: '🔍 事件查询', cls: 't-event' },
+      memory_query_evidence: { label: '🧾 原文核证', cls: 't-evidence' },
+      layer2_cue: { label: '💡 私聊线索', cls: 't-cue' },
+    };
+
+    const TRACE_REASON_LABELS = {
+      turn_request_budget_exceeded: '请求总预算上限',
+      turn_tool_budget_exceeded: '工具调用预算上限',
+      duplicate_tool_call_limit: '重复调用熔断',
+      invalid_time_spec: '时间参数无效',
+      empty_time_spec: '时间参数为空',
+      query_error: '查询执行异常',
+    };
+
+    function classifyRecallEntryTool(entry) {
+      const head = Array.isArray(entry?.hits) && entry.hits[0]?._meta === true ? entry.hits[0] : null;
+      if (!head) return 'legacy';
+      if (head.entryType === 'layer2_cue' || head.toolName === 'layer2_cue') return 'layer2_cue';
+      return String(head.toolName || 'unknown');
+    }
+
+    function fmtTimeSec(ms) {
+      const num = Number(ms);
+      if (!Number.isFinite(num) || num <= 0) return '';
+      const d = new Date(num);
+      if (!Number.isFinite(d.getTime())) return '';
+      const pad = (v) => String(v).padStart(2, '0');
+      return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    }
+
+    function formatTraceWhereLabel(whereKey) {
+      const wk = String(whereKey || 'global').trim();
+      if (wk.startsWith('group:')) {
+        const gid = wk.slice(6);
+        let gName = (typeof getGroupLabelForId === 'function' && getGroupLabelForId(gid)) || '';
+        if (!gName && Array.isArray(state?.groups)) {
+          const found = state.groups.find((g) => String(g?.group_id ?? g?.id ?? '') === gid);
+          if (found) gName = String(found.group_name || found.name || '').trim();
+        }
+        return gName ? `群 ${gName} (${gid})` : `群 (${gid})`;
+      }
+      if (wk.startsWith('private:') || wk.startsWith('user:')) {
+        const uid = wk.replace(/^(?:private|user):/, '').replace(/:work$/, '');
+        const prof = Array.isArray(state?.profiles)
+          ? state.profiles.find((p) => String(p?.user_id || '') === uid)
+          : null;
+        const nick = String(prof?.nickname || prof?.alias || '').trim();
+        return nick && nick !== uid ? `私聊 ${nick} (${uid})` : `私聊 (${uid})`;
+      }
+      if (wk === 'global') return '全局';
+      return wk;
+    }
+
+    function formatTimeSpecZh(ts) {
+      if (!ts || typeof ts !== 'object') return '';
+      const partMap = { morning: '早上', noon: '中午', afternoon: '下午', evening: '晚上', night: '深夜', late_night: '凌晨' };
+      const dp = ts.dayPart ? ` ${partMap[ts.dayPart] || ts.dayPart}` : '';
+      if (ts.date) return `${ts.date}${dp}`;
+      if (ts.year && ts.month && ts.day) {
+        return `${ts.year}-${String(ts.month).padStart(2, '0')}-${String(ts.day).padStart(2, '0')}${dp}`;
+      }
+      if (ts.unit !== undefined) {
+        const unitMap = { day: '天', week: '周', month: '月' };
+        const u = unitMap[ts.unit] || ts.unit;
+        const off = Number(ts.offset) || 0;
+        const anchor = ts.reference === 'anchor_date' && ts.anchorDate?.year
+          ? `${ts.anchorDate.year}-${String(ts.anchorDate.month || 1).padStart(2, '0')}-${String(ts.anchorDate.day || 1).padStart(2, '0')} `
+          : '';
+        if (!anchor && ts.unit === 'day' && off === 0) return `今天${dp}`;
+        if (!anchor && ts.unit === 'day' && off === -1) return `昨天${dp}`;
+        if (!anchor && ts.unit === 'day' && off === -2) return `前天${dp}`;
+        const wk = ts.weekday ? ` 周${ts.weekday}` : '';
+        return `${anchor}${off >= 0 ? `+${off}` : off}${u}${wk}${dp}`;
+      }
+      if (ts.startMs || ts.endMs) {
+        return `${fmtTime(ts.startMs) || ts.startMs || ''} ~ ${fmtTime(ts.endMs) || ts.endMs || ''}`;
+      }
+      return JSON.stringify(ts);
+    }
+
+    function formatTraceArgPairs(meta) {
+      const args = meta?.args && typeof meta.args === 'object' ? meta.args : {};
+      const pairs = [];
+      const pushPair = (k, v) => {
+        const text = String(v ?? '').trim();
+        if (text) pairs.push([k, text]);
+      };
+      const purposeMap = { identity: '身份识别', intro: '人物介绍', topic: '话题检索' };
+      const stageMap = { due: '待跟进', upcoming: '待发生', ongoing: '进行中', recent_past: '刚过' };
+
+      if (args.personRef !== undefined) pushPair('对象', args.personRef);
+      if (args.purpose !== undefined) pushPair('目的', purposeMap[args.purpose] || args.purpose);
+      if (args.facets !== undefined) {
+        const fc = Array.isArray(args.facets) ? args.facets.filter(Boolean).join('、') : String(args.facets);
+        pushPair('侧重点', fc);
+      }
+      if (args.timeSpec && typeof args.timeSpec === 'object') {
+        const isExactDateOnly = Boolean(args.timeSpec.date && !args.timeSpec.dayPart);
+        pushPair(isExactDateOnly ? '日期' : '时间', formatTimeSpecZh(args.timeSpec));
+      }
+      if (args.topicTerms !== undefined) {
+        const terms = Array.isArray(args.topicTerms) ? args.topicTerms.filter(Boolean).join(' · ') : String(args.topicTerms);
+        pushPair('关键词', terms);
+      }
+      if (Array.isArray(args.memoryIds) && args.memoryIds.length) {
+        pushPair('记忆ID', args.memoryIds.map((n) => `#${n}`).join(', '));
+      }
+      if (Array.isArray(args.logIds) && args.logIds.length) {
+        pushPair('原话ID', args.logIds.map((n) => `#${n}`).join(', '));
+      }
+      if (args.maxRecent !== undefined) pushPair('近期消息上限', `${args.maxRecent} 条`);
+      if (args.budget !== undefined) pushPair('采样上限', `${args.budget} 条`);
+      else if (args.limit !== undefined) pushPair('条数上限', `${args.limit} 条`);
+      if (args.afterLogId) pushPair('续页起点', `#${args.afterLogId}`);
+      if (args.speakerId !== undefined) pushPair('发言者', args.speakerId);
+      if (args.stage !== undefined) pushPair('阶段', stageMap[args.stage] || args.stage);
+      if (args.day !== undefined) pushPair('日期', args.day);
+
+      const handled = new Set([
+        'personRef', 'purpose', 'facets', 'timeSpec', 'topicTerms',
+        'memoryIds', 'logIds', 'maxRecent', 'budget', 'limit',
+        'afterLogId', 'afterCreatedAt', 'maxLogId', 'snapshotMaxLogId',
+        'speakerId', 'stage', 'day',
+      ]);
+      for (const [k, v] of Object.entries(args)) {
+        if (handled.has(k) || v === null || v === undefined || v === '') continue;
+        pushPair(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+      }
+      return pairs;
+    }
+
+    function renderRecallFilterBar(allLogs) {
+      const bar = $('recallFilterBar');
+      if (!bar) return;
+      bar.innerHTML = '';
+      const counts = { all: allLogs.length };
+      for (const f of RECALL_TOOL_FILTERS) {
+        if (f.key !== 'all') counts[f.key] = 0;
+      }
+      for (const entry of allLogs) {
+        const cat = classifyRecallEntryTool(entry);
+        if (Object.prototype.hasOwnProperty.call(counts, cat)) counts[cat] += 1;
+      }
+      for (const f of RECALL_TOOL_FILTERS) {
+        const btn = panelElement('button', `recall-pill${recallToolFilter === f.key ? ' on' : ''}`);
+        btn.type = 'button';
+        btn.setAttribute('role', 'tab');
+        btn.setAttribute('aria-selected', recallToolFilter === f.key ? 'true' : 'false');
+        const lbl = document.createElement('span');
+        lbl.textContent = f.label;
+        const cnt = panelElement('span', 'cnt mono', String(counts[f.key] || 0));
+        btn.appendChild(lbl);
+        btn.appendChild(cnt);
+        btn.addEventListener('click', () => {
+          recallToolFilter = f.key;
+          renderRecallLogs(cachedRecallLogs || allLogs);
+        });
+        bar.appendChild(btn);
+      }
+    }
+
+    function previewKindClass(kind) {
+      if (kind === 'wiki' || kind === 'cue') return 'k-wiki';
+      if (kind === 'log') return 'k-log';
+      if (kind === 'episode') return 'k-episode';
+      if (kind === 'relation') return 'k-relation';
+      return '';
+    }
+
     function renderRecallLogs(logs) {
       const box = $('recallLogList');
       if (!box) return;
+      const allLogs = Array.isArray(logs) ? logs : [];
+      cachedRecallLogs = allLogs;
+      renderRecallFilterBar(allLogs);
       box.innerHTML = '';
-      if (!Array.isArray(logs) || logs.length === 0) {
+
+      const filtered = recallToolFilter === 'all'
+        ? allLogs
+        : allLogs.filter((entry) => classifyRecallEntryTool(entry) === recallToolFilter);
+
+      if (filtered.length === 0) {
         const empty = panelElement('div', 'muted');
         empty.style.fontSize = '12px';
-        empty.textContent = '暂无召回日志';
+        empty.textContent = allLogs.length === 0 ? '暂无检索调用日志' : '当前筛选分类下暂无记录';
         box.appendChild(empty);
         return;
       }
-      for (const entry of logs.slice(0, 30)) {
-        const card = panelElement('div', 'mem-item');
-        card.style.flexDirection = 'column';
-        card.style.gap = '4px';
-        const head = panelElement('div', 'row');
-        head.style.cssText = 'gap:6px;flex-wrap:wrap;font-size:11.5px;';
-        const ts = panelElement('span', 'muted mono', entry.at ? new Date(entry.at).toLocaleString('zh-CN', { hour12: false }) : '');
-        const wk = panelElement('span', 'chip', entry.whereKey || 'global');
-        const q = panelElement('strong', undefined, entry.query || '(无查询词)');
-        head.appendChild(ts);
-        head.appendChild(wk);
-        head.appendChild(q);
-        card.appendChild(head);
-        const hits = Array.isArray(entry.hits) ? entry.hits : [];
-        if (hits.length > 0) {
-          for (const h of hits.slice(0, 6)) {
-            const line = panelElement('div', 'muted');
-            line.style.fontSize = '11.5px';
-            const hopTag = h.hop ? `[联想${h.hop}${h.via ? `←#${h.via}` : ''}] ` : '';
-            const whyTag = Array.isArray(h.why) && h.why.length ? ` (${h.why.join(',')})` : '';
-            line.textContent = `#${h.id} ${hopTag}${h.text || ''} · ${Number(h.score || 0).toFixed(3)}${whyTag}`;
-            card.appendChild(line);
+
+      for (const entry of filtered.slice(0, 100)) {
+        const hits = Array.isArray(entry?.hits) ? entry.hits : [];
+        const meta = hits[0]?._meta === true ? hits[0] : null;
+
+        if (!meta) {
+          // Smooth legacy recall log fallback (without association hop wording)
+          const card = panelElement('div', 'trace-card');
+          const head = panelElement('div', 'trace-head');
+          const left = panelElement('div', 'trace-head-left');
+          left.appendChild(panelElement('span', 'muted mono', fmtTimeSec(entry.at)));
+          left.appendChild(panelElement('span', 'chip', formatTraceWhereLabel(entry.whereKey)));
+          left.appendChild(panelElement('strong', undefined, entry.query || '(无查询词)'));
+          head.appendChild(left);
+          card.appendChild(head);
+          if (hits.length > 0) {
+            const list = panelElement('div', 'trace-preview-list');
+            for (const h of hits.slice(0, 6)) {
+              const row = panelElement('div', 'trace-preview-item');
+              const main = panelElement('div', 'trace-preview-main');
+              main.appendChild(panelElement('span', 'trace-kind-tag', `#${h.id ?? '?'}`));
+              main.appendChild(panelElement('span', 'trace-preview-text', String(h.text || h.content || '')));
+              row.appendChild(main);
+              if (h.score !== undefined) {
+                row.appendChild(panelElement('span', 'trace-preview-sub mono', Number(h.score || 0).toFixed(3)));
+              }
+              list.appendChild(row);
+            }
+            card.appendChild(list);
+          } else {
+            card.appendChild(panelElement('div', 'trace-summary', '未命中相关记录'));
           }
-        } else {
-          const none = panelElement('div', 'muted');
-          none.style.fontSize = '11.5px';
-          none.textContent = '（未命中）';
-          card.appendChild(none);
+          box.appendChild(card);
+          continue;
         }
+
+        const cat = classifyRecallEntryTool(entry);
+        const vis = TRACE_TOOL_VISUALS[cat] || { label: `🔧 ${meta.toolName || '工具查询'}`, cls: 't-person' };
+        const isOk = meta.ok !== false;
+        const isSilent = meta.delivered === false;
+        const card = panelElement('div', `trace-card${!isOk ? ' is-err' : ''}${isSilent ? ' is-silent' : ''}`);
+
+        // 1. Header bar
+        const head = panelElement('div', 'trace-head');
+        const headLeft = panelElement('div', 'trace-head-left');
+        headLeft.appendChild(panelElement('span', 'muted mono', fmtTimeSec(entry.at)));
+        headLeft.appendChild(panelElement('span', 'chip', formatTraceWhereLabel(entry.whereKey)));
+        headLeft.appendChild(panelElement('span', `trace-tool-badge ${vis.cls}`, vis.label));
+
+        const headRight = panelElement('div', 'trace-head-right');
+        if (meta.cacheHit) {
+          headRight.appendChild(panelElement('span', 'chip ok', '⚡ 同轮缓存'));
+        } else if (cat !== 'layer2_cue') {
+          headRight.appendChild(panelElement('span', 'chip mono', `${Number(meta.elapsedMs) || 0} ms`));
+        }
+        const respBytes = Math.max(0, Number(meta.responseBytes) || 0);
+        const maxBytes = Math.max(1, Number(meta.maxBytes) || 6000);
+        const pct = Math.min(100, Math.round((respBytes / maxBytes) * 100));
+        const meter = panelElement('span', 'trace-byte-meter mono');
+        const meterTxt = document.createElement('span');
+        meterTxt.textContent = `${respBytes} B / ${maxBytes} B`;
+        const barWrap = panelElement('span', 'trace-byte-bar');
+        const barFill = panelElement('span', `trace-byte-fill${pct >= 95 ? ' high' : (pct >= 75 ? ' warn' : '')}`);
+        barFill.style.width = `${pct}%`;
+        barWrap.appendChild(barFill);
+        meter.appendChild(meterTxt);
+        meter.appendChild(barWrap);
+        headRight.appendChild(meter);
+
+        if (meta.budgetTrimmed) {
+          headRight.appendChild(panelElement('span', 'chip perm', '✂️ 预算裁剪'));
+        }
+        if (meta.ftsDegraded) {
+          headRight.appendChild(panelElement('span', 'chip perm', '⚠️ 索引降级'));
+        }
+        if (isSilent) {
+          headRight.appendChild(panelElement('span', 'chip', '🤫 查后未插话'));
+        }
+        if (!isOk) {
+          const reasonZh = TRACE_REASON_LABELS[meta.reason] || meta.reason || '调用未通过';
+          headRight.appendChild(panelElement('span', 'chip err', `⛔ ${reasonZh}`));
+        }
+        head.appendChild(headLeft);
+        head.appendChild(headRight);
+        card.appendChild(head);
+
+        // 2. Arguments bar
+        const argPairs = formatTraceArgPairs(meta);
+        if (argPairs.length > 0) {
+          const argsRow = panelElement('div', 'trace-args');
+          for (const [k, v] of argPairs) {
+            const kv = panelElement('span', 'trace-arg-kv');
+            kv.appendChild(panelElement('span', 'trace-arg-k', `${k}:`));
+            kv.appendChild(panelElement('span', 'trace-arg-v', v));
+            argsRow.appendChild(kv);
+          }
+          card.appendChild(argsRow);
+        }
+
+        // 3. Result counts & categorized preview list
+        const c = meta.counts && typeof meta.counts === 'object' ? meta.counts : {};
+        const countParts = [];
+        if (Number(c.wiki) > 0) countParts.push(`人物Wiki ${c.wiki}`);
+        if (Number(c.candidates) > 0) countParts.push(`候选人物 ${c.candidates}`);
+        if (Number(c.memories) > 0) countParts.push(`长期记忆 ${c.memories}`);
+        if (Number(c.relations) > 0) countParts.push(`人物关系 ${c.relations}`);
+        if (Number(c.episodes) > 0) countParts.push(`近期动态 ${c.episodes}`);
+        if (Number(c.logs) > 0) countParts.push(`原始聊天 ${c.logs}`);
+        if (Number(c.cue) > 0) countParts.push(`私聊线索 ${c.cue}`);
+
+        const previews = hits.slice(1).filter((p) => p && typeof p === 'object' && p.text);
+        const summaryLine = panelElement('div', 'trace-summary');
+        if (countParts.length > 0) {
+          summaryLine.textContent = `返回：${countParts.join(' · ')}`;
+        } else if (!isOk) {
+          const reasonZh = TRACE_REASON_LABELS[meta.reason] || meta.reason || '调用被拦截';
+          summaryLine.textContent = `未返回记录（${reasonZh}）`;
+        } else {
+          summaryLine.textContent = '未命中相关记录';
+        }
+        card.appendChild(summaryLine);
+
+        if (previews.length > 0) {
+          const listBox = panelElement('div', 'trace-preview-list');
+          const extraRows = [];
+          previews.forEach((p, idx) => {
+            const item = panelElement('div', 'trace-preview-item');
+            if (idx >= 4) {
+              item.classList.add('hidden');
+              extraRows.push(item);
+            }
+            const main = panelElement('div', 'trace-preview-main');
+            const badgeLabel = p.badge ? `[${p.badge}]` : `[${p.kind || '记录'}]`;
+            main.appendChild(panelElement('span', `trace-kind-tag ${previewKindClass(p.kind)}`.trim(), badgeLabel));
+            main.appendChild(panelElement('span', 'trace-preview-text', String(p.text || '')));
+            item.appendChild(main);
+            if (p.sub) {
+              item.appendChild(panelElement('span', 'trace-preview-sub', String(p.sub)));
+            }
+            listBox.appendChild(item);
+          });
+          card.appendChild(listBox);
+
+          if (extraRows.length > 0) {
+            let expanded = false;
+            const toggleBtn = panelElement('button', 'btn sm', `展开全部 ${previews.length} 条 ▾`);
+            toggleBtn.type = 'button';
+            toggleBtn.style.alignSelf = 'flex-start';
+            toggleBtn.addEventListener('click', () => {
+              expanded = !expanded;
+              for (const r of extraRows) r.classList.toggle('hidden', !expanded);
+              toggleBtn.textContent = expanded ? '收起 ▴' : `展开全部 ${previews.length} 条 ▾`;
+            });
+            card.appendChild(toggleBtn);
+          }
+        }
+
         box.appendChild(card);
       }
     }
 
-    function renderAssocPreview(res) {
-      const box = $('assocPreviewOut');
-      if (!box) return;
-      box.innerHTML = '';
-      const hits = Array.isArray(res?.hits) ? res.hits : [];
-      if (hits.length === 0) {
-        const empty = panelElement('div', 'muted');
-        empty.style.fontSize = '12px';
-        empty.textContent = '未匹配到相关记忆或联想节点。';
-        box.appendChild(empty);
-        return;
-      }
-      for (const h of hits) {
-        const row = panelElement('div', 'mem-item');
-        row.style.flexDirection = 'column';
-        row.style.gap = '3px';
-        const top = panelElement('div', 'row');
-        top.style.cssText = 'gap:6px;flex-wrap:wrap;font-size:11.5px;';
-        const idEl = panelElement('span', 'mono muted', `#${h.id}`);
-        const scopeEl = panelElement('span', 'chip', h.scope || 'global');
-        top.appendChild(idEl);
-        top.appendChild(scopeEl);
-        if (h.hop) {
-          const hopEl = panelElement('span', 'chip warn', `联想${h.hop}跳${h.via ? ` ← #${h.via}` : ''}`);
-          top.appendChild(hopEl);
+    async function loadRecallLogs() {
+      try {
+        const res = await callTool('qq_memory_recalls', { action: 'list', limit: 100 });
+        const logs = Array.isArray(res?.logs) ? res.logs : [];
+        cachedRecallLogs = logs;
+        if ($('memAssocCnt')) {
+          $('memAssocCnt').textContent = String(logs.length || res?.stats?.recallLogs || state?.memoryStats?.recallLogs || 0);
         }
-        const scEl = panelElement('span', 'muted mono', `${Number(h.score || 0).toFixed(4)} ${(h.why || []).join(' ')}`);
-        top.appendChild(scEl);
-        const txt = document.createElement('div');
-        txt.style.fontSize = '12.5px';
-        txt.textContent = `${h.subject ? `${h.subject}: ` : ''}${h.content || ''}`;
-        row.appendChild(top);
-        row.appendChild(txt);
-        box.appendChild(row);
+        renderRecallLogs(logs);
+      } catch (err) {
+        toast(err?.message || '刷新检索日志失败', true);
       }
     }
 
@@ -3089,7 +3276,7 @@
             if (m.subject && m.subject !== pg.name) {
               const subSpan = document.createElement('span'); subSpan.className = 'muted'; subSpan.textContent = m.subject; topLine.appendChild(subSpan);
             }
-            const srcMap = { 'deepseek-distill': 'DeepSeek整理', 'self-distill': '主模型整理', rotation: '轮换前记忆', inline: '内联记事', command: '指令记住', tool: '工具写入', panel: '面板添加', abstract: '压缩概括', crystallized: '历史结晶' };
+            const srcMap = { 'deepseek-distill': 'DeepSeek整理', 'self-distill': '主模型整理', rotation: '轮换前记忆', inline: '对话即时记', command: '指令记住', tool: '工具写入', panel: '面板添加', abstract: '压缩概括', crystallized: '历史结晶' };
             if (m.source && srcMap[m.source]) {
               const srcSpan = panelElement('span', 'muted');
               srcSpan.style.fontSize = '11px';
@@ -3250,7 +3437,7 @@
       'topMasterToggle', 'swDryRun', 'swProactive',
       'memQuery', 'memTierFilter', 'memTopScopeFilter', 'memShowObsolete',
       'pwQuery', 'pwGroupFilter', 'pwTagFilter', 'pwStatusFilter',
-      'tokRangeSelect', 'stickerQuery', 'assocQuery',
+      'tokRangeSelect', 'stickerQuery',
     ]);
     document.addEventListener('input', (ev) => {
       const id = ev.target?.id;
@@ -3314,7 +3501,8 @@
         badge.className = 'badge ' + runStatus[0];
         badge.innerHTML = '<span class="dot"></span><span>' + runStatus[1] + '</span>';
       }
-      $('kpiModel').textContent = cfg.resolvedModelId || `${cfg.modelFamily}-${cfg.thinkingLevel}`;
+      const fmtModelName = (s) => String(s || '').replace(/\bgemini-4-/gi, 'gemini-');
+      $('kpiModel').textContent = fmtModelName(cfg.resolvedModelId || `${cfg.modelFamily}-${cfg.thinkingLevel}`);
       const activePersonaObj = (data.personas || []).find((p) => p.id === (typeof data.activePersona === 'string' ? data.activePersona : data.activePersona?.id));
       $('kpiPersona').textContent = activePersonaObj?.name || data.activePersona?.name || cfg.activePersona || '--';
       const activeMemCnt = data.memoryCount ?? (data.memories || []).filter((m) => Number(m.obsolete || 0) === 0).length;
@@ -3527,7 +3715,7 @@
       // Config form (preserve focused or dirty controls during periodic status refreshes)
       setValSafe('ownerQQ', cfg.ownerQQ || '');
       setValSafe('botName', cfg.botName || '');
-      setValSafe('modelFamily', cfg.modelFamily || 'gemini-helium');
+      setValSafe('modelFamily', fmtModelName(cfg.modelFamily || 'gemini-helium'));
       setValSafe('thinkingLevel', cfg.thinkingLevel || 'low');
       setValSafe('debounceMs', cfg.groupDebounceMs || 3000);
       setCheckedSafe('smartDebounceEnabled', cfg.smartDebounceEnabled !== false);
@@ -3582,23 +3770,11 @@
       setCheckedSafe('memoryGroupPublicEnabled', cfg.memoryGroupPublicEnabled !== false);
       setCheckedSafe('memoryTierGrowEnabled', cfg.memoryTierGrowEnabled !== false);
       setCheckedSafe('affinityEnabled', cfg.affinityEnabled !== false);
-      setCheckedSafe('assocEnabled', cfg.assocEnabled !== false);
-      setValSafe('assocExtraSlots', cfg.assocExtraSlots ?? 2);
-      setValSafe('assocHops', String(cfg.assocHops ?? 2));
-      setValSafe('assocMinSim', String(cfg.assocMinSim ?? 0.45));
-      setValSafe('assocPerNode', cfg.assocPerNode ?? 4);
-      setValSafe('assocHopDecay', String(cfg.assocHopDecay ?? 0.65));
-      setCheckedSafe('crossSessionEnabled', cfg.crossSessionEnabled !== false);
-      setValSafe('crossSessionMaxChars', cfg.crossSessionMaxChars ?? 400);
-      setValSafe('crossSessionMaxHours', cfg.crossSessionMaxHours ?? 24);
+      setValSafe('maxMemoriesPerTurn', cfg.maxMemoriesPerTurn ?? 3);
       setCheckedSafe('memoryCompressEnabled', Boolean(cfg.memoryCompressEnabled));
       setValSafe('memoryCompressAfterDays', cfg.memoryCompressAfterDays ?? 14);
       setCheckedSafe('memoryOnDemandTools', cfg.memoryOnDemandTools !== false);
-      setValSafe('memoryAuditMode', String(cfg.memoryAuditMode || 'local'));
-      setCheckedSafe('memoryEmbeddingSyncEnabled', cfg.memoryEmbeddingSyncEnabled !== false);
-      setCheckedSafe('assocAutoRebuild', Boolean(cfg.assocAutoRebuild));
-      setValSafe('weeklyAuditCandidateMode', String(cfg.weeklyAuditCandidateMode || 'vector'));
-      setCheckedSafe('weeklyAuditVectorlessShadow', Boolean(cfg.weeklyAuditVectorlessShadow));
+      setValSafe('memoryAuditMode', cfg.memoryAuditMode === 'local' ? 'local' : 'cloud');
       updateMemoryControlReadouts();
       setCheckedSafe('autoThinkingRouter', cfg.autoThinkingRouter !== false);
       setValSafe('pokeCooldownSec', cfg.pokeCooldownSec ?? 10);
@@ -3664,7 +3840,7 @@
         $('heroStatus').className = 'hero-status ' + runStatus[0];
         $('heroStatus').textContent = '● ' + runStatus[1];
       }
-      if ($('heroSub')) $('heroSub').textContent = `QQ ${activeQQ} · 模型 ${cfg.resolvedModelId || cfg.modelFamily || '--'} · 人设 ${cfg.activePersona || 'default'}`;
+      if ($('heroSub')) $('heroSub').textContent = `QQ ${activeQQ} · 模型 ${fmtModelName(cfg.resolvedModelId || cfg.modelFamily || '--')} · 人设 ${cfg.activePersona || 'default'}`;
       if ($('heroGroups')) $('heroGroups').textContent = cfg.allowAllGroups ? '全部' : String((cfg.allowedGroups || []).length);
       if ($('heroMem')) $('heroMem').textContent = String(data.memoryCount ?? data.memories?.length ?? 0);
 
@@ -3689,7 +3865,7 @@
           },
           {
             title: '对话与人设', dot: runStatus[0], state: runStatus[0] === 'ok' ? '已配置' : runStatus[1],
-            rows: [['模型', cfg.modelFamily || '--'], ['人设', cfg.activePersona || 'default']],
+            rows: [['模型', fmtModelName(cfg.modelFamily || '--')], ['人设', cfg.activePersona || 'default']],
             link: '编辑人设 →', tab: 'persona',
           },
           {
@@ -3837,7 +4013,9 @@
       if (state) renderGroupedMemories(state.memories || [], state.profiles || [], state.config?.ownerQQ || '');
     });
     $('memRefreshBtn').addEventListener('click', refreshStatus);
-    function switchMemorySubTab(target) {
+    function switchMemorySubTab(rawTarget) {
+      const target = rawTarget === 'sharing' ? 'list' : (rawTarget || 'list');
+      currentMemSubTab = target;
       document.querySelectorAll('[data-mem-sub]').forEach((b) => {
         const active = b.getAttribute('data-mem-sub') === target;
         b.classList.toggle('on', active);
@@ -3845,12 +4023,12 @@
       });
       if ($('memSubList')) $('memSubList').classList.toggle('hidden', target !== 'list');
       if ($('memSubSettings')) $('memSubSettings').classList.toggle('hidden', target !== 'settings');
-      if ($('memSubSharing')) $('memSubSharing').classList.toggle('hidden', target !== 'sharing');
       if ($('memSubRel')) $('memSubRel').classList.toggle('hidden', target !== 'relations');
       if ($('memSubAssoc')) $('memSubAssoc').classList.toggle('hidden', target !== 'assoc');
       if ($('pwPaneWall')) $('pwPaneWall').classList.toggle('hidden', target !== 'wall');
       if ($('pwPanePrivacy')) $('pwPanePrivacy').classList.toggle('hidden', target !== 'privacy');
       if (target === 'wall') ensurePersonaWallLoaded();
+      if (target === 'assoc') loadRecallLogs();
     }
     document.querySelectorAll('[data-mem-sub]').forEach((btn) => {
       btn.addEventListener('click', () => switchMemorySubTab(btn.getAttribute('data-mem-sub')));
@@ -3860,7 +4038,7 @@
       switchMemorySubTab('settings');
     };
     $('jumpMemSettingsFromBudget')?.addEventListener('click', jumpToMemSettings);
-    ['chatIdleRotateMin', 'maxMemoriesPerTurn', 'assocExtraSlots', 'assocMinSim', 'assocHopDecay', ...Object.keys(dependentSettings)].forEach((id) => {
+    ['chatIdleRotateMin', 'maxMemoriesPerTurn', 'memoryOnDemandTools', ...Object.keys(dependentSettings)].forEach((id) => {
       $(id)?.addEventListener('input', updateMemoryControlReadouts);
       $(id)?.addEventListener('change', updateMemoryControlReadouts);
     });
@@ -3874,24 +4052,20 @@
         memoryDistillIntervalMin: Math.max(5, Math.min(1440, Number($('memoryDistillIntervalMin')?.value) || 120)),
         memoryDistillDailyBatches: Math.max(1, Math.min(200, Number($('memoryDistillDailyBatches')?.value) || 30)),
         maxMemoriesPerTurn: Math.max(0, Math.min(10, Number($('maxMemoriesPerTurn')?.value ?? 3))),
-        assocExtraSlots: Math.max(0, Math.min(4, Number($('assocExtraSlots')?.value ?? 2))),
+        assocExtraSlots: 0,
         memoryShortTermEnabled: Boolean(state?.config?.memoryShortTermEnabled),
-        assocEnabled: $('assocEnabled') ? $('assocEnabled').checked : true,
-        assocMinSim: Math.max(0.25, Math.min(0.95, Number($('assocMinSim')?.value ?? 0.45))),
-        assocHops: Math.max(1, Math.min(2, Number($('assocHops')?.value ?? 2))),
-        assocPerNode: Math.max(1, Math.min(8, Math.round(Number($('assocPerNode')?.value) || 4))),
-        assocHopDecay: Math.max(0.1, Math.min(1, Number($('assocHopDecay')?.value ?? 0.65))),
+        assocEnabled: false,
         memoryTierGrowEnabled: $('memoryTierGrowEnabled') ? $('memoryTierGrowEnabled').checked : true,
         affinityEnabled: $('affinityEnabled') ? $('affinityEnabled').checked : true,
         memoryGroupImpressionEnabled: Boolean(state?.config?.memoryGroupImpressionEnabled),
         memoryCompressEnabled: Boolean($('memoryCompressEnabled')?.checked),
         memoryCompressAfterDays: Math.max(3, Math.min(365, Math.round(Number($('memoryCompressAfterDays')?.value) || 14))),
         memoryOnDemandTools: $('memoryOnDemandTools') ? $('memoryOnDemandTools').checked : true,
-        memoryAuditMode: $('memoryAuditMode')?.value || 'local',
-        memoryEmbeddingSyncEnabled: $('memoryEmbeddingSyncEnabled') ? $('memoryEmbeddingSyncEnabled').checked : true,
-        assocAutoRebuild: Boolean($('assocAutoRebuild')?.checked),
-        weeklyAuditCandidateMode: $('weeklyAuditCandidateMode')?.value || 'vector',
-        weeklyAuditVectorlessShadow: Boolean($('weeklyAuditVectorlessShadow')?.checked),
+        memoryAuditMode: $('memoryAuditMode')?.value === 'local' ? 'local' : 'cloud',
+        memoryEmbeddingSyncEnabled: false,
+        assocAutoRebuild: false,
+        weeklyAuditCandidateMode: 'vectorless',
+        weeklyAuditVectorlessShadow: false,
       };
       await callTool('qq_config_update', payload);
       await refreshStatus();
@@ -3899,38 +4073,6 @@
     }
     $('saveMemorySettingsBtn')?.addEventListener('click', saveMemorySettings);
     $('saveMemorySettingsBtn2')?.addEventListener('click', saveMemorySettings);
-    $('saveMemorySharingBtn')?.addEventListener('click', async () => {
-      await callTool('qq_config_update', {
-        crossSessionEnabled: $('crossSessionEnabled') ? $('crossSessionEnabled').checked : true,
-        crossSessionMaxChars: Math.max(120, Math.min(1200, Math.round(Number($('crossSessionMaxChars')?.value) || 400))),
-        crossSessionMaxHours: Math.max(1, Math.min(72, Math.round(Number($('crossSessionMaxHours')?.value) || 24))),
-      });
-      await refreshStatus();
-      toast('跨会话记忆设置已保存');
-    });
-    $('assocPreviewBtn')?.addEventListener('click', async () => {
-      const q = ($('assocQuery')?.value || '').trim();
-      if (!q) return toast('请输入查询关键词', true);
-      try {
-        const res = await callTool('qq_memory_assoc_preview', { action: 'preview', query: q, limit: 6, hops: Number($('assocHops')?.value) || 2 });
-        renderAssocPreview(res);
-      } catch (err) {
-        toast(err?.message || '预览失败', true);
-      }
-    });
-    $('assocRebuildBtn')?.addEventListener('click', async () => {
-      const btn = $('assocRebuildBtn');
-      if (btn) { btn.disabled = true; btn.textContent = '重建中...'; }
-      try {
-        const res = await callTool('qq_memory_assoc_preview', { action: 'rebuild' });
-        toast(res?.skipped ? '向量记忆不足 2 条，暂跳过构建' : `联想图已重建：节点 ${res?.nodes || 0} · 边 ${res?.edges || 0}`);
-        await refreshStatus();
-      } catch (err) {
-        toast(err?.message || '重建失败', true);
-      } finally {
-        if (btn) { btn.disabled = false; btn.textContent = '重建联想图'; }
-      }
-    });
     $('memMaintainNowBtn')?.addEventListener('click', async () => {
       const btn = $('memMaintainNowBtn');
       if (btn) { btn.disabled = true; btn.textContent = '维护中...'; }
@@ -3959,18 +4101,15 @@
       }
     });
     $('recallRefreshBtn')?.addEventListener('click', async () => {
-      try {
-        const res = await callTool('qq_memory_recalls', { action: 'list', limit: 30 });
-        renderRecallLogs(res?.logs || []);
-      } catch (err) {
-        toast(err?.message || '刷新失败', true);
-      }
+      await loadRecallLogs();
     });
     $('recallClearBtn')?.addEventListener('click', async () => {
       try {
         await callTool('qq_memory_recalls', { action: 'clear' });
+        cachedRecallLogs = [];
+        if ($('memAssocCnt')) $('memAssocCnt').textContent = '0';
         renderRecallLogs([]);
-        toast('已清空召回日志');
+        toast('已清空检索调用日志');
       } catch (err) {
         toast(err?.message || '清空失败', true);
       }
@@ -4961,7 +5100,7 @@
         modelList.innerHTML = byModel.length === 0
           ? '<div class="muted">暂无数据</div>'
           : byModel.map((m) => `<div class="tok-chat-row" style="padding:8px 10px">
-              <div><span class="mono" style="font-weight:600">${escapeTokHtml(m.model)}</span> <span class="chip">${escapeTokHtml(m.backend || '-')}</span></div>
+              <div><span class="mono" style="font-weight:600">${escapeTokHtml(String(m.model || '').replace(/\bgemini-4-/gi, 'gemini-'))}</span> <span class="chip">${escapeTokHtml(m.backend || '-')}</span></div>
               <div class="tok-chat-stats">
                 <span class="tok-pill"><b>${fmtTok(m.totalTokens)}</b> · ${m.calls}次</span>
                 <span class="tok-pill">入 ${fmtTok(tokenInputTotal(m))} · 其中命中 ${fmtTok(m.cachedReadTokens)} / 出 ${fmtTok(m.outputTokens)}</span>
