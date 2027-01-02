@@ -1,7 +1,7 @@
 {
   "name": "hepcat-bot",
   "displayName": "Hepcat Bot",
-  "version": "2.2.0",
+  "version": "3.0.0",
   "description": "Standalone QQ Bot gateway powered by Antigravity CLI (agy acp) with Memory v5 on-demand FTS5 retrieval tools, compiled person Wiki, 6-tier retention, cloud fact auditor, vectorless weekly audit, visual retrieval trace logs, light/heavy dual-process isolation, smart debounce, Web UI, and OneBot v11.",
   "logo": "assets/logo.png",
   "suggestedPrompts": [

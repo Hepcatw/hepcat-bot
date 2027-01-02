@@ -2,12 +2,12 @@
   <img src="./assets/logo.png" alt="Hepcat Bot" width="140" />
 </p>
 
-# Hepcat Bot v2.2
+# Hepcat Bot v3.0
 
 **Hepcat Bot** 是基于 **Antigravity CLI (`agy acp`)** 驱动的独立 QQ 机器人网关，**完全脱离桌面版 Antigravity IDE 运行**，配合任意 OneBot v11 协议端（SnowLuma / NapCat / Lagrange 等）即可收发消息。同时支持 **电脑端（Windows / macOS / Linux）** 与 **手机端（Android Root Debian chroot / Termux proot）**，内置移动端自适应 Web 控制台（默认 `http://127.0.0.1:8091`）。
 
 > [!TIP]
-> **v2.2（Memory v5 架构）核心升级**：彻底淘汰本地向量模型、重排器、本地 4B 校验模型、余弦联想图与每轮硬塞记忆/跨群摘要的旧架构；全面升级为 **零预塞 · 按需只读记忆工具（人物 / 日期 / 事件 / 原文核证）+ FTS5 全文账本 + 客观人物 Wiki + 云端事实审核 + 无向量规则周度审计 + 可视化检索调用日志**，内存占用直降数 GB、日常闲聊上下文更干净、历史追问可精确回溯到具体日期与原话。
+> **v3.0（Memory v5 架构）重大升级**：彻底淘汰本地向量模型、重排器、本地 4B 校验模型、余弦联想图与每轮硬塞记忆/跨群摘要的旧架构；全面升级为 **零预塞 · 按需只读记忆工具（人物 / 日期 / 事件 / 原文核证）+ FTS5 全文账本 + 客观人物 Wiki + 云端事实审核 + 无向量规则周度审计 + 可视化检索调用日志**，内存占用直降数 GB、日常闲聊上下文更干净、历史追问可精确回溯到具体日期与原话。
 
 ---
 
@@ -15,7 +15,7 @@
 
 传统聊天机器人常用的「每轮向量检索硬塞 Top-K 记忆（Push-RAG）+ 向量联想扩散」在群聊长期运行中存在三大痛点：**闲聊轮次被动塞入无关旧记忆浪费 Token 且容易串戏**、**“昨天上午群里在聊什么 / 某人的考试是哪天”这类时间与归属强约束问题靠余弦相似度经常漏检或张冠李戴**、**本地常驻 Embedding / Reranker / 小参数校验 LLM 占用数 GB 内存**。
 
-Hepcat Bot v2.2 采用全新的 **Memory v5 按需检索与全链路溯源架构**，不依赖任何本地向量或本地 LLM 模型：
+Hepcat Bot v3.0 采用全新的 **Memory v5 按需检索与全链路溯源架构**，不依赖任何本地向量或本地 LLM 模型：
 
 ```text
                         用户消息 / 群聊消息流
@@ -201,7 +201,7 @@ chmod +x start-acp.sh start-panel.sh
 ## 相关项目与致谢
 
 - **[Hepcatw/hepcat-gpt](https://github.com/Hepcatw/hepcat-gpt)**：基于 OpenAI Responses API 原生驱动的姊妹版本，共享同套 Memory v5 长期记忆内核、人物墙与可视化检索日志面板。
-- ACP 轻量 Agent 隔离思路与 Token 统计维度参考自 [hlulu123/qq-bot-hakimi](https://github.com/hlulu123/qq-bot-hakimi)；多级记忆留存设计参考自 [aureth-labs/dsh-aurabot-qq](https://github.com/aureth-labs/dsh-aurabot-qq)；内置表情素材整理自 [urlien/antigravity-meme-picker](https://github.com/urlien/antigravity-meme-picker) 与 [Aster-Sirius-gemigemi/agy-meme](https://github.com/Aster-Sirius-gemigemi/agy-meme)。
+- 内置表情素材整理自 [urlien/antigravity-meme-picker](https://github.com/urlien/antigravity-meme-picker) 与 [Aster-Sirius-gemigemi/agy-meme](https://github.com/Aster-Sirius-gemigemi/agy-meme)。
 
 ## License
 
