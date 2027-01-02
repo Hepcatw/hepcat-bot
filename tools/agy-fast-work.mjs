@@ -46,9 +46,13 @@ async function run() {
   // No plugin installer, update service, startup snapshot or full output spill.
   // The local checks do not need the gateway's QQ and model credentials.
   const env = {};
-  for (const key of ["PATH","HOME","TMPDIR","TMP","TEMP","USERPROFILE","SystemRoot","WINDIR",
-                     "COMSPEC","PATHEXT","LANG","LC_ALL","TZ","TERM","SHELL","JAVA_HOME","ANDROID_HOME"]) {
-    if (process.env[key]) env[key] = process.env[key];
+  for (const key of [
+    "PATH","HOME","TMPDIR","TMP","TEMP","USERPROFILE","SystemRoot","WINDIR",
+    "APPDATA","LOCALAPPDATA","SystemDrive",
+    "COMSPEC","PATHEXT","LANG","LC_ALL","TZ","TERM","SHELL",
+    "JAVA_HOME","ANDROID_HOME","VIRTUAL_ENV","NVM_BIN","CARGO_HOME","GOPATH",
+  ]) {
+    if (process.env[key] && !/^(?:HEPCAT_|ANTIGRAVITY_)/i.test(key)) env[key] = process.env[key];
   }
   Object.assign(env, { AGY_FAST_ALLOW_OUTSIDE_CWD:"0", AGY_FAST_SPILL:"off", AGY_FAST_AUTO_UPDATE:"off" });
   const child = spawn(process.execPath,[bundle,"--tools",methods.join(",")],{
@@ -57,17 +61,44 @@ async function run() {
   const input = createInterface({input:process.stdin,crlfDelay:Infinity});
   const output = createInterface({input:child.stdout,crlfDelay:Infinity});
   let stopping = false;
+  let forceKillTimer = null;
+  let eofGraceTimer = null;
+  function clearTimers() {
+    if (forceKillTimer) { clearTimeout(forceKillTimer); forceKillTimer = null; }
+    if (eofGraceTimer) { clearTimeout(eofGraceTimer); eofGraceTimer = null; }
+  }
+  function forceKillChildTree() {
+    if (child.exitCode != null || child.signalCode) return;
+    if (process.platform === "win32" && Number.isInteger(child.pid) && child.pid > 0) {
+      try {
+        const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+          stdio: "ignore",
+          windowsHide: true,
+        });
+        killer.on("error", () => { try { child.kill("SIGKILL"); } catch {} });
+        killer.unref?.();
+        return;
+      } catch {}
+    }
+    try { child.kill("SIGKILL"); } catch {}
+  }
   function stop() {
     if (stopping) return;
     stopping = true;
     input.close();
     process.stdin.pause();
-    if (child.exitCode == null && !child.signalCode) child.kill("SIGTERM");
+    if (child.exitCode == null && !child.signalCode) {
+      try { child.kill("SIGTERM"); } catch {}
+      forceKillTimer = setTimeout(forceKillChildTree, 1500);
+      forceKillTimer.unref?.();
+    }
   }
+  child.once("exit", clearTimers);
   for (const sig of ["SIGINT","SIGTERM"]) process.once(sig,stop);
   child.stdin.on("error",stop);
   process.stdout.on("error",stop);
   const finished = once(child,"close").then(([code])=>{
+    clearTimers();
     if (code && !stopping) process.exitCode = 1;
     stop();
   });
@@ -95,6 +126,16 @@ async function run() {
       }
     }
     child.stdin.end();
+    if (child.exitCode == null && !child.signalCode && !eofGraceTimer) {
+      eofGraceTimer = setTimeout(() => {
+        eofGraceTimer = null;
+        if (child.exitCode == null && !child.signalCode) {
+          if (!stopping) stop();
+          else forceKillChildTree();
+        }
+      }, 2000);
+      eofGraceTimer.unref?.();
+    }
   })();
   try { await Promise.all([finished,relay,forward]); } finally { stop(); }
 }

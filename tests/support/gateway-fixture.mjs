@@ -92,7 +92,15 @@ Object.assign(AcpClient.prototype, {
   async closeSession(id) { closed.push(id); },
   async loadSession() { throw Error("Old session is unavailable"); },
   async prompt(session, text, opts) {
-    if (job === "recovery" && answers.length === 1 && session.endsWith("-1")) throw Error("Missing session");
+    if (job === "recovery" && answers.length === 1 && session.endsWith("-1")) {
+      throw Object.assign(Error("Missing session"), {
+        requestSent: true,
+        hadToolCalls: false,
+        hasPartialOutput: false,
+        acpCode: -32002,
+        sessionMissing: true,
+      });
+    }
     answers.push({session,text});
     if (manual) {
       const answer=await manualReply(session,text,null);
@@ -227,9 +235,27 @@ async function gateway() {
       const old = mem.getChatSession(chatKey);
       assert.equal(alarms.size,1);
       const delay = [...alarms][0].at - fakeNow;
-      assert.equal(delay,job === "idle-clock-edge" ? 599997 : 600000);
-      await advance(delay-1);
-      assert.equal(packets.length,1);
+      if (job === "idle-custom") {
+        assert.equal(delay, 180000);
+        const config = await load("shared/config.mjs");
+        config.saveConfig({ ...config.loadConfig(), chatIdleRotateMin: 9999 });
+        assert.equal(config.loadConfig().chatIdleRotateMin, 1440);
+        config.saveConfig({ ...config.loadConfig(), chatIdleRotateMin: 0 });
+        assert.equal(config.loadConfig().chatIdleRotateMin, 1);
+        config.saveConfig({ ...config.loadConfig(), chatIdleRotateMin: 15 });
+        assert.equal(config.loadConfig().chatIdleRotateMin, 15);
+        await advance(180000);
+        assert.equal(packets.length, 1);
+        assert.equal(mem.getChatSession(chatKey)?.conversationId, old.conversationId);
+        assert.equal(alarms.size, 1);
+        assert.equal([...alarms][0].at - fakeNow, 720000);
+        await advance(719999);
+        assert.equal(packets.length, 1);
+      } else {
+        assert.equal(delay,job === "idle-clock-edge" ? 599997 : 600000);
+        await advance(delay-1);
+        assert.equal(packets.length,1);
+      }
       if (["idle-debounce","idle-group-debounce","idle-group-unheard","idle-inflight"].includes(job)) {
         emit(702,"请等一下",job === "idle-group-debounce");
         if (job === "idle-inflight") await until(()=>packets.length===2);
@@ -300,7 +326,7 @@ async function gateway() {
       const through = mem.getDistillCursor(chatKey).lastLogId;
       const fenceKept = JSON.stringify(fence) === JSON.stringify(mem.getChatResetBoundary(chatKey));
       if (job === "idle-race") await until(() => outgoing.length === 2);
-      if (["idle-success","idle-owner","idle-group","idle-error","idle-empty","idle-reset-clock","idle-clock-edge","idle-early"].includes(job)) {
+      if (["idle-success","idle-owner","idle-group","idle-error","idle-empty","idle-reset-clock","idle-clock-edge","idle-early","idle-custom"].includes(job)) {
         assert.equal(after,"");
         await successful(704,"我吃火锅不放什么？");
       }

@@ -53,15 +53,15 @@ test("account-scoped delivery, private coverage, and changing group cards",async
   });
   await t.test("room names follow stable QQ, not a subsequent holder of the old name",async()=>{
     const uid="11000881",other="11000882",old="青梨",now="红枫";
-    const {buildGroupWiki}=await import("../shared/group-wiki.mjs");
+    const {prepareGroupWiki,renderGroupWiki,applyIntroDecision}=await import("../shared/group-wiki.mjs");
     for(const id of [uid,other]) mem.saveUserProfile({userId:id,nickname:"私下名字"});
     const log=(senderId,senderName,createdAt)=>mem.appendChatLog({chatKey:room,senderId,senderName,botId:bot,text:"来聊天",createdAt});
     log(uid,old,Date.now()-30000);
     const id=add(uid,room,"青梨家有一只白猫，叫甜甜。",old);
     log(uid,now,Date.now()-2000);
     log(other,old,Date.now()-1000);
-    const ask=text=>buildGroupWiki({db,chatKey:room,selfId:bot,ownerQQ:owner,cfg:{...config,botQQ:bot,ownerQQ:owner},
-      items:[{senderId:owner,senderName:"群主",text}],blocked:mem.getNoMemoryUserSet()}).text;
+    const ask=text=>renderGroupWiki(applyIntroDecision(prepareGroupWiki({db,chatKey:room,selfId:bot,ownerQQ:owner,cfg:{...config,botQQ:bot,ownerQQ:owner},
+      items:[{senderId:owner,senderName:"群主",text}],blocked:mem.getNoMemoryUserSet()}),"subject").plan).text;
     const body=ask("详细介绍一下红枫");
     assert.ok(body.includes(now+"("+uid+")") && body.includes("甜甜"),body);
     assert.ok(body.includes("当时名片：青梨"),body);

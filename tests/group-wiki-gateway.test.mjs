@@ -27,7 +27,7 @@ if (process.argv[2]==="--group-wiki-child") {
 test("group Wiki resolves nicknames, follow-ups and actual message destinations",async t=>{
   const {env}=fixture(t,{ownerQQ:owner,dryRun:false,paused:false,requireMentionInGroup:true,
     groupDebounceMs:debounceMs,maxGroupBatchItems:6,groupFollowUpReplies:0,groupChimeInProbability:0,
-    ignoredBotIds:[],memoryDistillEnabled:true,affinityEnabled:true});
+    ignoredBotIds:[],memoryDistillEnabled:true,memoryOnDemandTools:false,affinityEnabled:true});
   const r=spawnSync(process.execPath,["tests/group-wiki-gateway.test.mjs","--group-wiki-child"],{
     cwd:root,env,windowsHide:true,encoding:"utf8",timeout:30000,maxBuffer:4*1024*1024,
   });
@@ -106,7 +106,11 @@ test("group Wiki resolves nicknames, follow-ups and actual message destinations"
     if(config.agentBackend==="acp") {
       assert.equal(new Set([...chain,...details,turns[12]].map(t=>t.session)).size,1);
       assert.deepEqual(details.map(t=>mentions(t,card)),[1,0,0]);
-      assert.equal(details.reduce((n,t)=>n+mentions(t,schedule),0),1);
+      // An offline introduction cannot release unasked details. The
+      // schedule stays available on a subsequent explicit topic request.
+      assert.equal(details.reduce((n,t)=>n+mentions(t,schedule),0),0);
+      assert.equal(mentions(turns[13],schedule),1);
+      without(turns[13],[card,otherCard,speakerCard]);
     } else {
       for(const turn of details) includes(turn,card);
       assert.deepEqual(details.map(t=>mentions(t,card)),[1,1,1]);
@@ -119,7 +123,7 @@ test("group Wiki resolves nicknames, follow-ups and actual message destinations"
     }
     const otherRoom=turns[8];
     assert.ok(!otherRoom.text.includes("鼠("+mouse+")") && !otherRoom.text.includes(card));
-    assert.deepEqual(turns.map(t=>t.group),[...Array(8).fill(room),elsewhere,...Array(4).fill(room)]);
+    assert.deepEqual(turns.map(t=>t.group),[...Array(8).fill(room),elsewhere,...Array(5).fill(room)]);
     assert.deepEqual(unexpected,[]);
   });
 });
@@ -208,7 +212,7 @@ async function replay() {
   // Lexical matches deliberately overlap a casual follow-up and quoted text.
   // Neither is a request to recall the speaker's unrelated activities.
   const incidental=(uid,subject,content)=>mem.saveMemory({scope:"group:"+room,subject,content,aboutQQ:uid,speakerQQ:uid,source:"panel",tier:0});
-  assert.ok(incidental(peer,"小林","小林在青藤剧社排练过台词「你怎么不骂回去」。").id);
+  assert.ok(incidental(peer,"小林","小林在青藤剧社排练过台词「你怎么不骂他回去」。").id);
   assert.ok(incidental(lookalike,"老鼠洗完头","东堤夜游团的通知写着今晚有空拍照。").id);
   person(lookalike,602,"老鼠洗完头",{nickname:"老鼠洗完头",relationship:"摄影同好"},otherCard+"，热衷海边摄影。",otherCard+"，热衷海边摄影。");
   person(peer,603,"小林",{nickname:"小林",relationship:"冒险队友"},speakerCard+"，周末组织观星。",speakerCard+"，周末组织观星。");
@@ -244,8 +248,8 @@ async function replay() {
   };
   await import("../sidecars/gateway/gateway.mjs");
   await until(()=>ws);
-  await turn([say("特别是鼠，非得赖你")],"@"+lookalike+" 别赖我啦");
-  await turn([say("你怎么不骂回去")],"[CQ:at,qq="+lookalike+"] 这次真不怪我");
+  await turn([say("特别是 鼠，非得赖你")],"@"+lookalike+" 别赖我啦");
+  await turn([say("你怎么不骂他回去")],"[CQ:at,qq="+lookalike+"] 这次真不怪我");
   await turn([say("那你说他是谁")],"@"+lookalike+" 我记得呀");
   await turn([reply(602),say("这位怎么称呼")],"<reply:602>@"+lookalike+" 你好");
   await turn([say("那他是谁")],"@"+lookalike+" 我知道这位");
@@ -257,9 +261,10 @@ async function replay() {
   await turn([say("刚才说的是谁呀")],"没听清楚",owner,elsewhere);
   // No synthetic answer includes the fact or its schedule. A later match
   // can only have come from retrieval, never from replaying the response.
-  await turn([say("鼠在联赛里负责什么？")],"我知道他的分工。","10000026");
+  await turn([say("鼠 在联赛里负责什么？")],"我知道他的分工。","10000026");
   await turn([say("他在比赛里担任什么职位？")],"明白你的意思。","10000026");
-  await turn([say("详细介绍一下鼠")],"好，我来讲讲。","10000026");
-  await turn([say("跟鼠打个招呼")],"@"+mouse+" 早呀","10000026");
+  await turn([say("详细介绍一下 鼠")],"好，我来讲讲。","10000026");
+  await turn([say("跟 鼠 打个招呼")],"@"+mouse+" 早呀","10000026");
+  await turn([say("鼠 周六带队有什么习惯？")],"我知道了。","10000028");
   return {turns,lookups,unexpected};
 }

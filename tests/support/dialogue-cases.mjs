@@ -1,10 +1,10 @@
 // Exploratory sample with less literal cues, distractors about similar events,
 // negation and questions for which there is only a related fact, not an answer.
-export function dialogueCases(db) {
+export function dialogueCases(db, botId = "10000001") {
   const uid="92000032", group="group:823456", at = Date.now();
   const put=db.prepare(`INSERT INTO memories
-    (scope,subject,content,created_at,last_accessed_at,tier,about_qq,about_name,source)
-    VALUES (?,?,?,?,?,0,?,?,'command')`);
+    (bot_id,scope,subject,content,created_at,last_accessed_at,tier,about_qq,about_name,source)
+    VALUES (?,?,?,?,?,?,0,?,?,'command')`);
   const facts=[
     "川野的朋友一般叫他小松", "川野是杭州人，从小在那儿长大", "川野现居重庆渝北区",
     "川野换了份工作，在医院当药师", "川野每年 8 月 19 号过生日",
@@ -14,8 +14,8 @@ export function dialogueCases(db) {
     "川野的项目汇报还没写完", "川野平时骑自行车去公司",
     "川野说最近在学木吉他", "川野把周一的例会改到了周二下午三点",
   ];
-  const ids=facts.map((text,i)=>Number(put.run(group,"川野",text,at-i,at-i,uid,"川野").lastInsertRowid));
-  for (const text of facts) put.run(group,"长风",text.replace("川野","长风"),at,at,"92000033","长风");
+  const ids=facts.map((text,i)=>Number(put.run(botId,group,"川野",text,at-i,at-i,uid,"川野").lastInsertRowid));
+  for (const text of facts) put.run(botId,group,"长风",text.replace("川野","长风"),at,at,"92000033","长风");
   const qs=[
     ["他平常让大家怎么叫他呀？",0], ["川野打哪儿来的？",1],
     ["他现在住的地方是哪个区？",2], ["他靠什么工作谋生？",3],

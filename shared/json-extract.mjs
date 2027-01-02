@@ -1,13 +1,10 @@
 // Pure local JSON object extraction helpers (no external model/API calls).
 
-export function extractBalancedJsonObjects(input) {
-  const s = String(input || "");
-  const out = [];
-  let start = -1;
+function scanBalancedJsonEnd(s, start) {
   let depth = 0;
   let inString = false;
   let escaped = false;
-  for (let i = 0; i < s.length; i += 1) {
+  for (let i = start; i < s.length; i += 1) {
     const ch = s[i];
     if (inString) {
       if (escaped) {
@@ -19,19 +16,40 @@ export function extractBalancedJsonObjects(input) {
       }
       continue;
     }
-    if (depth > 0 && ch === '"') {
+    if (ch === '"') {
       inString = true;
       continue;
     }
     if (ch === "{") {
-      if (depth === 0) start = i;
       depth += 1;
-    } else if (ch === "}" && depth > 0) {
+    } else if (ch === "}") {
       depth -= 1;
-      if (depth === 0 && start !== -1) {
-        out.push(s.slice(start, i + 1));
-        start = -1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+export function extractBalancedJsonObjects(input) {
+  const s = String(input || "");
+  const lastClose = s.lastIndexOf("}");
+  if (lastClose === -1) return [];
+  const out = [];
+  let attempts = 0;
+  for (let i = 0; i < lastClose; i += 1) {
+    if (s[i] !== "{") continue;
+    if (++attempts > 2000) break;
+    const end = scanBalancedJsonEnd(s, i);
+    if (end === -1) continue;
+    const cand = s.slice(i, end + 1);
+    try {
+      const parsed = JSON.parse(cand);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        out.push(cand);
+        i = end;
       }
+    } catch {
+      // Candidate starting at this '{' is not valid JSON (e.g. prose '{' before real JSON); try later '{' starts.
     }
   }
   return out;

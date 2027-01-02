@@ -10,7 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { botTempDir } from "../shared/config.mjs";
+import { botTempDir, dataDirPath } from "../shared/config.mjs";
 
 const SIDECAR_DIR = path.join(os.homedir(), ".gemini", "antigravity", "sidecar_data", "hepcat-bot");
 const DATA_DIRS = [...new Set([
@@ -33,20 +33,48 @@ const TEMP_MEDIA_DIR_NORM = readPathKey(path.join(botTempDir(), "hepcat-media"))
 // No user-supplied name or chat key establishes access to social data.
 const CHAT_READONLY_TOOLS = new Set(["qq_sticker_list"]);
 const CHAT_SERVERS = new Set(["hepcat-chat","hepcat-bot_chat"]);
+const CHAT_SERVER_RE = /^(?:hepcat-chat|hepcat-bot_chat)(?:_[0-9a-f]{6,16})?$/;
+function isChatReadOnlyServer(server) {
+  return CHAT_SERVERS.has(server) || CHAT_SERVER_RE.test(String(server || ""));
+}
+const MEMORY_READONLY_TOOLS = new Set([
+  "memory_query_person",
+  "memory_query_by_date",
+  "memory_query_event",
+  "memory_query_evidence",
+]);
+const MEMORY_READONLY_SERVERS = new Set(["hepcat-memory", "hepcat-bot_memory"]);
+// Antigravity CLI deduplicates per-session HTTP MCP servers with an 8-hex suffix (e.g. hepcat-memory_0379199f).
+const MEMORY_READONLY_SERVER_RE = /^(?:hepcat-memory|hepcat-bot_memory)(?:_[0-9a-f]{6,16})?$/;
+function isMemoryReadOnlyServer(server) {
+  return MEMORY_READONLY_SERVERS.has(server) || MEMORY_READONLY_SERVER_RE.test(String(server || ""));
+}
+const HEPCAT_SERVER_RE = /^(?:hepcat-bot_memory|hepcat-memory|hepcat-bot_chat|hepcat-chat|hepcat-bot_hepcat|hepcat)(?:_[0-9a-f]{6,16})?$/;
+const DIRECT_HEPCAT_TOOL_RE = /^mcp(?:__|_)(?<server>(?:hepcat-bot_memory|hepcat-memory|hepcat-bot_chat|hepcat-chat|hepcat-bot_hepcat|hepcat)(?:_[0-9a-f]{6,16})?)(?:__|_)(?<tool>.+)$/;
 const BLOCKED_QQ_TOOLS = new Set([
   "qq_chat_history", "qq_memory_search", "qq_profile_get", "qq_memory_list",
   "qq_memory_related", "qq_memory_recalls", "qq_memory_affinity", "qq_memory_assoc_preview",
+  "qq_memory_save", "qq_memory_delete", "qq_memory_restore", "qq_memory_update", "qq_memory_promote",
+  "qq_memory_supersede", "qq_memory_no_memory",
+  "qq_memory_forget_person", "qq_memory_reset_person", "qq_memory_clear_logs",
+  "qq_memory_relation_save", "qq_memory_relation_update", "qq_memory_relation_delete",
+  "qq_memory_impression_save", "qq_memory_impression_delete",
+  "qq_memory_distill_now", "qq_memory_maintain", "qq_memory_compile_wiki",
+  "qq_profile_save",
   "qq_persona_wall_overview", "qq_persona_wall_person", "qq_persona_wall_notes",
+  "qq_persona_wall_save", "qq_persona_wall_delete", "qq_persona_wall_reset",
+  "qq_mimic_evolve", "qq_mimic_card_evolve",
+  "qq_sticker_save", "qq_sticker_delete",
   "qq_open_panel", "qq_get_status", "qq_group_list", "qq_token_usage",
   "qq_group_admin",
   "qq_config_update",
+  "qq_snowluma_status",
   "qq_snowluma_start",
   "qq_snowluma_stop",
   "qq_snowluma_autoconfig",
+  "qq_persona_list",
   "qq_persona_save",
   "qq_persona_delete",
-  "qq_persona_wall_delete",
-  "qq_persona_wall_reset",
 ]);
 
 const PROTECTED_WRITE_PREFIXES = [
@@ -95,6 +123,7 @@ function readStdin() {
 
 function readSessionMap(fileName) {
   const merged = Object.create(null);
+  const activeDirNorm = readPathKey(dataDirPath());
   for (const dir of DATA_DIRS) {
     const file = path.join(dir, fileName);
     if (!fs.existsSync(file)) continue;
@@ -103,7 +132,12 @@ function readSessionMap(fileName) {
       const map = JSON.parse(raw);
       if (!map || typeof map !== "object" || Array.isArray(map)) throw new Error("invalid scope file");
       Object.assign(merged, map);
-    } catch { throw new Error("Unreadable QQ scope file"); }
+    } catch {
+      if (readPathKey(dir) === activeDirNorm) {
+        throw new Error("Unreadable QQ scope file");
+      }
+      // Non-active legacy dir is corrupt -> skip so active bot is not bricked.
+    }
   }
   return merged;
 }
@@ -118,18 +152,10 @@ function isRestrictedConversation(convId) {
 }
 
 function extractShortToolName(name) {
-  const prefixes = [
-    "mcp_hepcat-chat_", "mcp__hepcat-chat__",
-    "mcp_hepcat-bot_chat_", "mcp__hepcat-bot_chat__",
-    "mcp_hepcat-bot_hepcat_",
-    "mcp__hepcat-bot_hepcat__",
-    "mcp_hepcat_",
-    "mcp__hepcat__",
-  ];
-  for (const p of prefixes) {
-    if (name.startsWith(p)) return name.slice(p.length);
-  }
-  if (name.startsWith("qq_") || name.startsWith("hepcat_")) return name;
+  const s = String(name || "");
+  const m = DIRECT_HEPCAT_TOOL_RE.exec(s);
+  if (m?.groups?.tool) return m.groups.tool;
+  if (s.startsWith("qq_") || s.startsWith("hepcat_") || s.startsWith("memory_query_")) return s;
   return "";
 }
 
@@ -202,11 +228,13 @@ function checkCommandAntiBrick(cmd) {
 }
 
 function readOnlyChatCall(name, args, server) {
-  return CHAT_SERVERS.has(server) && CHAT_READONLY_TOOLS.has(name);
+  return (isChatReadOnlyServer(server) && CHAT_READONLY_TOOLS.has(name))
+    || (isMemoryReadOnlyServer(server) && MEMORY_READONLY_TOOLS.has(name));
 }
 
 function directChatServer(name) {
-  return /^mcp(?:__|_)(hepcat-chat|hepcat-bot_chat)(?:__|_)/.exec(name)?.[1];
+  const server = DIRECT_HEPCAT_TOOL_RE.exec(String(name || ""))?.groups?.server || "";
+  return (isChatReadOnlyServer(server) || isMemoryReadOnlyServer(server)) ? server : undefined;
 }
 
 // Canonical methods are the same for a directly named tool and lazy dispatch.
@@ -301,7 +329,7 @@ function wrappedMcpCall(input) {
   let args = fields.length ? input[fields[0]] : {};
   if (typeof args === "string") args = JSON.parse(args);
   if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Expected MCP arguments");
-  const chat = ["hepcat-bot_hepcat", "hepcat-bot_chat", "hepcat", "hepcat-chat"].includes(server);
+  const chat = HEPCAT_SERVER_RE.test(server);
   return { server, chat, name, args };
 }
 
@@ -327,8 +355,8 @@ function validateToolOperation(name, toolArgs, trustedOwner, baseDir) {
       const dispatchDir = toolArgs.cwd == null ? baseDir : agyPath(toolArgs.cwd, baseDir);
       return checkAntiBrickGuard(inner, call.args, true, dispatchDir);
     }
-    if (!["run_command", "bash", "sh", "write_file", "edit_file", "replace_file_content",
-          "multi_replace_file_content", "read_file", "view_file", "search_web"].includes(inner)) {
+    if (!["run_command", "bash", "sh", "write_file", "write_to_file", "edit_file", "replace_file_content",
+          "multi_replace_file_content", "delete_file", "remove_file", "move_file", "read_file", "view_file", "search_web"].includes(inner)) {
       return "MCP operation has no approved safety policy.";
     }
     const innerDir = call.args.cwd || call.args.Cwd || call.args.WorkingDirectory || call.args.working_directory;
@@ -344,17 +372,32 @@ function validateToolOperation(name, toolArgs, trustedOwner, baseDir) {
   if (name === "run_command" || name === "bash" || name === "sh") {
     const cmd = toolArgs?.CommandLine || toolArgs?.command || toolArgs?.cmd || "";
     if (typeof cmd !== "string" || !cmd.trim()) return "Explicit command required.";
+    const cwdHit = isProtectedWritePath(cwd, baseDir);
+    if (cwdHit) return `running command in protected directory '${cwdHit}' is blocked by anti-brick guardrail.`;
     return checkCommandAntiBrick(cmd);
   }
   if (
     name === "write_file" ||
+    name === "write_to_file" ||
     name === "edit_file" ||
     name === "replace_file_content" ||
-    name === "multi_replace_file_content"
+    name === "multi_replace_file_content" ||
+    name === "delete_file" ||
+    name === "remove_file" ||
+    name === "move_file"
   ) {
-    const p = toolArgs?.Path || toolArgs?.path || toolArgs?.TargetFile || toolArgs?.AbsolutePath || "";
-    const hit = isProtectedWritePath(p || toolArgs.file_path, cwd);
-    if (hit) return `writing to protected path '${hit}' is blocked by anti-brick guardrail.`;
+    const candidates = [
+      toolArgs?.Path, toolArgs?.path, toolArgs?.TargetFile, toolArgs?.AbsolutePath, toolArgs?.file_path,
+      ...(name === "move_file" ? [toolArgs?.source, toolArgs?.destination, toolArgs?.from, toolArgs?.to, toolArgs?.SourcePath, toolArgs?.DestinationPath] : []),
+    ].filter((v) => v !== undefined && v !== null && String(v).trim() !== "");
+    if (candidates.length === 0) {
+      const hit = isProtectedWritePath("", cwd);
+      if (hit) return `writing to protected path '${hit}' is blocked by anti-brick guardrail.`;
+    }
+    for (const p of candidates) {
+      const hit = isProtectedWritePath(p, cwd);
+      if (hit) return `writing to protected path '${hit}' is blocked by anti-brick guardrail.`;
+    }
   }
   return "";
 }
@@ -377,6 +420,11 @@ function isAllowedInRestrictedSession(toolName, toolArgs) {
     const rawPath = String(toolArgs?.Path || toolArgs?.path || toolArgs?.AbsolutePath || "").trim();
     if (!rawPath) return false;
     const p = readPathKey(resolvedPath(rawPath, toolArgs.cwd || toolArgs.Cwd));
+    // Never allow restricted sessions to read credentials or session scope maps even via symlink/subdir.
+    const baseName = p.split("/").pop() || "";
+    if (["cookies.json", "biliup-cookies.json", "web-panel.token", "bot-config.json", "owner-sessions.json", "restricted-sessions.json"].includes(baseName)) {
+      return false;
+    }
     const mcp = readPathKey(path.join(os.homedir(), ".gemini", "antigravity", "mcp"));
     if (p.startsWith(mcp + "/hepcat-bot_hepcat/") || p.startsWith(mcp + "/hepcat/")) {
       return true;

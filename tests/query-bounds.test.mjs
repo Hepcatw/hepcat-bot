@@ -74,14 +74,14 @@ test("candidate reads stay bounded and suspended sources stay recoverable",async
   });
   await t.test("legacy sensitive content stays panel-only and does not consume embedding slots",()=>{
     const at=Date.now()-40*86400000;
-    const addFact=db.prepare("INSERT INTO memories (scope,subject,content,quote,about_name,about_qq,speaker_qq,created_at,last_accessed_at,tier) VALUES(?,?,?,?,?,?,?,?,?,1)");
+    const addFact=db.prepare("INSERT INTO memories (bot_id,scope,subject,content,quote,about_name,about_qq,speaker_qq,created_at,last_accessed_at,tier) VALUES(?,?,?,?,?,?,?,?,?,?,1)");
     const guarded=[];
     for(let i=0;i<4;i++){
       const fields=["小雨","小雨在灯塔旁种薄荷","种了薄荷","小雨"];
       fields[i]+=" 合成验证码样本";
-      guarded.push(Number(addFact.run(room,...fields,peer,peer,at,at).lastInsertRowid));
+      guarded.push(Number(addFact.run(bot,room,...fields,peer,peer,at,at).lastInsertRowid));
     }
-    const publicId=Number(addFact.run(room,"小雨","小雨喜欢茶叶","喜欢茶叶","小雨",peer,peer,at,at).lastInsertRowid);
+    const publicId=Number(addFact.run(bot,room,"小雨","小雨喜欢茶叶","喜欢茶叶","小雨",peer,peer,at,at).lastInsertRowid);
     const panel=mem.listMemories({scope:room}).memories;
     assert.ok(guarded.every(id=>panel.some(r=>r.id===id)));
     assert.deepEqual(db.prepare("SELECT id FROM accessible_facts WHERE scope=?").all(room).map(r=>r.id),[publicId]);

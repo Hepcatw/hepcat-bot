@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { isolate, peer } from "./support/sandbox.mjs";
+import { isolate, peer, bot } from "./support/sandbox.mjs";
 
 test("semantic retrieval streams beyond 1,200 rows and drops stale asynchronous results", async t => {
   // Keep the production vector encoding, scoring, SQL and RRF. Stub only inference.
@@ -33,10 +33,10 @@ test("semantic retrieval streams beyond 1,200 rows and drops stale asynchronous 
   const room = "group:123456";
   const other = "group:234567";
   const insert = db.prepare(`INSERT INTO memories
-    (scope,subject,about_qq,content,created_at,last_accessed_at,tier,embedding,obsolete,valid_until,embedding_model,embedding_dim)
-    VALUES (?,'测试',?,'珍藏的某种植物',?,?,0,?,?,?,?,2)`);
+    (bot_id,scope,subject,about_qq,content,created_at,last_accessed_at,tier,embedding,obsolete,valid_until,embedding_model,embedding_dim)
+    VALUES (?,?,'测试',?,'珍藏的某种植物',?,?,0,?,?,?,?,2)`);
   function add(at, vec, scope=room, uid=peer, obsolete=0, end="") {
-    return Number(insert.run(scope,uid,at,at,Buffer.from(new Float32Array(vec).buffer),obsolete,end,modelKey).lastInsertRowid);
+    return Number(insert.run(bot,scope,uid,at,at,Buffer.from(new Float32Array(vec).buffer),obsolete,end,modelKey).lastInsertRowid);
   }
   db.exec("BEGIN");
   const first = add(1,[1,0]);
@@ -74,6 +74,22 @@ test("semantic retrieval streams beyond 1,200 rows and drops stale asynchronous 
       assert.deepEqual((await mem.searchMemoriesHybrid(opts)).map(r=>r.id),[first]);
     } finally {external.close();}
   });
+  await t.test("vector-only candidates expire during asynchronous embedding",async()=>{
+    const clock=Date.now;
+    let now=Date.parse("2031-02-01T23:59:59+08:00");
+    const end=db.prepare("UPDATE memories SET valid_until=? WHERE id=?");
+    try {
+      Date.now=()=>now;
+      end.run("2031-02-01",first);
+      assert.equal((await mem.searchMemoriesHybrid(opts))[0]?.id,first);
+      globalThis.fixtureVector=async()=>{now+=2000;return queryVec;};
+      assert.deepEqual(await mem.searchMemoriesHybrid(opts),[]);
+    } finally {
+      Date.now=clock;
+      globalThis.fixtureVector=()=>queryVec;
+      end.run("",first);
+    }
+  });
   const delayed = Promise.withResolvers();
   globalThis.fixtureVector = () => delayed.promise;
   const embedding = mem.embedMemoryRowById(first);
@@ -88,8 +104,8 @@ test("semantic retrieval streams beyond 1,200 rows and drops stale asynchronous 
   await t.test("unmarked, mismatched, nonfinite and malformed vectors cannot supply evidence or associations",async()=>{
     const scope = "private:"+peer;
     const oldKey = "wp2:2:" + "c".repeat(64);
-    const insert = db.prepare("INSERT INTO memories(scope,subject,about_qq,speaker_qq,content,source,importance,created_at,tier,embedding,embedding_model,embedding_dim) VALUES (?,'远山',?,?,?,'rotation',5,?,2,?,?,?)");
-    const add = (content,vec=[1,0],key=modelKey,dim=2) => Number(insert.run(scope,peer,peer,content,
+    const insert = db.prepare("INSERT INTO memories(bot_id,scope,subject,about_qq,speaker_qq,content,source,importance,created_at,tier,embedding,embedding_model,embedding_dim) VALUES (?,?,'远山',?,?,?,'rotation',5,?,2,?,?,?)");
+    const add = (content,vec=[1,0],key=modelKey,dim=2) => Number(insert.run(bot,scope,peer,peer,content,
       Date.now(),Buffer.from(new Float32Array(vec).buffer),key,dim).lastInsertRowid);
     const a = add("在阳台上种过绿植");
     const b = add("经常照看花圃里的爬墙虎");

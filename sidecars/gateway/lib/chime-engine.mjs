@@ -1,3 +1,4 @@
+import { getShanghaiHour } from "../../../shared/shanghai-time.mjs";
 // Pure local 0-token group chime-in & follow-up gating engine.
 // Replaces external-model chime filters with cooldowns, message-spacing,
 // filler/repeat/automated-bot vetoes, reply-to-bot tracking, and topic interest scoring.
@@ -108,16 +109,6 @@ export function isFollowUpDeadEndText(text) {
   const clean = stripForQualityCheck(raw);
   if (!clean) return true;
   return FOLLOW_UP_DEAD_END_RE.test(clean);
-}
-
-function getShanghaiHour(ms = Date.now()) {
-  const h = new Intl.DateTimeFormat("zh-CN", {
-    timeZone: "Asia/Shanghai",
-    hour: "2-digit",
-    hour12: false,
-  }).format(new Date(ms));
-  const n = Number(h);
-  return Number.isFinite(n) ? (n % 24) : new Date(ms).getHours();
 }
 
 function isOnlyMentioningOthers(items, selfId, ownerQQ = "") {
@@ -410,12 +401,17 @@ export function createGroupChimeEngine({
   }
 
   function resetGroup(groupId) {
-    groupState.delete(String(groupId || ""));
-  }
-
-  function isAllAutomatedSenders(items, cfg = {}) {
-    if (!items.length) return true;
-    return items.every((m) => isKnownOtherBot(m.senderId, cfg));
+    const gid = String(groupId || "");
+    const s = groupState.get(gid);
+    if (!s) return;
+    s.humanMsgsSinceBot = Math.max(0, CHIME_MIN_HUMAN_MSGS_SINCE_BOT - 2);
+    s.recentMsgTimestamps = [];
+    s.lastBotSpokeAt = 0;
+    s.lastBotReplyText = "";
+    s.lastBotReplyVec = null;
+    s.lastAddressedUsers = new Set();
+    s.lastOtherBotSpokeAt = 0;
+    // Preserve lastChimeSuccessAt, lastChimeAttemptAt, and chimeSuccessTimestamps hourly quota
   }
 
   function isOtherBotInteraction(groupId, items, cfg = {}, { allowBanterWindow = true } = {}) {
@@ -560,7 +556,9 @@ export function createGroupChimeEngine({
       return { allow: true, reason: "direct_cue" };
     }
     // Verify semantic continuity when neither a fast reply nor a cue matched.
-    if (typeof embedTextFn !== "function") return { allow: true, reason: "no_embedder" };
+    if (cfg?.memoryEmbeddingSyncEnabled === false || typeof embedTextFn !== "function") {
+      return { allow: true, reason: cfg?.memoryEmbeddingSyncEnabled === false ? "embed_disabled" : "no_embedder" };
+    }
     try {
       if (!s.lastBotReplyVec) {
         s.lastBotReplyVec = await embedTextFn(s.lastBotReplyText);

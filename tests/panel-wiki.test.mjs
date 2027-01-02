@@ -23,7 +23,7 @@ test('no dangling literal controls, obsolete actions or unsupported affinity ins
   for (const id of ['profileList','memImpList','groupAdminEnabled','swMaster','ovSlStartBtn','memSettingsMaintainBtn','catWsBanner']) {
     assert.ok(!ids.has(id),id);
   }
-  for (const id of ['pwDetail','memSubTabPrivacy','noMemList','affinityEnabled','memoryTierGrowEnabled','assocRebuildBtn']) {
+  for (const id of ['pwDetail','memSubTabPrivacy','noMemList','affinityEnabled','memoryTierGrowEnabled','assocRebuildBtn','chatIdleRotateMin','chatIdleRotateDescVal','chatIdleRotateBudgetVal']) {
     assert.ok(ids.has(id),id);
   }
   assert.equal(ids.has('mimicReview'),gpt);
@@ -103,6 +103,16 @@ test('disabled compression hides its own parameters only and zero recall disable
   ctx.updateMemoryControlReadouts();
   assert.equal($('memoryCompressAfterDays').hidden,false);
   assert.match($('memRecallSummaryNote').textContent,/共 7 条/);
+  assert.equal($('chatIdleRotateDescVal').textContent,'空闲 10 分钟后');
+  assert.equal($('chatIdleRotateBudgetVal').textContent,'空闲 10 分钟后');
+  $('chatIdleRotateMin').value=25;
+  ctx.updateMemoryControlReadouts();
+  assert.equal($('chatIdleRotateDescVal').textContent,'空闲 25 分钟后');
+  assert.equal($('chatIdleRotateBudgetVal').textContent,'空闲 25 分钟后');
+  $('chatIdleRotateMin').value=2000;
+  ctx.updateMemoryControlReadouts();
+  assert.equal($('chatIdleRotateDescVal').textContent,'空闲 1440 分钟后');
+  assert.match(js,/chatIdleRotateMin:\s*Math\.max\(1,\s*Math\.min\(1440/);
 });
 
 test('recent, per-chat and per-model views all count read and write cache tokens once', () => {

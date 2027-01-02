@@ -1,3 +1,4 @@
+import {makeIntroBridge} from "./support/intro-bridge.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {isolate,bot,peer} from "./support/sandbox.mjs";
@@ -61,7 +62,7 @@ test("only complete claims delivered now are accounted for", async t=>{
   });
   await t.test("a multi-sentence source is credited once only when all parts reach the room",async()=>{
     const target="11000422",author="11000423";
-    const multi="青梨在南山大学读书。周六喜欢喝薄荷咖啡";
+    const multi="青梨读书的学校是南山大学。周六喜欢喝薄荷咖啡";
     mem.appendChatLog({chatKey:room,botId:bot,senderId:target,senderName:"青梨",text:"早上好"});
     mem.savePersonaPerson(target,{nickname:"青梨"});
     const multiId=save(target,room,multi,author);
@@ -72,7 +73,10 @@ test("only complete claims delivered now are accounted for", async t=>{
     assert.doesNotMatch(part.text,/薄荷咖啡/);
     assert.ok(part.sourceIds.has(author) && part.sourceIds.has(target));
     shown(part,[]);
-    const full=await ask("详细介绍一下青梨");
+    const offline=await ask("详细介绍一下青梨");
+    assert.doesNotMatch(offline.text,/薄荷咖啡/);
+    const withIntent=await makeIntroBridge();
+    const full=await withIntent(room,"详细介绍一下青梨",owner,{isOwner:true,convId:null,includePersona:true});
     assert.match(full.text,/南山大学.*薄荷咖啡/);
     shown(full,[multiId]);
     assert.ok(full.sourceIds.has(author));

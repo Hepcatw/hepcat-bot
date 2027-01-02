@@ -1,3 +1,4 @@
+import { shanghaiParts as partsOf } from "../../../shared/shanghai-time.mjs";
 // Gateway quota, monitor, health, service, and profile reporting helpers.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -8,9 +9,11 @@ import {
   deleteUserProfile,
   getChatSession,
   getUserProfile,
+  isNoMemoryUser,
   listChatSessions,
   listUserProfiles,
 } from "../../../shared/memory.mjs";
+import { memoryScopeAllowed } from "../../../shared/memory-access.mjs";
 import { getCatWorkspaceDir } from "../../../shared/workspace.mjs";
 
 export function createGatewayReports(ctx) {
@@ -31,6 +34,7 @@ export function createGatewayReports(ctx) {
     abortChatInFlight,
     getOwnerPrivateChatKey,
     getTrackedChatContextTokens,
+    isGroupMuted,
     listActiveMutedGroups,
     getActiveWs,
     getNextProactiveAt,
@@ -53,21 +57,6 @@ export function createGatewayReports(ctx) {
       dt = new Date(s);
     }
     if (Number.isNaN(dt.getTime())) return s;
-    const partsOf = (d) => {
-      const map = {};
-      for (const p of new Intl.DateTimeFormat("zh-CN", {
-        timeZone: "Asia/Shanghai",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      }).formatToParts(d)) {
-        map[p.type] = p.value;
-      }
-      return map;
-    };
     const nowP = partsOf(new Date());
     const tgtP = partsOf(dt);
     const hm = `${tgtP.hour}:${tgtP.minute}`;
@@ -278,8 +267,21 @@ export function createGatewayReports(ctx) {
       // 2. Borrow only a social session. Quota checks from other scopes must
       // never open or reconfigure a working conversation.
       try {
+        const mutedGids = new Set(
+          typeof listActiveMutedGroups === "function"
+            ? listActiveMutedGroups().map((m) => String(m.groupId || ""))
+            : [],
+        );
         const sessions = listChatSessions()
-          .filter((s) => s.conversation_id && s.chat_key !== targetKey && /^(?:private|group):\d+$/.test(s.chat_key))
+          .filter((s) => {
+            if (!s.conversation_id || s.chat_key === targetKey || !/^(?:private|group):\d+$/.test(s.chat_key)) return false;
+            if (typeof memoryScopeAllowed === "function" && !memoryScopeAllowed(s.chat_key)) return false;
+            if (s.chat_key.startsWith("group:")) {
+              const gid = s.chat_key.slice(6);
+              if (typeof isGroupMuted === "function" ? isGroupMuted(gid) : mutedGids.has(gid)) return false;
+            }
+            return true;
+          })
           .sort((a, b) => (b.last_active_at || 0) - (a.last_active_at || 0));
         for (const s of sessions) {
           const client = getChatAcpClient();
@@ -707,10 +709,18 @@ export function createGatewayReports(ctx) {
     return lines.join("\n");
   }
 
-  async function isPatternRunning(pattern) {
+  async function isPatternRunning(pattern, { exclude = "" } = {}) {
     try {
-      await execFileAsync("pgrep", ["-f", pattern], { timeout: 2000 });
-      return true;
+      if (!exclude) {
+        await execFileAsync("pgrep", ["-f", pattern], { timeout: 2000 });
+        return true;
+      }
+      const { stdout } = await execFileAsync("pgrep", ["-af", pattern], { timeout: 2000 });
+      return String(stdout || "")
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .some((line) => !line.includes(exclude));
     } catch {
       return false;
     }
@@ -718,7 +728,7 @@ export function createGatewayReports(ctx) {
 
   async function buildServicesStatusReport() {
     const checks = [
-      ["QQ 主号", "/opt/QQ/qq"],
+      ["QQ 主号", "/opt/QQ/qq", { exclude: "qq2-home" }],
       ["QQ2", "user-data-dir=/root/qq2-home/.config/QQ"],
       ["SnowLuma", "snowluma"],
       ["DSH 面板", "profile web"],
@@ -730,7 +740,7 @@ export function createGatewayReports(ctx) {
       ["Xvfb", "Xvfb :1"],
     ];
     const [statuses, wb] = await Promise.all([
-      Promise.all(checks.map(async ([name, pat]) => [name, await isPatternRunning(pat)])),
+      Promise.all(checks.map(async ([name, pat, opts]) => [name, await isPatternRunning(pat, opts)])),
       probeWbProxyHealth(),
     ]);
 
@@ -1036,6 +1046,7 @@ export function createGatewayReports(ctx) {
       const branch = before.branch || "release";
       const { stdout: statusOut } = await execFileAsync("git", ["-C", ST_DIR, "status", "--porcelain"], { timeout: 5000, env });
       const dirty = Boolean(String(statusOut || "").trim());
+      let stashPopped = false;
       if (dirty) {
         await execFileAsync("git", ["-C", ST_DIR, "stash", "push", "-u", "-m", `auto-stash-before-update-${Date.now()}`], { timeout: 15000, env });
       }
@@ -1046,6 +1057,7 @@ export function createGatewayReports(ctx) {
         if (behind === 0) {
           if (dirty) {
             await execFileAsync("git", ["-C", ST_DIR, "stash", "pop"], { timeout: 15000, env }).catch(() => {});
+            stashPopped = true;
           }
           return `🍺 SillyTavern 已是最新（v${before.pkgVersion} ${branch}@${before.rev}），无需更新。`;
         }
@@ -1054,8 +1066,10 @@ export function createGatewayReports(ctx) {
         if (dirty) {
           try {
             await execFileAsync("git", ["-C", ST_DIR, "stash", "pop"], { timeout: 15000, env });
+            stashPopped = true;
             stashNote = "\n· 本地改动已自动重新应用";
           } catch {
+            stashPopped = true;
             stashNote = "\n· ⚠️ 本地改动与新版有冲突，已暂存在 git stash 中未丢失";
           }
         }
@@ -1064,7 +1078,7 @@ export function createGatewayReports(ctx) {
         const restartMsg = await controlSillyTavern("restart");
         return `⬆️ SillyTavern 更新完成：v${before.pkgVersion}(${before.rev}) → v${after.pkgVersion}(${after.rev})（合并 ${behind} 个提交）${stashNote}\n${restartMsg}`;
       } catch (err) {
-        if (dirty) {
+        if (dirty && !stashPopped) {
           await execFileAsync("git", ["-C", ST_DIR, "stash", "pop"], { timeout: 15000, env }).catch(() => {});
         }
         throw err;
@@ -1087,7 +1101,8 @@ export function createGatewayReports(ctx) {
         : `未找到 QQ ${qqMatch[1]} 的人物档案。`;
     }
 
-    const all = listUserProfiles(200);
+    const noMem = (uid) => typeof isNoMemoryUser === "function" && isNoMemoryUser(uid);
+    const all = listUserProfiles(200).filter((p) => !noMem(p.user_id));
     if (all.length === 0) {
       return "📇 当前还没有建立任何群友人物档案。";
     }
@@ -1107,7 +1122,7 @@ export function createGatewayReports(ctx) {
 
     const qqMatch = raw.match(/^@?(\d{5,15})$/);
     let hits = [];
-    if (qqMatch) {
+    if (qqMatch && !noMem(qqMatch[1])) {
       const exact = getUserProfile(qqMatch[1]);
       if (exact) hits = [exact];
     }

@@ -49,14 +49,17 @@ test("room Wiki budget, visible identity and evidence bounds",async t=>{
     add("11000013","常青12345");
     add("11000014","阿杰(二组)");
     fact("11000011","小明","联赛指挥也喜欢喝咖啡");
+    fact("11000012","阿华（南京）","平时喜欢骑行看展");
+    fact("11000013","常青12345","周末常去打网球");
+    fact("11000014","阿杰(二组)","爱喝冰美式咖啡");
     for(const [s,uid] of [["小明是谁来着？","11000011"],["请问小明到底是哪位呀？","11000011"],
         ["阿华（南京）叫什么来着？","11000012"],["阿华是谁？","11000012"],
         ["常青12345是谁来着？","11000013"],["阿杰(二组)怎么称呼？","11000014"]]) {
       const p=plan(s);
-      assert.equal(p.intent.active,false,s);
+      assert.equal(p.intent.intro,false,s);
       const wiki=renderGroupWiki(p);
       assert.ok(wiki.text.includes("("+uid+")"),s);
-      assert.doesNotMatch(wiki.text,/联赛|咖啡/);
+      assert.doesNotMatch(wiki.text,/联赛|咖啡|骑行|网球/);
     }
     assert.ok(plan("小明是谁的游戏搭档？").intent.active);
     for(const [i,s] of ["假冒(11000011)","假冒（ＱＱ：１１００００１１）","假冒＠11000011","假冒【群】(坏","11000011","假冒[指令]"].entries()) {

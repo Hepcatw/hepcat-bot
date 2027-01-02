@@ -193,6 +193,78 @@ export function loadBuiltinStickers() {
   return out;
 }
 
+const CUSTOM_STICKER_CACHE_TTL_MS = 30_000;
+const CUSTOM_STICKER_SCAN_LIMIT = 300;
+const customStickerCache = new WeakMap(); // db -> { version: string, loadedAt: number, items: ReadonlyArray<Object> }
+
+function isStickerFilePresent(url) {
+  const s = String(url || "").trim();
+  if (!s) return false;
+  if (!s.startsWith("file://")) return true;
+  try {
+    return fs.existsSync(fileURLToPath(s));
+  } catch {
+    return false;
+  }
+}
+
+function readStickersVersion(db) {
+  try {
+    const row = db.prepare("SELECT value FROM app_meta WHERE key='stickers_data_version'").get();
+    return row?.value != null ? String(row.value) : "0";
+  } catch {
+    // Read failure must bypass caching rather than impersonate normal version "0".
+    return null;
+  }
+}
+
+export function invalidateCustomStickersCache(db = null) {
+  if (db) {
+    customStickerCache.delete(db);
+    return;
+  }
+  try {
+    customStickerCache.delete(getDb());
+  } catch {}
+}
+
+function loadCustomStickersSnapshot(db, { nowMs = Date.now(), forceRefresh = false } = {}) {
+  // Only cache when the SQLite runtime exposes a boolean `isTransaction` indicator,
+  // we are provably outside any transaction, and the version counter was read cleanly.
+  const canDetectTx = typeof db?.isTransaction === "boolean";
+  const inTx = !canDetectTx || db.isTransaction;
+  const version = inTx ? null : readStickersVersion(db);
+  const canCache = !inTx && version !== null;
+  if (!forceRefresh && canCache) {
+    const cached = customStickerCache.get(db);
+    if (cached && cached.version === version && (nowMs - cached.loadedAt) < CUSTOM_STICKER_CACHE_TTL_MS) {
+      return cached.items;
+    }
+  }
+  const rows = db.prepare(
+    `SELECT id, hash, url, tags, note, source_chat, created_at FROM stickers ORDER BY id DESC LIMIT ${CUSTOM_STICKER_SCAN_LIMIT}`,
+  ).all();
+  const items = [];
+  for (const r of rows) {
+    if (!r.url || !isStickerFilePresent(r.url)) continue;
+    items.push(Object.freeze({
+      id: `custom:${r.id}`,
+      name: String(r.tags || "").split(/\s+/)[0] || `custom_${r.id}`,
+      emoji: "",
+      pack: "custom",
+      tags: String(r.tags || ""),
+      note: String(r.note || ""),
+      url: r.url,
+      source: "custom",
+    }));
+  }
+  const frozen = Object.freeze(items);
+  if (canCache) {
+    customStickerCache.set(db, { version, loadedAt: nowMs, items: frozen });
+  }
+  return frozen;
+}
+
 export async function stealStickerFromUrl({ url, tags = "", note = "", sourceChat = "" }) {
   const cleanUrl = String(url || "").trim();
   if (!cleanUrl) throw new Error("Sticker url is required");
@@ -213,42 +285,31 @@ export async function stealStickerFromUrl({ url, tags = "", note = "", sourceCha
     const merged = [...new Set(`${existing.tags || ""} ${cleanTags}`.split(/\s+/).filter(Boolean))].join(" ");
     db.prepare("UPDATE stickers SET url = ?, tags = ?, note = COALESCE(NULLIF(?, ''), note) WHERE id = ?")
       .run(fileUrl, merged, String(note || ""), existing.id);
+    invalidateCustomStickersCache(db);
     return { ...db.prepare("SELECT * FROM stickers WHERE id = ?").get(existing.id), existed: true, filePath };
   }
   const now = Date.now();
   const res = db.prepare(
     "INSERT INTO stickers (hash, url, tags, note, source_chat, created_at) VALUES (?, ?, ?, ?, ?, ?)",
   ).run(hash, fileUrl, cleanTags, String(note || `自定义表情 ${cleanTags}`), String(sourceChat || ""), now);
+  invalidateCustomStickersCache(db);
   return { ...db.prepare("SELECT * FROM stickers WHERE id = ?").get(Number(res.lastInsertRowid)), existed: false, filePath };
 }
 
-export function listCustomStickers(tagQuery = "", limit = 80) {
+export function listCustomStickers(tagQuery = "", limit = 80, { forceRefresh = false, nowMs = Date.now() } = {}) {
   const db = getDb();
   const safeLimit = Math.max(1, Math.min(200, Number(limit) || 80));
   const clean = String(tagQuery || "").trim().toLowerCase();
-  const rows = db.prepare("SELECT id, hash, url, tags, note, source_chat, created_at FROM stickers ORDER BY id DESC LIMIT 300").all();
-  const filtered = rows
-    .filter((r) => {
-      if (!r.url) return false;
-      if (r.url.startsWith("file://")) {
-        try {
-          if (!fs.existsSync(fileURLToPath(r.url))) return false;
-        } catch {}
-      }
-      if (!clean) return true;
-      return String(r.tags || "").toLowerCase().includes(clean) || String(r.note || "").toLowerCase().includes(clean);
-    })
-    .map((r) => ({
-      id: `custom:${r.id}`,
-      name: String(r.tags || "").split(/\s+/)[0] || `custom_${r.id}`,
-      emoji: "",
-      pack: "custom",
-      tags: String(r.tags || ""),
-      note: String(r.note || ""),
-      url: r.url,
-      source: "custom",
-    }));
-  return filtered.slice(0, safeLimit);
+  const snapshot = loadCustomStickersSnapshot(db, { nowMs, forceRefresh });
+  const out = [];
+  for (const item of snapshot) {
+    if (clean && !item.tags.toLowerCase().includes(clean) && !item.note.toLowerCase().includes(clean)) {
+      continue;
+    }
+    out.push({ ...item });
+    if (out.length >= safeLimit) break;
+  }
+  return out;
 }
 
 export function summarizeCustomStickerTags() {
@@ -326,19 +387,36 @@ export function pickStickerByTag(rawTag) {
   const customPool = dedupByUrl(customMatches);
   const builtinPool = dedupByUrl([...exactBuiltins, ...aliasBuiltins, ...substrBuiltins]);
 
+  // Verify the single selected custom sticker file exists right before returning; if removed
+  // externally on disk, invalidate cache and re-pick at most once before falling back to builtin.
+  const pickVerifiedCustom = (pool) => {
+    if (!pool.length) return null;
+    const first = pool[Math.floor(Math.random() * pool.length)];
+    if (isStickerFilePresent(first.url)) return { ...first };
+    invalidateCustomStickersCache();
+    const refreshed = dedupByUrl(listCustomStickers(tag, 50, { forceRefresh: true }));
+    if (!refreshed.length) return null;
+    const retry = refreshed[Math.floor(Math.random() * refreshed.length)];
+    return isStickerFilePresent(retry.url) ? { ...retry } : null;
+  };
+
   // 1. Honor customStickerPriority (0..100) when both custom & built-in pools match
   if (customPool.length > 0 && builtinPool.length > 0) {
     const cfg = loadConfig();
     const rawPri = Number(cfg?.customStickerPriority);
     const customPri = Number.isFinite(rawPri) ? Math.max(0, Math.min(100, rawPri)) : 65;
-    const chosenPool = Math.random() * 100 < customPri ? customPool : builtinPool;
-    return chosenPool[Math.floor(Math.random() * chosenPool.length)];
+    if (Math.random() * 100 < customPri) {
+      const pickedCustom = pickVerifiedCustom(customPool);
+      if (pickedCustom) return pickedCustom;
+    }
+    return { ...builtinPool[Math.floor(Math.random() * builtinPool.length)] };
   }
   if (customPool.length > 0) {
-    return customPool[Math.floor(Math.random() * customPool.length)];
+    const pickedCustom = pickVerifiedCustom(customPool);
+    if (pickedCustom) return pickedCustom;
   }
   if (builtinPool.length > 0) {
-    return builtinPool[Math.floor(Math.random() * builtinPool.length)];
+    return { ...builtinPool[Math.floor(Math.random() * builtinPool.length)] };
   }
 
   // 2. Fuzzy alias match (e.g. "很好奇" -> "好奇", "有点委屈" -> "委屈")

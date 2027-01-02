@@ -1,7 +1,7 @@
 {
   "name": "hepcat-bot",
   "displayName": "Hepcat Bot",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Standalone QQ Bot gateway powered by Antigravity CLI (agy acp) with light/heavy dual-process isolation, 3-layer append-only ledger + objective person Wiki memory v2, decoupled background affinity with anti-abuse & anti-pollution guards, calibrated media-bypass, dynamic thinking tiers, ONNX-gated smart chime-in, Web UI, and OneBot v11 / SnowLuma.",
   "logo": "assets/logo.png",
   "suggestedPrompts": [

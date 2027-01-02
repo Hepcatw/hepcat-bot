@@ -1,7 +1,7 @@
 // Independent, deterministic evidence benchmark. No LLM calls, no external vector service.
 // In each room six speakers have the same six attributes and different values.
 // The oldest tenured fact is deliberately beyond the last 1,200 records.
-export function recallCases(db) {
+export function recallCases(db, botId = "10000001") {
   const group = "group:123456";
   const at=Date.now();
   const people = [
@@ -31,9 +31,9 @@ export function recallCases(db) {
   const missing = ["他老家在哪儿？","读的是哪所大学？","他是做什么工作的？","最中意的颜色是什么？","平时如何通勤？","他对哪些东西过敏？"];
   const tests=[];
   const insert=db.prepare(`INSERT INTO memories
-    (scope,subject,content,created_at,last_accessed_at,tier,about_qq,about_name,status,valid_until,obsolete)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
-  const use = (uid,name,body,options={})=>Number(insert.run(options.scope || group,name,body,
+    (bot_id,scope,subject,content,created_at,last_accessed_at,tier,about_qq,about_name,status,valid_until,obsolete)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
+  const use = (uid,name,body,options={})=>Number(insert.run(options.botId ?? botId,options.scope || group,name,body,
     options.at ?? at,options.at ?? at,options.tier ?? 2,uid,name,options.status || "fact",options.until || "",options.obsolete || 0).lastInsertRowid);
   db.exec("BEGIN");
   for (const [i,[name,...values]] of people.entries()) {
@@ -58,14 +58,16 @@ export function recallCases(db) {
 
 export async function evaluateRecall(mem, tests) {
   const r={questions:tests.length,answerable:0,complete:0,paraphrase:0,paraphraseComplete:0,
-    injected:0,irrelevant:0,unanswerable:0,falsePositives:0,failures:[]};
+    injected:0,wrongPerson:0,irrelevant:0,unanswerable:0,falsePositives:0,failures:[]};
   for(const test of tests) {
     const {query,expected,kind,uid,group}=test;
     const rows=await mem.searchMemoriesHybrid({
       query,allowedScopes:[group,"global"],participantIds:[uid],limit:16,whereKey:group,
       touch:false,excludeDiary:true,strictMatch:true,requireSemanticOrNonNameBm25:true,
     });
-    const got=rows.filter(m=>!m.about_qq || m.about_qq===uid).slice(0,3).map(m=>m.id);
+    const top=rows.slice(0,3);
+    r.wrongPerson+=rows.filter(m=>m.about_qq && m.about_qq!==uid).length;
+    const got=top.map(m=>m.id);
     r.injected+=got.length;
     r.irrelevant+=got.filter(id=>!expected.includes(id)).length;
     const all=expected.every(id=>got.includes(id));

@@ -19,6 +19,7 @@ export async function callOneBotApi(conn, action, params = {}, timeoutMs = 8000)
       signal: controller.signal,
     });
     if (!res.ok) {
+      await res.body?.cancel?.().catch(() => {});
       throw new Error(`OneBot HTTP ${res.status} ${res.statusText}`);
     }
     const data = await res.json();
@@ -302,19 +303,31 @@ export function extractEventTextAndMentions(evt, selfId) {
     }
     text = parts.join("").trim();
   } else {
-    text = String(evt?.raw_message || "").trim();
-    if (selfId && text.includes(`[CQ:at,qq=${selfId}]`)) {
-      mentionedSelf = true;
-    }
-    text = text.replace(/\[CQ:[^\]]+\]/g, (m) => {
-      if (m.startsWith("[CQ:at,qq=")) {
-        const q = m.slice(10, -1).split(",")[0];
-        return `@${q}`;
+    const raw = String(evt?.raw_message || (typeof evt?.message === "string" ? evt.message : "") || "");
+    if (selfId) {
+      const escapedSelf = String(selfId).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (new RegExp(`\\[CQ:at,(?:[^\\]]*,)?qq=${escapedSelf}(?:,|\\])`, "i").test(raw)) {
+        mentionedSelf = true;
       }
-      if (m.startsWith("[CQ:image")) return "[图片]";
-      if (m.startsWith("[CQ:video")) return "[视频]";
-      if (m.startsWith("[CQ:record")) return "[语音]";
-      if (m.startsWith("[CQ:face")) return "[表情]";
+    }
+    const cqReplyMatch = raw.match(/\[CQ:reply,([^\]]+)\]/i);
+    if (cqReplyMatch) {
+      const idMatch = cqReplyMatch[1].match(/(?:^|,)id=([^,\]]+)/i);
+      if (idMatch && idMatch[1]) replyToId = idMatch[1].trim();
+    }
+    text = raw.trim().replace(/\[CQ:[^\]]+\]/g, (m) => {
+      if (/^\[CQ:at,/i.test(m)) {
+        const qqMatch = m.slice(1, -1).match(/(?:^|,)qq=([^,\]]+)/i);
+        const q = qqMatch ? qqMatch[1].trim() : "";
+        if (q === "all") return "@全体成员";
+        return q ? `@${q}` : "";
+      }
+      if (/^\[CQ:image/i.test(m)) return "[图片]";
+      if (/^\[CQ:mface/i.test(m)) return "[商城表情]";
+      if (/^\[CQ:video/i.test(m)) return "[视频]";
+      if (/^\[CQ:record/i.test(m)) return "[语音]";
+      if (/^\[CQ:face/i.test(m)) return "[表情]";
+      if (/^\[CQ:forward/i.test(m)) return "[合并转发]";
       return "";
     }).trim();
   }
@@ -375,8 +388,34 @@ export function extractEventTextAndMentions(evt, selfId) {
     }
   } else {
     const raw = typeof evt?.message === "string" ? evt.message : String(evt?.raw_message || "");
-    const cqVidRe = /\[CQ:video,([^\]]+)\]/gi;
+    const cqImgRe = /\[CQ:(image|mface),([^\]]+)\]/gi;
     let m;
+    while ((m = cqImgRe.exec(raw)) !== null) {
+      const cqType = String(m[1] || "").toLowerCase();
+      const body = m[2] || "";
+      const urlMatch = body.match(/(?:^|,)url=([^,\]]+)/i);
+      const fileMatch = body.match(/(?:^|,)file=([^,\]]+)/i);
+      const sumMatch = body.match(/(?:^|,)summary=([^,\]]+)/i);
+      const subTypeMatch = body.match(/(?:^|,)sub_?[tT]ype=([^,\]]+)/i);
+      const emojiMatch = body.match(/(?:^|,)emoji_id=([^,\]]+)/i);
+      const url = urlMatch ? urlMatch[1].replace(/&amp;/g, "&").trim() : "";
+      const file = fileMatch ? cqMediaFile(fileMatch[1]) : "";
+      const summary = sumMatch ? cqMediaFile(sumMatch[1]) : "";
+      const isSticker = cqType === "mface" || (subTypeMatch && subTypeMatch[1].trim() === "1") || Boolean(emojiMatch);
+      const hasUsefulSummary = Boolean(summary) && !/^\[?(?:图片|动画表情|表情|商城表情)\]?$/.test(summary);
+      if (isSticker && hasUsefulSummary) continue;
+      if (url || file) {
+        images.push({ url, file, summary });
+      }
+    }
+    const cqFwdRe = /\[CQ:forward,([^\]]+)\]/gi;
+    while ((m = cqFwdRe.exec(raw)) !== null) {
+      const body = m[1] || "";
+      const idMatch = body.match(/(?:^|,)(?:id|resid|res_id)=([^,\]]+)/i);
+      const fid = idMatch ? cqMediaFile(idMatch[1]) : "";
+      if (fid) forwardIds.push(fid);
+    }
+    const cqVidRe = /\[CQ:video,([^\]]+)\]/gi;
     while ((m = cqVidRe.exec(raw)) !== null) {
       const body = m[1] || "";
       const urlMatch = body.match(/(?:^|,)url=([^,\]]+)/i);

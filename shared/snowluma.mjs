@@ -100,6 +100,7 @@ export async function inspectSnowLuma(cfg = {}) {
     try {
       const res = await fetch(webuiUrl, { method: "GET", signal: controller.signal });
       webuiAlive = res.status < 500;
+      await res.body?.cancel?.().catch(() => {});
     } finally {
       clearTimeout(timer);
     }

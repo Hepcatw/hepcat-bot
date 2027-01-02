@@ -1,9 +1,18 @@
-// All ordinary conversations share one idle deadline. The gateway also
-// checks it on ingress in case Android suspended the wall-clock alarm.
-export const CHAT_IDLE_MS = 10 * 60_000;
-export function chatIdleReason(chatKey) {
-  if (/^group:\d{5,15}$/.test(chatKey)) return "group_idle_10m";
-  if (/^private:\d{5,15}$/.test(chatKey)) return "private_idle_10m";
+import { CHAT_IDLE_MIN_DEFAULT, normalizeChatIdleRotateMin } from "../../../shared/config.mjs";
+
+// All ordinary conversations share one configurable idle deadline. The gateway
+// also checks it on ingress in case Android suspended the wall-clock alarm.
+export const CHAT_IDLE_MS = CHAT_IDLE_MIN_DEFAULT * 60_000;
+export function resolveChatIdleMin(cfg) {
+  return normalizeChatIdleRotateMin(cfg?.chatIdleRotateMin);
+}
+export function resolveChatIdleMs(cfg) {
+  return resolveChatIdleMin(cfg) * 60_000;
+}
+export function chatIdleReason(chatKey, cfg) {
+  const min = resolveChatIdleMin(cfg);
+  if (/^group:\d{5,15}$/.test(chatKey)) return `group_idle_${min}m`;
+  if (/^private:\d{5,15}$/.test(chatKey)) return `private_idle_${min}m`;
   return "";
 }
 
@@ -45,8 +54,8 @@ export function evaluateSessionRotation({
     return { shouldRotate: false, reason: "" };
   }
 
-  const reason = chatIdleReason(chatKey);
-  if (reason && idle >= CHAT_IDLE_MS) return { shouldRotate: true, reason };
+  const reason = chatIdleReason(chatKey, cfg);
+  if (reason && idle >= resolveChatIdleMs(cfg)) return { shouldRotate: true, reason };
   if (!isOwnerPrivate && (turns >= GROUP_HARD_MAX_TURNS || ctx >= GROUP_HARD_CTX_TOKENS)) {
     return { shouldRotate: true, reason: "group_hard_limit" };
   }

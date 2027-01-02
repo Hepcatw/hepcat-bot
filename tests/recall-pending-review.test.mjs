@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { isolate, peer } from "./support/sandbox.mjs";
+import { isolate, peer, bot } from "./support/sandbox.mjs";
 
 test("a restricted pending prefix is visited once and restored without altering the archive or schema", async t=>{
   const hidden="group:234567", visible="group:123456", locked="10000555";
@@ -14,8 +14,8 @@ test("a restricted pending prefix is visited once and restored without altering 
   const mainSchema=()=>db.prepare("SELECT type,name,sql FROM main.sqlite_schema ORDER BY type,name").all();
   const before=mainSchema();
   const path=one("SELECT file FROM pragma_database_list WHERE name='main'").file;
-  const insert=db.prepare("INSERT INTO memories(scope,subject,content,created_at,about_qq) VALUES(?,'远山',?,?,?)");
-  const add=(scope,content,uid=peer)=>Number(insert.run(scope,content,Date.now(),uid).lastInsertRowid);
+  const insert=db.prepare("INSERT INTO memories(bot_id,scope,subject,content,created_at,about_qq) VALUES(?,?,'远山',?,?,?)");
+  const add=(scope,content,uid=peer)=>Number(insert.run(bot,scope,content,Date.now(),uid).lastInsertRowid);
   const pending=id=>!!one("SELECT 1 FROM memory_index_pending WHERE memory_id=?",id);
   const terms=id=>one("SELECT COUNT(*) n FROM memory_terms WHERE memory_id=?",id).n;
   const count=()=>one("SELECT COUNT(*) n FROM memory_index_pending").n;

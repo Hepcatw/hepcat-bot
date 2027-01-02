@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import os from "node:os";
@@ -65,13 +65,14 @@ export const DEFAULT_CONFIG = {
   onebotHttpToken: "",
   onebotWsUrl: "",
   onebotWsToken: "",
+  chatIdleRotateMin: 10,
   memoryDistillEnabled: true,
   memoryDistillMinMessages: 200,
   memoryDistillIntervalMin: 120,
   memoryDistillPresentOnly: false,
   memoryDistillDailyBatches: 30,
-  memoryGroupImpressionEnabled: true,
-  memoryShortTermEnabled: true,
+  memoryGroupImpressionEnabled: false,
+  memoryShortTermEnabled: false,
   memoryShortTermHours: 2,
   memoryShortTermChars: 150,
   memoryGroupPublicEnabled: true,
@@ -101,28 +102,44 @@ export const DEFAULT_CONFIG = {
 // gateway and their subprocesses must all see the same local service.
 export function botTempDir() {
   const root = os.tmpdir();
-  const data = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR || process.env.HEPCAT_DATA_DIR || "";
-  return process.platform === "linux" && /^\/root\/\.hepcat-(?:bot|gpt)\/data\/?$/.test(data)
-    && root === "/data/local/tmp" ? "/tmp" : root;
+  if (process.platform === "linux" && root === "/data/local/tmp"
+      && (!fs.existsSync("/data/local/tmp") || !dataDirPath().startsWith("/data/"))) {
+    return "/tmp";
+  }
+  return root;
+}
+
+export function getGatewayIpcSock() {
+  if (process.env.HEPCAT_IPC_SOCK) return process.env.HEPCAT_IPC_SOCK;
+  const hash = createHash("sha256").update(path.resolve(dataDirPath())).digest("hex").slice(0, 12);
+  if (process.platform === "win32") {
+    return `\\\\.\\pipe\\hepcat-gateway-ipc-${hash}`;
+  }
+  return path.join(botTempDir(), `hepcat-gateway-ipc-${hash}.sock`);
+}
+
+// Resolve on every call because the host can switch accounts. Pure readers don't
+// need to create an existing directory before each file metadata check.
+export function dataDirPath() {
+  const fromEnv = (process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR || process.env.HEPCAT_DATA_DIR || "").trim();
+  return fromEnv || path.join(os.homedir(), ".gemini", "antigravity", "sidecar_data", "hepcat-bot", "gateway", "data");
 }
 
 export function getDataDir() {
-  const fromEnv = (process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR || process.env.HEPCAT_DATA_DIR || "").trim();
-  if (fromEnv) {
-    fs.mkdirSync(fromEnv, { recursive: true });
-    return fromEnv;
-  }
-  const fallback = path.join(
-    os.homedir(),
-    ".gemini",
-    "antigravity",
-    "sidecar_data",
-    "hepcat-bot",
-    "gateway",
-    "data",
-  );
-  fs.mkdirSync(fallback, { recursive: true });
-  return fallback;
+  const dir = dataDirPath();
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+export const CHAT_IDLE_MIN_DEFAULT = 10;
+export const CHAT_IDLE_MIN_LOW = 1;
+export const CHAT_IDLE_MIN_HIGH = 1440;
+
+export function normalizeChatIdleRotateMin(raw) {
+  if (raw === undefined || raw === null || raw === "") return CHAT_IDLE_MIN_DEFAULT;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return CHAT_IDLE_MIN_DEFAULT;
+  return Math.max(CHAT_IDLE_MIN_LOW, Math.min(CHAT_IDLE_MIN_HIGH, Math.round(n)));
 }
 
 export function normalizeGroupChimeOverrides(raw) {
@@ -132,18 +149,15 @@ export function normalizeGroupChimeOverrides(raw) {
     const gid = String(k || "").trim();
     if (!/^\d{5,15}$/.test(gid) || !v || typeof v !== "object" || Array.isArray(v)) continue;
     const entry = {};
-    if (v.maxPerHour !== undefined && v.maxPerHour !== null && v.maxPerHour !== "") {
-      const n = Number(v.maxPerHour);
-      if (Number.isFinite(n)) entry.maxPerHour = Math.max(0, Math.min(60, Math.round(n)));
+    function number(key, min, max, scale = 1) {
+      const value = v[key];
+      if (value == null || value === "") return;
+      const n = Number(value);
+      if (Number.isFinite(n)) entry[key] = Math.max(min, Math.min(max, Math.round(n * scale) / scale));
     }
-    if (v.cooldownMin !== undefined && v.cooldownMin !== null && v.cooldownMin !== "") {
-      const n = Number(v.cooldownMin);
-      if (Number.isFinite(n)) entry.cooldownMin = Math.max(0, Math.min(120, Math.round(n)));
-    }
-    if (v.probability !== undefined && v.probability !== null && v.probability !== "") {
-      const n = Number(v.probability);
-      if (Number.isFinite(n)) entry.probability = Math.max(0, Math.min(100, Math.round(n)));
-    }
+    number("maxPerHour", 0, 60);
+    number("cooldownMin", 0, 120);
+    number("probability", 0, 100);
     if (typeof v.requireInterestOrOwner === "boolean") {
       entry.requireInterestOrOwner = v.requireInterestOrOwner;
     }
@@ -151,26 +165,11 @@ export function normalizeGroupChimeOverrides(raw) {
       const kw = v.chimeKeywordsOverride.trim().slice(0, 2000);
       if (kw) entry.chimeKeywordsOverride = kw;
     }
-    if (v.coldSessionIdleMin !== undefined && v.coldSessionIdleMin !== null && v.coldSessionIdleMin !== "") {
-      const n = Number(v.coldSessionIdleMin);
-      if (Number.isFinite(n)) entry.coldSessionIdleMin = Math.max(5, Math.min(120, Math.round(n)));
-    }
-    if (v.followUpMaxReplies !== undefined && v.followUpMaxReplies !== null && v.followUpMaxReplies !== "") {
-      const n = Number(v.followUpMaxReplies);
-      if (Number.isFinite(n)) entry.followUpMaxReplies = Math.max(0, Math.min(10, Math.round(n)));
-    }
-    if (v.followUpWindowMs !== undefined && v.followUpWindowMs !== null && v.followUpWindowMs !== "") {
-      const n = Number(v.followUpWindowMs);
-      if (Number.isFinite(n)) entry.followUpWindowMs = Math.max(15_000, Math.min(600_000, Math.round(n)));
-    }
-    if (v.followUpSameSpeakerFastMs !== undefined && v.followUpSameSpeakerFastMs !== null && v.followUpSameSpeakerFastMs !== "") {
-      const n = Number(v.followUpSameSpeakerFastMs);
-      if (Number.isFinite(n)) entry.followUpSameSpeakerFastMs = Math.max(0, Math.min(120_000, Math.round(n)));
-    }
-    if (v.followUpSemanticMinSim !== undefined && v.followUpSemanticMinSim !== null && v.followUpSemanticMinSim !== "") {
-      const n = Number(v.followUpSemanticMinSim);
-      if (Number.isFinite(n)) entry.followUpSemanticMinSim = Math.max(0.2, Math.min(0.95, Math.round(n * 100) / 100));
-    }
+    number("coldSessionIdleMin", 5, 120);
+    number("followUpMaxReplies", 0, 10);
+    number("followUpWindowMs", 15_000, 600_000);
+    number("followUpSameSpeakerFastMs", 0, 120_000);
+    number("followUpSemanticMinSim", 0.2, 0.95, 100);
     if (typeof v.followUpSameSpeakerOnly === "boolean") {
       entry.followUpSameSpeakerOnly = v.followUpSameSpeakerOnly;
     }
@@ -239,13 +238,26 @@ function stamp(s) {
 
 const record = v => v !== null && typeof v === "object" && !Array.isArray(v);
 
+function sleepSync(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {}
+  }
+}
+
 // Cache the identity of the descriptor we actually read. A concurrent
 // atomic rename must never pair old content with the new path's metadata.
 export function readSettings(file, cache, { fresh = false, validate = record } = {}) {
   try {
     const st = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
     if (!st) {
-      if (cache.file === file && cache.value) throw Error("Settings disappeared");
+      if (cache.file === file) {
+        cache.file = null;
+        cache.stamp = null;
+        cache.value = null;
+      }
       return null;
     }
     const current = stamp(st);
@@ -262,7 +274,15 @@ export function readSettings(file, cache, { fresh = false, validate = record } =
     } finally {
       fs.closeSync(fd);
     }
-  } catch {
+  } catch (err) {
+    if (err?.code === "ENOENT") {
+      if (cache.file === file) {
+        cache.file = null;
+        cache.stamp = null;
+        cache.value = null;
+      }
+      return null;
+    }
     if (!fresh && cache.file === file && cache.value) return cache.value;
     // JSON.parse errors may contain secrets. Do not forward their message.
     throw Error(path.basename(file) + " is corrupt or unavailable, refusing to overwrite");
@@ -279,7 +299,18 @@ export function writeSettings(file, obj) {
     } finally {
       fs.closeSync(fd);
     }
-    fs.renameSync(tmp, file);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        fs.renameSync(tmp, file);
+        break;
+      } catch (err) {
+        if (process.platform === "win32" && (err?.code === "EPERM" || err?.code === "EACCES") && attempt < 5) {
+          sleepSync(15 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+    }
   } catch (err) {
     try { fs.unlinkSync(tmp); } catch {}
     throw err;
@@ -314,6 +345,7 @@ function effectiveConfig(parsed) {
   merged.allowedGroups = groupIds(merged.allowedGroups);
   merged.memoryLeftGroups = groupIds(merged.memoryLeftGroups);
   merged.groupChimeOverrides = normalizeGroupChimeOverrides(merged.groupChimeOverrides);
+  merged.chatIdleRotateMin = normalizeChatIdleRotateMin(merged.chatIdleRotateMin);
   return merged;
 }
 
@@ -331,8 +363,8 @@ function readConfig(file, fresh = false) {
   return readSettings(file, configCache, { fresh, validate: configShape });
 }
 
-export function loadConfig() {
-  const file = getConfigPath();
+function currentSettings() {
+  const file = path.join(dataDirPath(), "bot-config.json");
   let raw = readConfig(file);
   if (raw === null) {
     raw = withSettingsLock(() => {
@@ -345,8 +377,24 @@ export function loadConfig() {
   if (raw !== configCache.previous) {
     configCache.previous = raw;
     configCache.base = effectiveConfig(raw);
+    const {botQQ, allowAllGroups, allowedGroups, memoryLeftGroups} = configCache.base;
+    configCache.access = Object.freeze({
+      botQQ: String(botQQ || ""), allowAllGroups: !!allowAllGroups,
+      allowedGroups: Object.freeze([...allowedGroups]), memoryLeftGroups: Object.freeze([...memoryLeftGroups]),
+    });
   }
-  return snapshot(file, configCache.base);
+  return configCache;
+}
+
+export function loadConfig() {
+  const {file, base} = currentSettings();
+  return snapshot(file, base);
+}
+
+// The memory access check must observe every file replacement, including writes
+// by the panel. It needs no writable snapshot, unrelated account or credential.
+export function memorySettings() {
+  return currentSettings().access;
 }
 
 // Replay only the writer's changes on the latest locked data. Map updates
@@ -385,12 +433,13 @@ export function saveConfig(nextCfg) {
   const state = direct || snapshots.get(nextCfg.accounts);
   if (state && state.file !== file) throw Error("Configuration directory changed");
   return withSettingsLock(() => {
-    const prevRaw = readConfig(file,true) || {};
-    const live = effectiveConfig(prevRaw);
+    const prevRaw = readConfig(file,true);
+    const live = effectiveConfig(prevRaw || {});
     const prevQQ = String(live.botQQ || "").trim();
     // Saving the original object directly can restore a temporary local override.
-    const base = direct?.lastRequest || state?.base || {};
-    if (state && String(base.botQQ || "").trim() !== prevQQ)
+    // When the config file was deleted externally (prevRaw === null), rebuild cleanly from nextCfg.
+    const base = prevRaw === null ? {} : (direct?.lastRequest || state?.base || {});
+    if (prevRaw !== null && state && String(base.botQQ || "").trim() !== prevQQ)
       throw Error("Active account changed, reload before saving");
     const effectiveNext = mergeDelta(live,base,nextCfg,true);
     const nextQQ = String(effectiveNext.botQQ ?? prevQQ).trim();

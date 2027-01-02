@@ -911,8 +911,8 @@
       .card { padding: 12px !important; }
       .row, .between { gap: 8px; }
       .field { width: 100% !important; min-width: 0 !important; }
-      .input, select.input, textarea.input {
-        font-size: 14px !important;
+      .input, select.input, textarea.input, input[type="text"], input[type="number"], input[type="password"], input[type="search"], select, textarea {
+        font-size: 16px !important;
         min-height: 36px;
         max-width: 100%;
         min-width: 0 !important;
@@ -1380,7 +1380,7 @@
     <div id="tab-memory" class="stack hidden">
       <div class="card">
         <div class="card-head">
-          <h2 class="card-title">✦ 长期记忆系统（6 级留存 · 联想图 · 跨会话 · 群印象）</h2>
+          <h2 class="card-title">✦ 长期记忆系统（6 级留存 · 联想图 · 跨会话）</h2>
           <div class="row">
             <span id="memDailyChip" class="chip mono">今日已整理 —</span>
             <button id="memDistillNowBtn" class="btn primary sm">现在整理一次</button>
@@ -1392,7 +1392,6 @@
           <button id="memSubTabList" type="button" role="tab" class="on" data-mem-sub="list">记忆条目</button>
           <button id="memSubTabWall" type="button" role="tab" data-mem-sub="wall">人物墙 <span id="pwTotalCnt" class="cnt mono">0</span></button>
           <button id="memSubTabRel" type="button" role="tab" data-mem-sub="relations">人物关系 <span id="memRelCnt" class="cnt mono">0</span></button>
-          <button id="memSubTabImp" type="button" role="tab" data-mem-sub="impressions">群/私聊印象 <span id="memImpCnt" class="cnt mono">0</span></button>
           <button id="memSubTabSharing" type="button" role="tab" data-mem-sub="sharing">跨会话记忆</button>
           <button id="memSubTabAssoc" type="button" role="tab" data-mem-sub="assoc">联想/日志 <span id="memAssocCnt" class="cnt mono">0</span></button>
           <button id="memSubTabSettings" type="button" role="tab" data-mem-sub="settings">记忆设置</button>
@@ -1417,6 +1416,7 @@
             <div id="memStatLastDistillSub" class="l">补记进度更新</div>
           </div>
         </div>
+        <div id="memMlDaemonBar" class="mem-note hidden" style="margin-top:8px;"></div>
 
         <!-- Sub-tab: 记忆条目 -->
         <div id="memSubList" class="stack" style="gap:10px;">
@@ -1480,7 +1480,7 @@
             <div class="mc-head">
               <div>
                 <h3 class="mc-title">记忆整理与预算</h3>
-                <p class="mc-desc">普通私聊和群聊空闲 10 分钟后轮换。有值得记住的新内容时，先用原会话整理。工作模式独立，不读写社交记忆。</p>
+                <p class="mc-desc">普通私聊和群聊<span id="chatIdleRotateDescVal">空闲 10 分钟后</span>轮换。有值得记住的新内容时，先用原会话整理。工作模式独立，不读写社交记忆。</p>
               </div>
             </div>
             <div class="mem-pref-rows">
@@ -1509,6 +1509,15 @@
                 </div>
                 <div class="mem-pref-ctrl">
                   <label class="mem-switch"><input id="memoryGroupPublicEnabled" type="checkbox" /><span class="sl"></span></label>
+                </div>
+              </div>
+              <div class="mem-pref-row">
+                <div class="mem-pref-info">
+                  <div class="mem-pref-label">普通聊天空闲轮换时间（分钟）</div>
+                  <div class="mem-pref-hint">普通私聊和群聊空闲达到设定时长后轮换会话并整理新记忆。默认 10 分钟，可设 1～1440 分钟。</div>
+                </div>
+                <div class="mem-pref-ctrl">
+                  <input id="chatIdleRotateMin" type="number" min="1" max="1440" />
                 </div>
               </div>
               <div class="mem-pref-row">
@@ -1572,40 +1581,6 @@
               </div>
             </div>
             <div id="memRecallSummaryNote" class="mem-note">当前效果：每轮最多直接想起 3 条 + 联想 2 条（合计最多 5 条）。</div>
-            <details class="mem-fold">
-              <summary><span>更多设置</span><span class="mf-sub">私聊近期印象 · 3 项</span></summary>
-              <div class="mf-body">
-                <div class="mem-pref-rows">
-                  <div class="mem-pref-row">
-                    <div class="mem-pref-info">
-                      <div class="mem-pref-label">记得刚才聊到哪（私聊近期印象 shortTerm）</div>
-                      <div class="mem-pref-hint">后台整理私聊时同步更新简短近期印象，方便下次接着聊。</div>
-                    </div>
-                    <div class="mem-pref-ctrl">
-                      <label class="mem-switch"><input id="memoryShortTermEnabled" type="checkbox" /><span class="sl"></span></label>
-                    </div>
-                  </div>
-                  <div class="mem-pref-row">
-                    <div class="mem-pref-info">
-                      <div class="mem-pref-label">记住最近多久的聊天（小时）</div>
-                      <div class="mem-pref-hint">只摘取这个时间窗口内的私聊用于生成近期印象（0.5~24）。</div>
-                    </div>
-                    <div class="mem-pref-ctrl">
-                      <input id="memoryShortTermHours" type="number" min="0.5" max="24" step="0.5" />
-                    </div>
-                  </div>
-                  <div class="mem-pref-row">
-                    <div class="mem-pref-info">
-                      <div class="mem-pref-label">刚才的印象最多多少字</div>
-                      <div class="mem-pref-hint">限制近期印象摘要长度，避免占太多上下文（60~300）。</div>
-                    </div>
-                    <div class="mem-pref-ctrl">
-                      <input id="memoryShortTermChars" type="number" min="60" max="300" step="10" />
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </details>
           </div>
 
           <!-- Card 3: 记忆联想与加深 -->
@@ -1687,11 +1662,11 @@
             </details>
           </div>
 
-          <!-- Card 4: 人物、好感与群印象 -->
+          <!-- Card 4: 人物与好感度 -->
           <div class="mem-card-inner">
             <div class="mc-head">
               <div>
-                <h3 class="mc-title">人物、好感与群印象</h3>
+                <h3 class="mc-title">人物与好感度</h3>
                 <p class="mc-desc">在「人物墙」查看每个人的档案、分数和变动记录。</p>
               </div>
             </div>
@@ -1703,15 +1678,6 @@
                 </div>
                 <div class="mem-pref-ctrl">
                   <label class="mem-switch"><input id="affinityEnabled" type="checkbox" /><span class="sl"></span></label>
-                </div>
-              </div>
-              <div class="mem-pref-row">
-                <div class="mem-pref-info">
-                  <div class="mem-pref-label">启用群印象与自动播报机器人识别</div>
-                  <div class="mem-pref-hint">提炼各群氛围、常聊话题与相处方式，并自动标记固定时段播报的机器人账号。</div>
-                </div>
-                <div class="mem-pref-ctrl">
-                  <label class="mem-switch"><input id="memoryGroupImpressionEnabled" type="checkbox" /><span class="sl"></span></label>
                 </div>
               </div>
             </div>
@@ -1746,6 +1712,79 @@
               </div>
             </div>
             <div id="memTierPills" class="mem-tier-pills"></div>
+          </div>
+
+          <!-- Card 6: v5 记忆检索、事实审核与周度审计 -->
+          <div class="mem-card-inner">
+            <div class="mc-head">
+              <div>
+                <h3 class="mc-title">⚙️ v5 记忆引擎与周度审计</h3>
+                <p class="mc-desc">控制按需记忆查询工具、事实审核模式、向量同步与周度审计候选策略。</p>
+              </div>
+            </div>
+            <div class="mem-pref-rows">
+              <div class="mem-pref-row">
+                <div class="mem-pref-info">
+                  <div class="mem-pref-label">启用按需记忆查询工具（v5）</div>
+                  <div class="mem-pref-hint">开启后在聊天中按需挂载只读记忆查询工具，减少常驻上下文负担。</div>
+                </div>
+                <div class="mem-pref-ctrl">
+                  <label class="mem-switch"><input id="memoryOnDemandTools" type="checkbox" /><span class="sl"></span></label>
+                </div>
+              </div>
+              <div class="mem-pref-row">
+                <div class="mem-pref-info">
+                  <div class="mem-pref-label">事实审核模式</div>
+                  <div class="mem-pref-hint">选择本地审核、影子对比或云端审核模式。</div>
+                </div>
+                <div class="mem-pref-ctrl">
+                  <select id="memoryAuditMode" style="width:150px;">
+                    <option value="local">本地审核 (local)</option>
+                    <option value="shadow_compare">影子对比 (shadow_compare)</option>
+                    <option value="cloud">云端审核 (cloud)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="mem-pref-row">
+                <div class="mem-pref-info">
+                  <div class="mem-pref-label">启用后台向量同步</div>
+                  <div class="mem-pref-hint">定期为尚未向量化的记忆补充本地 ONNX 向量。</div>
+                </div>
+                <div class="mem-pref-ctrl">
+                  <label class="mem-switch"><input id="memoryEmbeddingSyncEnabled" type="checkbox" /><span class="sl"></span></label>
+                </div>
+              </div>
+              <div class="mem-pref-row">
+                <div class="mem-pref-info">
+                  <div class="mem-pref-label">按需工具模式下仍自动重建联想图</div>
+                  <div class="mem-pref-hint">默认仅在关闭按需工具时自动重建；勾选后按需模式下也定时重建联想图。</div>
+                </div>
+                <div class="mem-pref-ctrl">
+                  <label class="mem-switch"><input id="assocAutoRebuild" type="checkbox" /><span class="sl"></span></label>
+                </div>
+              </div>
+              <div class="mem-pref-row">
+                <div class="mem-pref-info">
+                  <div class="mem-pref-label">周度审计候选检索模式</div>
+                  <div class="mem-pref-hint">控制周度事实核查筛选候选记忆对的方式。</div>
+                </div>
+                <div class="mem-pref-ctrl">
+                  <select id="weeklyAuditCandidateMode" style="width:150px;">
+                    <option value="vector">向量候选 (vector)</option>
+                    <option value="vectorless">无向量候选 (vectorless)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="mem-pref-row">
+                <div class="mem-pref-info">
+                  <div class="mem-pref-label">周度审计无向量影子对比</div>
+                  <div class="mem-pref-hint">以只读方式同步统计无向量候选召回与向量候选的差异，不写入正式结果。</div>
+                </div>
+                <div class="mem-pref-ctrl">
+                  <label class="mem-switch"><input id="weeklyAuditVectorlessShadow" type="checkbox" /><span class="sl"></span></label>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div class="row" style="justify-content:flex-end;">
@@ -1808,26 +1847,6 @@
             <button id="addRelBtn" class="btn primary sm">新增关系</button>
           </div>
           <div id="memRelList" class="stack" style="gap:8px;"><div class="muted">暂无人物关系</div></div>
-        </div>
-
-        <!-- Sub-tab: 群/私聊印象 (Aurabot card grid) -->
-        <div id="memSubImp" class="stack hidden" style="gap:12px;">
-          <div id="pwChatsGrid" class="pw-groups"><div class="card"><div class="pw-empty">还没有群印象，在群里待一阵子就会慢慢形成。</div></div></div>
-          <details class="mem-fold">
-            <summary><span>新增 / 手动编辑群或私聊印象</span><span class="mf-sub">按会话 key 写入</span></summary>
-            <div class="mf-body">
-              <div class="grid">
-                <label class="field">会话 key<input id="impChatKey" type="text" placeholder="group:123456 或 private:123456" /></label>
-                <label class="field">氛围 (vibe)<input id="impVibe" type="text" /></label>
-                <label class="field">常聊话题 (topics)<input id="impTopics" type="text" /></label>
-                <label class="field" style="grid-column:1 / -1;">群印象 (impression)<input id="impText" type="text" /></label>
-                <label class="field" style="grid-column:1 / -1;">私聊近期印象 (shortTerm)<input id="impShortTerm" type="text" /></label>
-              </div>
-              <div class="row" style="margin-top:8px;">
-                <button id="saveImpBtn" class="btn primary sm">保存印象</button>
-              </div>
-            </div>
-          </details>
         </div>
 
         <!-- Sub-tab: 联想/日志 -->
@@ -1979,7 +1998,7 @@
           <h2 class="card-title">✦ 上下文与省 Token 预算</h2>
           <button id="saveBudgetBtn" class="btn primary sm">保存预算设置</button>
         </div>
-        <div class="muted" style="font-size:12px;">普通聊天空闲 10 分钟后换会话，持续聊天仍受轮数和 Token 上限约束。主人私聊用 /工作 进入独立编码会话，可使用 agy-fast，发 /聊天 返回。</div>
+        <div class="muted" style="font-size:12px;">普通聊天<span id="chatIdleRotateBudgetVal">空闲 10 分钟后</span>换会话，持续聊天仍受轮数和 Token 上限约束。主人私聊用 /工作 进入独立编码会话，可使用 agy-fast，发 /聊天 返回。</div>
         <div class="grid">
           <label class="field">ACP 新会话原话回放轮数 (0~256)<input id="workingMemoryTurns" type="number" min="0" max="256" step="1" />
             <span class="muted" style="font-size:12px;">默认 10 轮。仅在新建或恢复会话时回放，填 0 关闭。连续对话只补充新消息。</span>
@@ -2242,7 +2261,7 @@
           <div class="tok-kpi"><div class="tok-kpi-lbl">总消耗 Token</div><div class="tok-kpi-val" id="tokTotal">--</div><div class="tok-kpi-sub" id="tokTotalSub">等待加载…</div></div>
           <div class="tok-kpi"><div class="tok-kpi-lbl">回复相关调用</div><div class="tok-kpi-val" id="tokReply">--</div><div class="tok-kpi-sub" id="tokReplySub">--</div></div>
           <div class="tok-kpi"><div class="tok-kpi-lbl">静默或中断</div><div class="tok-kpi-val" id="tokSilent">--</div><div class="tok-kpi-sub" id="tokSilentSub">--</div></div>
-          <div class="tok-kpi"><div class="tok-kpi-lbl">KV Cache 命中率</div><div class="tok-kpi-val" id="tokCache">--</div><div class="tok-kpi-sub" id="tokCacheSub">--</div></div>
+          <div class="tok-kpi"><div class="tok-kpi-lbl">对话 KV Cache 命中率</div><div class="tok-kpi-val" id="tokCache">--</div><div class="tok-kpi-sub" id="tokCacheSub">--</div></div>
           <div class="tok-kpi"><div class="tok-kpi-lbl">思考 Token (Thought)</div><div class="tok-kpi-val" id="tokThought">--</div><div class="tok-kpi-sub" id="tokThoughtSub">--</div></div>
           <div class="tok-kpi"><div class="tok-kpi-lbl">实测输入 / 输出</div><div class="tok-kpi-val" id="tokIo">--</div><div class="tok-kpi-sub" id="tokIoSub">--</div></div>
         </div>
@@ -2359,23 +2378,93 @@
       toast(event.reason.message, true);
     });
 
+    const READONLY_PANEL_TOOLS = new Set([
+      'qq_get_status', 'qq_group_list', 'qq_sticker_list', 'qq_memory_related',
+      'qq_memory_search', 'qq_profile_get',
+      'qq_persona_wall_overview', 'qq_persona_wall_person', 'qq_persona_wall_notes',
+      'qq_open_panel',
+    ]);
+    function isConfirmedReadOnlyPanelCall(name, args = {}) {
+      if (READONLY_PANEL_TOOLS.has(name)) return true;
+      const rawAction = args && typeof args === 'object' ? args.action : undefined;
+      const normAction = rawAction === undefined || rawAction === null
+        ? ''
+        : (typeof rawAction === 'string' ? rawAction.trim().toLowerCase() : '__invalid__');
+      if (name === 'qq_chat_history') return normAction === '' || normAction === 'list';
+      if (name === 'qq_token_usage') return normAction === '' || normAction === 'stats';
+      if (name === 'qq_memory_recalls') return normAction === '' || normAction === 'list';
+      if (name === 'qq_memory_assoc_preview') return (normAction === '' || normAction === 'preview') && !args?.rebuild;
+      return false;
+    }
+    let panelMutationSeq = 0;
+    let activePanelWrites = 0;
+    let statusForceEpoch = 0;
+    let pendingPostWriteRefresh = null;
+    let lastRefreshStartedMutationSeq = -1;
+    let lastRefreshSkippedWall = true;
+    const inFlightStatusReads = new Map();
+    function bumpPanelMutationEpoch() {
+      panelMutationSeq += 1;
+      inFlightStatusReads.clear();
+    }
+    function queuePostWriteRefresh({ skipWall = false, force = false } = {}) {
+      if (!pendingPostWriteRefresh) {
+        pendingPostWriteRefresh = { skipWall: Boolean(skipWall), force: Boolean(force) };
+      } else {
+        // Never allow a skipWall:true request to swallow a full refresh request.
+        pendingPostWriteRefresh.skipWall = pendingPostWriteRefresh.skipWall && Boolean(skipWall);
+        pendingPostWriteRefresh.force = pendingPostWriteRefresh.force || Boolean(force);
+      }
+    }
+
     async function callTool(name, args = {}) {
+      const isWrite = !isConfirmedReadOnlyPanelCall(name, args);
+      if (isWrite) {
+        activePanelWrites += 1;
+        bumpPanelMutationEpoch();
+      }
       let res;
       try {
-        res = await app.callServerTool({ name, arguments: args });
-      } catch (err) {
-        throw new PanelToolError(err?.message || '连接失败，请稍后重试');
+        try {
+          res = await app.callServerTool({ name, arguments: args });
+        } catch (err) {
+          throw new PanelToolError(err?.message || '连接失败，请稍后重试');
+        }
+        const data = parseToolResult(res);
+        const saving = name === 'qq_config_update' || name.endsWith('_save') || name.endsWith('_update')
+          || name === 'qq_memory_no_memory' || name === 'qq_memory_promote';
+        const nested = data?.memory || data?.profile || data?.impression;
+        if (res?.isError || !data || data.ok === false || data.success === false
+            || ((saving || name === 'qq_memory_supersede' || name === 'qq_memory_affinity') && (data.ok !== true || nested?.ok === false || nested?.blocked === true))) {
+          const reason = data?.error || data?.message || data?.reason || data?.raw || nested?.reason;
+          throw new PanelToolError(String(reason || (saving ? '保存失败，未收到成功确认' : '操作失败，请稍后重试')));
+        }
+        if ((name === 'qq_config_update' || name === 'qq_persona_save') && typeof clearDirtyControls === 'function') {
+          clearDirtyControls();
+        }
+        return data;
+      } finally {
+        if (isWrite) {
+          activePanelWrites = Math.max(0, activePanelWrites - 1);
+          bumpPanelMutationEpoch();
+          if (activePanelWrites === 0 && pendingPostWriteRefresh
+              && typeof queueMicrotask === 'function' && typeof refreshStatus === 'function') {
+            const nextRefresh = pendingPostWriteRefresh;
+            const settledSeq = panelMutationSeq;
+            pendingPostWriteRefresh = null;
+            // Detached catch-up refresh: write callers NEVER await this read, and any failure is swallowed safely.
+            queueMicrotask(() => {
+              if (activePanelWrites > 0) {
+                queuePostWriteRefresh(nextRefresh);
+                return;
+              }
+              if (panelMutationSeq !== settledSeq) return;
+              if (lastRefreshStartedMutationSeq === settledSeq && (!lastRefreshSkippedWall || nextRefresh.skipWall)) return;
+              Promise.resolve(refreshStatus({ skipWall: nextRefresh.skipWall, force: true })).catch(() => {});
+            });
+          }
+        }
       }
-      const data = parseToolResult(res);
-      const saving = name === 'qq_config_update' || name.endsWith('_save') || name.endsWith('_update')
-        || name === 'qq_memory_no_memory' || name === 'qq_memory_promote';
-      const nested = data?.memory || data?.profile || data?.impression;
-      if (res?.isError || !data || data.ok === false || data.success === false
-          || ((saving || name === 'qq_memory_supersede' || name === 'qq_memory_affinity') && (data.ok !== true || nested?.ok === false || nested?.blocked === true))) {
-        const reason = data?.error || data?.message || data?.reason || data?.raw || nested?.reason;
-        throw new PanelToolError(String(reason || (saving ? '保存失败，未收到成功确认' : '操作失败，请稍后重试')));
-      }
-      return data;
     }
 
     function quietHour(id, fallback) {
@@ -2405,22 +2494,65 @@
     let historySequence = 0;
     let stickerSequence = 0;
     let personSequence = 0;
+    // Never interpolate names, chat messages or memory text into HTML.
+    function panelElement(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className !== undefined) node.className = className;
+      if (arguments.length > 2) node.textContent = text;
+      return node;
+    }
+
     function needsDetailedStatus() {
       const tab = document.querySelector('.tab.active')?.dataset?.tab;
       return tab === 'memory' || tab === 'sessions';
     }
-    async function refreshStatus({ skipWall = false } = {}) {
+    async function refreshStatus({ skipWall = false, force = false } = {}) {
+      if (activePanelWrites > 0) {
+        // Never issue or render mid-write status snapshots; coalesce into a single post-write catch-up read.
+        queuePostWriteRefresh({ skipWall, force: true });
+        return;
+      }
       const seq = ++statusSequence;
       const summaryOnly = Boolean(window.__HEPCAT_WEB_MODE__) && !needsDetailedStatus();
+      const includeObsolete = Boolean($('memShowObsolete')?.checked);
+      if (force) {
+        statusForceEpoch += 1;
+        inFlightStatusReads.clear();
+      }
+      const startMutationSeq = panelMutationSeq;
+      lastRefreshStartedMutationSeq = startMutationSeq;
+      lastRefreshSkippedWall = Boolean(skipWall);
+      const accountKey = String(state?.config?.botQQ || '');
+      const readKey = `${window.__HEPCAT_WEB_MODE__ ? 'w' : 'e'}|${accountKey}|${startMutationSeq}|${statusForceEpoch}|${summaryOnly ? 1 : 0}|${includeObsolete ? 1 : 0}`;
       let data;
       try {
-        data = await readPanelTool('qq_get_status', {
-          ...(summaryOnly ? { summaryOnly: true } : {}),
-          includeObsoleteMemories: Boolean($('memShowObsolete')?.checked),
-        });
+        let promise = !force ? inFlightStatusReads.get(readKey) : null;
+        if (!promise) {
+          // Single managed promise (no dangling .finally() derivation -> zero unhandledRejection on failure/timeout).
+          const entryPromise = (async () => {
+            try {
+              return await readPanelTool('qq_get_status', {
+                ...(summaryOnly ? { summaryOnly: true } : {}),
+                includeObsoleteMemories: includeObsolete,
+              });
+            } finally {
+              if (inFlightStatusReads.get(readKey) === entryPromise) {
+                inFlightStatusReads.delete(readKey);
+              }
+            }
+          })();
+          promise = entryPromise;
+          inFlightStatusReads.set(readKey, entryPromise);
+        }
+        data = await promise;
         if (!data?.config) throw new PanelToolError('状态加载失败，请刷新重试');
       } catch (error) {
-        if (seq !== statusSequence) return;
+        if (seq !== statusSequence || panelMutationSeq !== startMutationSeq || activePanelWrites > 0) {
+          if (activePanelWrites > 0 && seq === statusSequence) {
+            queuePostWriteRefresh({ skipWall, force: true });
+          }
+          return;
+        }
         if (!state?.config) {
           for (const id of ['botBadge', 'heroStatus', 'memGroups']) {
             if ($(id)) $(id).textContent = '加载失败，请刷新重试';
@@ -2429,8 +2561,20 @@
         throw error;
       }
       if (seq !== statusSequence) return;
+      // If any panel write started or completed while this read was in flight, never render stale pre-write state.
+      if (panelMutationSeq !== startMutationSeq || activePanelWrites > 0) {
+        if (activePanelWrites > 0) {
+          queuePostWriteRefresh({ skipWall, force: true });
+          return;
+        }
+        return refreshStatus({ skipWall, force: true });
+      }
       // The user may have changed tabs during the first request.
-      if (summaryOnly && data?.summaryOnly && needsDetailedStatus()) return refreshStatus();
+      if (summaryOnly && data?.summaryOnly && needsDetailedStatus()) return refreshStatus({ skipWall });
+      if (accountKey && data?.config?.botQQ && String(data.config.botQQ) !== accountKey) {
+        statusForceEpoch += 1;
+        inFlightStatusReads.clear();
+      }
       render(data);
       if (pwWallVisible() && !skipWall) {
         await loadPersonaWall({ keepSelected: true, refreshDetail: !pwHasEditor() });
@@ -2468,7 +2612,7 @@
       persona: ['角色塑造', '人设卡片', '浏览、编辑并一键启用人设卡。'],
       stickers: ['角色塑造', '表情包库', '内置表情预览、暗号复制与发送概率。'],
       config: ['对话行为', '模型与回复', '模型、思考强度、拆条发送、主动搭话与免打扰。'],
-      memory: ['记忆档案', '记忆与人物墙', '人物墙、分级长期记忆、群/私聊印象、人物关系、联想日志与隐私黑名单一体化管理。'],
+      memory: ['记忆档案', '记忆与人物墙', '人物墙、分级长期记忆、人物关系、联想日志与隐私黑名单一体化管理。'],
     };
     try {
       const lastRaw = localStorage.getItem('hepcat.lastTab');
@@ -2478,8 +2622,10 @@
     } catch {}
 
     function fmtTime(ms) {
-      if (!ms) return '';
-      const d = new Date(Number(ms));
+      const num = Number(ms);
+      if (!Number.isFinite(num) || num <= 0) return '';
+      const d = new Date(num);
+      if (!Number.isFinite(d.getTime())) return '';
       return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     }
 
@@ -2491,8 +2637,12 @@
       $('personaTags').value = Array.isArray(p.tags) ? p.tags.join(', ') : '';
       $('personaBody').value = p.body || '';
       $('personaBody').scrollTop = 0;
+      clearDirtyControls(['personaId', 'personaName', 'personaTags', 'personaBody']);
       document.getElementById('personaGrid')?.querySelectorAll('.persona-card').forEach((c) => c.classList.remove('active', 'drafting'));
-      const card = document.getElementById('personaGrid')?.querySelector(`.persona-card[data-persona-id="${p.id}"]`);
+      const escId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(String(p.id || ''))
+        : String(p.id || '').replace(/["\\]/g, '\\$&');
+      const card = document.getElementById('personaGrid')?.querySelector(`.persona-card[data-persona-id="${escId}"]`);
       if (card) card.classList.add('active');
     }
 
@@ -2525,45 +2675,28 @@
     }
 
     function createAvatarEl(qq, label = '') {
-      const cleanQQ = String(qq || '').trim();
-      const ch = String(label || cleanQQ || '?').trim().slice(0, 1).toUpperCase() || '?';
-      const makeFallback = () => {
-        const sp = document.createElement('span');
-        sp.className = 'qq-avatar-fallback';
-        sp.textContent = ch;
-        return sp;
-      };
-      if (!/^\d{5,15}$/.test(cleanQQ)) return makeFallback();
-      const cachedDataUri = state?.avatars?.[cleanQQ] || (window.__HEPCAT_WEB_MODE__ ? `/api/avatar/user/${cleanQQ}` : '');
-      if (!cachedDataUri) return makeFallback();
-      const img = document.createElement('img');
-      img.className = 'qq-avatar';
-      img.loading = 'lazy';
-      setAvatarSource(img, cachedDataUri);
-      img.alt = label || cleanQQ;
-      img.onerror = () => {
-        img.replaceWith(makeFallback());
-      };
-      return img;
+      return avatar('user', qq, label);
     }
 
     function createGroupAvatarEl(gid, label = '') {
-      const cleanGid = String(gid || '').trim();
-      const ch = String(label || cleanGid || '群').trim().slice(0, 1).toUpperCase() || '群';
-      const makeFallback = () => {
-        const sp = document.createElement('span');
-        sp.className = 'qq-avatar-fallback';
-        sp.textContent = ch;
-        return sp;
-      };
-      const uri = state?.groupMeta?.[cleanGid]?.avatar || (window.__HEPCAT_WEB_MODE__ && /^\d{5,15}$/.test(cleanGid) ? `/api/avatar/group/${cleanGid}` : '');
-      if (!uri) return makeFallback();
-      const img = document.createElement('img');
-      img.className = 'qq-avatar';
+      return avatar('group', gid, label);
+    }
+
+    function avatar(kind, raw, label) {
+      const id = String(raw || '').trim(), group = kind === 'group';
+      const valid = /^\d{5,15}$/.test(id);
+      const placeholder = group ? '群' : '?';
+      const letter = String(label || id || placeholder).trim().slice(0, 1).toUpperCase() || placeholder;
+      const fallback = () => panelElement('span', 'qq-avatar-fallback', letter);
+      if (!group && !valid) return fallback();
+      const cached = group ? state?.groupMeta?.[id]?.avatar : state?.avatars?.[id];
+      const uri = cached || (window.__HEPCAT_WEB_MODE__ && valid ? `/api/avatar/${kind}/${id}` : '');
+      if (!uri) return fallback();
+      const img = panelElement('img', 'qq-avatar');
       img.loading = 'lazy';
       setAvatarSource(img, uri);
-      img.alt = label || cleanGid;
-      img.onerror = () => img.replaceWith(makeFallback());
+      img.alt = label || id;
+      img.onerror = () => img.replaceWith(fallback());
       return img;
     }
 
@@ -2574,19 +2707,16 @@
     }
 
     function renderFoldTitle(summaryEl, { title, countText, gid = '', qq = '', fallbackLabel = '' }) {
-      const left = document.createElement('span');
-      left.className = 'row';
+      const left = panelElement('span', 'row');
       left.style.gap = '7px';
       if (gid) {
         left.appendChild(createGroupAvatarEl(gid, fallbackLabel || title));
       } else if (qq) {
         left.appendChild(createAvatarEl(qq, fallbackLabel || title));
       }
-      const txt = document.createElement('span');
-      txt.textContent = title;
+      const txt = panelElement('span', undefined, title);
       left.appendChild(txt);
-      const right = document.createElement('span');
-      right.className = 'muted mono';
+      const right = panelElement('span', 'muted mono');
       right.style.fontSize = '11px';
       right.textContent = countText;
       summaryEl.appendChild(left);
@@ -2621,7 +2751,6 @@
 
     const dependentSettings = {
       memoryCompressEnabled: ['memoryCompressAfterDays'],
-      memoryShortTermEnabled: ['memoryShortTermHours', 'memoryShortTermChars'],
       crossSessionEnabled: ['crossSessionMaxChars', 'crossSessionMaxHours'],
       assocEnabled: ['assocExtraSlots', 'assocMinSim', 'assocHops', 'assocPerNode', 'assocHopDecay'],
     };
@@ -2631,6 +2760,10 @@
           $(id)?.closest('.mem-pref-row')?.classList.toggle('hidden', !$(toggle).checked);
         }
       }
+      const rawIdleMin = Number($('chatIdleRotateMin')?.value);
+      const idleMin = Number.isFinite(rawIdleMin) && rawIdleMin > 0 ? Math.max(1, Math.min(1440, Math.round(rawIdleMin))) : 10;
+      if ($('chatIdleRotateDescVal')) $('chatIdleRotateDescVal').textContent = `空闲 ${idleMin} 分钟后`;
+      if ($('chatIdleRotateBudgetVal')) $('chatIdleRotateBudgetVal').textContent = `空闲 ${idleMin} 分钟后`;
       const direct = Number($('maxMemoriesPerTurn')?.value ?? 3);
       const assoc = Number($('assocExtraSlots')?.value ?? 2);
       const minSim = Number($('assocMinSim')?.value ?? 0.45);
@@ -2653,9 +2786,7 @@
       if ($('memDailyChip')) $('memDailyChip').textContent = `今日 ${daily.count || 0}/${cap} 批`;
 
       const relations = data.relations || [];
-      const impressions = data.impressions || [];
       if ($('memRelCnt')) $('memRelCnt').textContent = String(relations.length);
-      if ($('memImpCnt')) $('memImpCnt').textContent = String(impressions.length);
       const stats = data.memoryStats || {};
       const recalls = data.recallLogs || [];
       if ($('memAssocCnt')) $('memAssocCnt').textContent = String(stats.assocEdges ?? recalls.length ?? 0);
@@ -2701,6 +2832,24 @@
         const showWarn = stats.vectorReady === false && (data.config?.assocEnabled !== false);
         $('memVectorWarnNote').classList.toggle('hidden', !showWarn);
       }
+      const mlBar = $('memMlDaemonBar');
+      if (mlBar) {
+        const ml = data.mlDaemon || data.mlHealth || stats.mlDaemon || null;
+        const hasVerifier = Boolean(ml && Object.prototype.hasOwnProperty.call(ml, 'verifierLoaded'));
+        const hasRerank = Boolean(ml && Object.prototype.hasOwnProperty.call(ml, 'rerankLoaded'));
+        const rssVal = Number(ml?.rssMB ?? stats.daemonRssMB);
+        if (hasVerifier || hasRerank || (Number.isFinite(rssVal) && rssVal > 0)) {
+          const parts = [];
+          if (hasVerifier) parts.push(`事实校验器 ${ml.verifierLoaded ? '已加载' : '未加载'}`);
+          if (hasRerank) parts.push(`重排器 ${ml.rerankLoaded ? '已加载' : '未加载'}`);
+          if (ml && Object.prototype.hasOwnProperty.call(ml, 'embedLoaded')) parts.push(`向量模型 ${ml.embedLoaded ? '已加载' : '未加载'}`);
+          if (Number.isFinite(rssVal) && rssVal > 0) parts.push(`RSS ${rssVal.toFixed(1)} MB`);
+          mlBar.textContent = `ML 常驻服务：${parts.join(' · ')}`;
+          mlBar.classList.remove('hidden');
+        } else {
+          mlBar.classList.add('hidden');
+        }
+      }
       const tierPills = $('memTierPills');
       if (tierPills && Array.isArray(data.factTiers)) {
         tierPills.innerHTML = '';
@@ -2721,21 +2870,16 @@
           relList.innerHTML = '<div class="muted">暂无人物关系</div>';
         } else {
           for (const r of relations) {
-            const box = document.createElement('div');
-            box.className = 'mem-item';
+            const box = panelElement('div', 'mem-item');
             const left = document.createElement('div');
             left.style.flex = '1';
-            const title = document.createElement('div');
-            title.textContent = `${r.subj_name} ${r.pred} ${r.obj_name}`;
-            const meta = document.createElement('div');
-            meta.className = 'muted';
+            const title = panelElement('div', undefined, `${r.subj_name} ${r.pred} ${r.obj_name}`);
+            const meta = panelElement('div', 'muted');
             meta.style.fontSize = '11.5px';
             meta.textContent = [r.chat_key, r.quote && `依据：“${r.quote}”`].filter(Boolean).join(' · ') || '手动录入';
             left.appendChild(title);
             left.appendChild(meta);
-            const delBtn = document.createElement('button');
-            delBtn.className = 'btn sm danger';
-            delBtn.textContent = '删除';
+            const delBtn = panelElement('button', 'btn sm danger', '删除');
             delBtn.addEventListener('click', async () => {
               await callTool('qq_memory_relation_delete', { id: r.id });
               await refreshStatus();
@@ -2754,29 +2898,21 @@
       if (!box) return;
       box.innerHTML = '';
       if (!Array.isArray(logs) || logs.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'muted';
+        const empty = panelElement('div', 'muted');
         empty.style.fontSize = '12px';
         empty.textContent = '暂无召回日志';
         box.appendChild(empty);
         return;
       }
       for (const entry of logs.slice(0, 30)) {
-        const card = document.createElement('div');
-        card.className = 'mem-item';
+        const card = panelElement('div', 'mem-item');
         card.style.flexDirection = 'column';
         card.style.gap = '4px';
-        const head = document.createElement('div');
-        head.className = 'row';
+        const head = panelElement('div', 'row');
         head.style.cssText = 'gap:6px;flex-wrap:wrap;font-size:11.5px;';
-        const ts = document.createElement('span');
-        ts.className = 'muted mono';
-        ts.textContent = entry.at ? new Date(entry.at).toLocaleString('zh-CN', { hour12: false }) : '';
-        const wk = document.createElement('span');
-        wk.className = 'chip';
-        wk.textContent = entry.whereKey || 'global';
-        const q = document.createElement('strong');
-        q.textContent = entry.query || '(无查询词)';
+        const ts = panelElement('span', 'muted mono', entry.at ? new Date(entry.at).toLocaleString('zh-CN', { hour12: false }) : '');
+        const wk = panelElement('span', 'chip', entry.whereKey || 'global');
+        const q = panelElement('strong', undefined, entry.query || '(无查询词)');
         head.appendChild(ts);
         head.appendChild(wk);
         head.appendChild(q);
@@ -2784,8 +2920,7 @@
         const hits = Array.isArray(entry.hits) ? entry.hits : [];
         if (hits.length > 0) {
           for (const h of hits.slice(0, 6)) {
-            const line = document.createElement('div');
-            line.className = 'muted';
+            const line = panelElement('div', 'muted');
             line.style.fontSize = '11.5px';
             const hopTag = h.hop ? `[联想${h.hop}${h.via ? `←#${h.via}` : ''}] ` : '';
             const whyTag = Array.isArray(h.why) && h.why.length ? ` (${h.why.join(',')})` : '';
@@ -2793,8 +2928,7 @@
             card.appendChild(line);
           }
         } else {
-          const none = document.createElement('div');
-          none.className = 'muted';
+          const none = panelElement('div', 'muted');
           none.style.fontSize = '11.5px';
           none.textContent = '（未命中）';
           card.appendChild(none);
@@ -2809,38 +2943,27 @@
       box.innerHTML = '';
       const hits = Array.isArray(res?.hits) ? res.hits : [];
       if (hits.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'muted';
+        const empty = panelElement('div', 'muted');
         empty.style.fontSize = '12px';
         empty.textContent = '未匹配到相关记忆或联想节点。';
         box.appendChild(empty);
         return;
       }
       for (const h of hits) {
-        const row = document.createElement('div');
-        row.className = 'mem-item';
+        const row = panelElement('div', 'mem-item');
         row.style.flexDirection = 'column';
         row.style.gap = '3px';
-        const top = document.createElement('div');
-        top.className = 'row';
+        const top = panelElement('div', 'row');
         top.style.cssText = 'gap:6px;flex-wrap:wrap;font-size:11.5px;';
-        const idEl = document.createElement('span');
-        idEl.className = 'mono muted';
-        idEl.textContent = `#${h.id}`;
-        const scopeEl = document.createElement('span');
-        scopeEl.className = 'chip';
-        scopeEl.textContent = h.scope || 'global';
+        const idEl = panelElement('span', 'mono muted', `#${h.id}`);
+        const scopeEl = panelElement('span', 'chip', h.scope || 'global');
         top.appendChild(idEl);
         top.appendChild(scopeEl);
         if (h.hop) {
-          const hopEl = document.createElement('span');
-          hopEl.className = 'chip warn';
-          hopEl.textContent = `联想${h.hop}跳${h.via ? ` ← #${h.via}` : ''}`;
+          const hopEl = panelElement('span', 'chip warn', `联想${h.hop}跳${h.via ? ` ← #${h.via}` : ''}`);
           top.appendChild(hopEl);
         }
-        const scEl = document.createElement('span');
-        scEl.className = 'muted mono';
-        scEl.textContent = `${Number(h.score || 0).toFixed(4)} ${(h.why || []).join(' ')}`;
+        const scEl = panelElement('span', 'muted mono', `${Number(h.score || 0).toFixed(4)} ${(h.why || []).join(' ')}`);
         top.appendChild(scEl);
         const txt = document.createElement('div');
         txt.style.fontSize = '12.5px';
@@ -2909,17 +3032,14 @@
 
       const sorted = Array.from(groups.values()).sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
       if (sorted.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'muted';
-        empty.textContent = filter || tierFilter !== 'all' ? '没有匹配的记忆' : '暂无长期记忆';
+        const empty = panelElement('div', 'muted', filter || tierFilter !== 'all' ? '没有匹配的记忆' : '暂无长期记忆');
         container.appendChild(empty);
         return;
       }
 
       for (let gi = 0; gi < sorted.length; gi++) {
         const g = sorted[gi];
-        const details = document.createElement('details');
-        details.className = 'fold-group';
+        const details = panelElement('details', 'fold-group');
         if (gi === 0 || Boolean(filter)) details.open = true;
 
         const summary = document.createElement('summary');
@@ -2934,23 +3054,19 @@
         });
         details.appendChild(summary);
 
-        const bodyWrap = document.createElement('div');
-        bodyWrap.className = 'fold-body';
+        const bodyWrap = panelElement('div', 'fold-body');
 
         const personGroups = groupMemoriesByPerson(g.items, profMap, g.key);
         for (const pg of personGroups) {
-          const pBlock = document.createElement('div');
-          pBlock.className = 'person-block';
+          const pBlock = panelElement('div', 'person-block');
 
-          const pHead = document.createElement('div');
-          pHead.className = 'person-head';
+          const pHead = panelElement('div', 'person-head');
           pHead.appendChild(createAvatarEl(pg.qq, pg.name));
           const pName = document.createElement('strong');
           pName.style.fontSize = '12.5px';
           pName.textContent = pg.qq && !pg.name.includes(pg.qq) ? `${pg.name} (${pg.qq})` : pg.name;
           pHead.appendChild(pName);
-          const pCnt = document.createElement('span');
-          pCnt.className = 'muted mono';
+          const pCnt = panelElement('span', 'muted mono');
           pCnt.style.fontSize = '11px';
           pCnt.style.marginLeft = 'auto';
           pCnt.textContent = `${pg.items.length} 条`;
@@ -2962,92 +3078,71 @@
             item.className = 'mem-item';
             const left = document.createElement('div');
             left.style.flex = '1';
-            const retPct = Math.round((m.retention ?? 1) * 100);
-            const topLine = document.createElement('div');
-            topLine.className = 'row';
+            const rawRet = Number(m.retention ?? 1);
+            const retPct = Number.isFinite(rawRet) ? Math.max(0, Math.min(100, Math.round(rawRet * 100))) : 100;
+            const topLine = panelElement('div', 'row');
             topLine.style.marginBottom = '4px';
-            const idSpan = document.createElement('span');
-            idSpan.className = 'muted mono';
-            idSpan.textContent = `#${m.id}`;
+            const idSpan = panelElement('span', 'muted mono', `#${m.id}`);
             topLine.appendChild(idSpan);
-            const tierSpan = document.createElement('span');
-            tierSpan.className = tierChipClass(m.tier);
-            tierSpan.textContent = m.tierLabel || '一般';
+            const tierSpan = panelElement('span', tierChipClass(m.tier), m.tierLabel || '一般');
             topLine.appendChild(tierSpan);
             if (m.subject && m.subject !== pg.name) {
               const subSpan = document.createElement('span'); subSpan.className = 'muted'; subSpan.textContent = m.subject; topLine.appendChild(subSpan);
             }
             const srcMap = { 'deepseek-distill': 'DeepSeek整理', 'self-distill': '主模型整理', rotation: '轮换前记忆', inline: '内联记事', command: '指令记住', tool: '工具写入', panel: '面板添加', abstract: '压缩概括', crystallized: '历史结晶' };
             if (m.source && srcMap[m.source]) {
-              const srcSpan = document.createElement('span');
-              srcSpan.className = 'muted';
+              const srcSpan = panelElement('span', 'muted');
               srcSpan.style.fontSize = '11px';
               srcSpan.textContent = `· ${srcMap[m.source]}`;
               topLine.appendChild(srcSpan);
             }
-            const retSpan = document.createElement('span');
-            retSpan.className = 'muted mono';
+            const retSpan = panelElement('span', 'muted mono');
             retSpan.innerHTML = `<span class="ret-bar"><span class="ret-fill" style="width:${retPct}%"></span></span> ${retPct}%`;
             topLine.appendChild(retSpan);
             if (m.status && m.status !== 'fact') {
-              const stSpan = document.createElement('span');
-              stSpan.className = 'chip';
-              stSpan.textContent = m.status === 'hearsay' ? '听说' : (m.status === 'joke' ? '玩梗' : '猜测');
+              const stSpan = panelElement('span', 'chip', m.status === 'hearsay' ? '听说' : (m.status === 'joke' ? '玩梗' : '猜测'));
               topLine.appendChild(stSpan);
             }
             if (m.memory_scope === 'group') {
-              const gpSpan = document.createElement('span');
-              gpSpan.className = 'chip';
-              gpSpan.textContent = '群公共';
+              const gpSpan = panelElement('span', 'chip', '群公共');
               topLine.appendChild(gpSpan);
             }
             if (m.valid_until) {
-              const vuSpan = document.createElement('span');
-              vuSpan.className = 'muted mono';
+              const vuSpan = panelElement('span', 'muted mono');
               vuSpan.style.fontSize = '11px';
               vuSpan.textContent = `至 ${m.valid_until}`;
               topLine.appendChild(vuSpan);
             }
             if (Number(m.hit_days) > 0) {
-              const hdSpan = document.createElement('span');
-              hdSpan.className = 'muted mono';
+              const hdSpan = panelElement('span', 'muted mono');
               hdSpan.style.fontSize = '11px';
               hdSpan.textContent = `命中${m.hit_days}天`;
               topLine.appendChild(hdSpan);
             }
             if (Number(m.editCount) > 0) {
-              const edSpan = document.createElement('span');
-              edSpan.className = 'muted mono';
+              const edSpan = panelElement('span', 'muted mono');
               edSpan.style.fontSize = '11px';
               edSpan.textContent = `曾改${m.editCount}次`;
               topLine.appendChild(edSpan);
             }
             if (Number(m.compressed_into) > 0) {
-              const cpSpan = document.createElement('span');
-              cpSpan.className = 'chip';
-              cpSpan.textContent = `已压→#${m.compressed_into}`;
+              const cpSpan = panelElement('span', 'chip', `已压→#${m.compressed_into}`);
               topLine.appendChild(cpSpan);
             } else if (Number(m.superseded_by) > 0) {
-              const spSpan = document.createElement('span');
-              spSpan.className = 'chip';
-              spSpan.textContent = `已替→#${m.superseded_by}`;
+              const spSpan = panelElement('span', 'chip', `已替→#${m.superseded_by}`);
               topLine.appendChild(spSpan);
             }
             if (Number(m.obsolete || 0) === 1) {
-              const obSpan = document.createElement('span');
-              obSpan.className = 'chip err';
-              obSpan.textContent = '已过时';
+              const obSpan = panelElement('span', 'chip err', '已过时');
               topLine.appendChild(obSpan);
               item.style.opacity = '0.68';
             }
 
-            const body = document.createElement('div');
-            body.textContent = m.content;
+            const body = panelElement('div', undefined, m.content);
             left.appendChild(topLine);
             left.appendChild(body);
             if (m.quote) {
-              const qDiv = document.createElement('div');
-              qDiv.className = 'muted';
+              const qDiv = panelElement('div', 'muted');
               qDiv.style.fontSize = '11px';
               qDiv.style.marginTop = '2px';
               qDiv.textContent = `原话：“${m.quote}”`;
@@ -3067,15 +3162,12 @@
     }
 
     function buildMemoryActions(m, bodyEl, onChanged) {
-      const actions = document.createElement('div');
-      actions.className = 'row';
+      const actions = panelElement('div', 'row');
 
       const showActions = () => {
         actions.innerHTML = '';
         if (Number(m.obsolete || 0) === 1) {
-          const resBtn = document.createElement('button');
-          resBtn.className = 'btn sm primary';
-          resBtn.textContent = '恢复';
+          const resBtn = panelElement('button', 'btn sm primary', '恢复');
           resBtn.addEventListener('click', async () => {
             await callTool('qq_memory_restore', { id: m.id });
             toast('已恢复该记忆');
@@ -3084,15 +3176,11 @@
           actions.appendChild(resBtn);
           return;
         }
-        const editBtn = document.createElement('button');
-        editBtn.className = 'btn sm';
-        editBtn.textContent = '编辑';
+        const editBtn = panelElement('button', 'btn sm', '编辑');
         editBtn.addEventListener('click', () => startEdit());
         actions.appendChild(editBtn);
         if (m.tier !== 0) {
-          const permBtn = document.createElement('button');
-          permBtn.className = 'btn sm';
-          permBtn.textContent = '升永久';
+          const permBtn = panelElement('button', 'btn sm', '升永久');
           permBtn.addEventListener('click', async () => {
             await callTool('qq_memory_promote', { id: m.id, tier: 0 });
             toast('已设为永久记忆');
@@ -3100,9 +3188,7 @@
           });
           actions.appendChild(permBtn);
         }
-        const delBtn = document.createElement('button');
-        delBtn.className = 'btn sm danger';
-        delBtn.textContent = '过时';
+        const delBtn = panelElement('button', 'btn sm danger', '过时');
         delBtn.addEventListener('click', async () => {
           await callTool('qq_memory_supersede', { id: m.id });
           toast('已标为过时');
@@ -3121,12 +3207,8 @@
         ta.focus();
         ta.setSelectionRange(ta.value.length, ta.value.length);
         actions.innerHTML = '';
-        const saveBtn = document.createElement('button');
-        saveBtn.className = 'btn sm';
-        saveBtn.textContent = '保存';
-        const cancelBtn = document.createElement('button');
-        cancelBtn.className = 'btn sm';
-        cancelBtn.textContent = '取消';
+        const saveBtn = panelElement('button', 'btn sm', '保存');
+        const cancelBtn = panelElement('button', 'btn sm', '取消');
         const exitEdit = () => {
           ta.remove();
           bodyEl.style.display = '';
@@ -3163,9 +3245,51 @@
       return actions;
     }
 
+    const dirtyControlIds = new Set();
+    const NON_CONFIG_INPUT_IDS = new Set([
+      'topMasterToggle', 'swDryRun', 'swProactive',
+      'memQuery', 'memTierFilter', 'memTopScopeFilter', 'memShowObsolete',
+      'pwQuery', 'pwGroupFilter', 'pwTagFilter', 'pwStatusFilter',
+      'tokRangeSelect', 'stickerQuery', 'assocQuery',
+    ]);
+    document.addEventListener('input', (ev) => {
+      const id = ev.target?.id;
+      if (id && !NON_CONFIG_INPUT_IDS.has(id)) dirtyControlIds.add(id);
+    }, true);
+    document.addEventListener('change', (ev) => {
+      const id = ev.target?.id;
+      if (id && !NON_CONFIG_INPUT_IDS.has(id)) dirtyControlIds.add(id);
+    }, true);
+    function clearDirtyControls(ids = null) {
+      if (Array.isArray(ids)) {
+        for (const id of ids) dirtyControlIds.delete(id);
+      } else {
+        dirtyControlIds.clear();
+      }
+    }
+    function isControlLocked(el) {
+      if (!el) return true;
+      if (document.activeElement === el) return true;
+      if (el.id && dirtyControlIds.has(el.id)) return true;
+      return false;
+    }
+    function setValSafe(id, value) {
+      const el = $(id);
+      if (!el || isControlLocked(el)) return false;
+      el.value = value;
+      return true;
+    }
+    function setCheckedSafe(id, checked) {
+      const el = $(id);
+      if (!el || isControlLocked(el)) return false;
+      el.checked = Boolean(checked);
+      return true;
+    }
+
     function render(data) {
       if (!data || typeof data !== 'object') return;
       if (state?.config?.botQQ && state.config.botQQ !== data.config?.botQQ) {
+        clearDirtyControls();
         ++personSequence;
         ++wallSequence;
         pwDetailData = pwList = null;
@@ -3228,7 +3352,6 @@
         return { key: 'ungrouped', title: '📂 未关联群聊', order: 3, extraGroups: [] };
       }
 
-      renderPwChats();
       // No-memory list grouped by chat (collapsible)
       const noList = $('noMemList');
       noList.innerHTML = '';
@@ -3245,8 +3368,7 @@
         const sortedNBuckets = [...nBuckets.values()].sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
         for (let ni = 0; ni < sortedNBuckets.length; ni++) {
           const grp = sortedNBuckets[ni];
-          const details = document.createElement('details');
-          details.className = 'fold-group';
+          const details = panelElement('details', 'fold-group');
           details.style.width = '100%';
           if (ni === 0) details.open = true;
 
@@ -3260,17 +3382,14 @@
           });
           details.appendChild(summary);
 
-          const ul = document.createElement('ul');
-          ul.className = 'list';
+          const ul = panelElement('ul', 'list');
           ul.style.padding = '6px 10px';
           for (const u of grp.items) {
             const li = document.createElement('li');
-            const l = document.createElement('span');
-            l.className = 'row mono';
+            const l = panelElement('span', 'row mono');
             l.style.gap = '8px';
             l.appendChild(createAvatarEl(u.user_id, u.nickname || u.user_id));
-            const nameText = document.createElement('span');
-            nameText.textContent = u.nickname ? `${u.nickname} (${u.user_id})` : `QQ ${u.user_id}`;
+            const nameText = panelElement('span', undefined, u.nickname ? `${u.nickname} (${u.user_id})` : `QQ ${u.user_id}`);
             l.appendChild(nameText);
             const btn = document.createElement('button');
             btn.className = 'btn sm';
@@ -3299,25 +3418,18 @@
         } else {
           for (const b of blocked) {
             const li = document.createElement('li');
-            const l = document.createElement('span');
-            l.className = 'row';
+            const l = panelElement('span', 'row');
             l.style.gap = '8px';
             l.appendChild(createAvatarEl(b.userId, b.nickname || b.userId));
-            const nameText = document.createElement('span');
-            nameText.className = 'mono';
-            nameText.textContent = b.nickname ? `${b.nickname} (${b.userId})` : `QQ ${b.userId}`;
+            const nameText = panelElement('span', 'mono', b.nickname ? `${b.nickname} (${b.userId})` : `QQ ${b.userId}`);
             l.appendChild(nameText);
 
-            const rWrap = document.createElement('span');
-            rWrap.className = 'row';
+            const rWrap = panelElement('span', 'row');
             rWrap.style.gap = '8px';
-            const r = document.createElement('span');
-            r.className = 'muted';
+            const r = panelElement('span', 'muted');
             r.style.fontSize = '12px';
             r.textContent = `[${b.category === 'manual' ? '手动' : (b.category || '安全')}] ${b.reason || ''}`.trim();
-            const unbanBtn = document.createElement('button');
-            unbanBtn.className = 'btn sm';
-            unbanBtn.textContent = '解除拉黑';
+            const unbanBtn = panelElement('button', 'btn sm', '解除拉黑');
             unbanBtn.addEventListener('click', async () => {
               await callTool('qq_config_update', { unblockUserId: String(b.userId) });
               await refreshStatus();
@@ -3399,99 +3511,108 @@
         card.appendChild(del);
         pGrid.appendChild(card);
       }
-      const addCard = document.createElement('div');
-      addCard.className = 'persona-card add-card';
+      const addCard = panelElement('div', 'persona-card add-card');
       addCard.innerHTML = '<div style="font-size:20px; line-height:1;">＋</div><div style="font-size:12px;">新增人设卡</div>';
       addCard.addEventListener('click', startNewPersona);
       pGrid.appendChild(addCard);
       if (personaDrafting) addCard.classList.add('drafting');
-      if (!$('personaId').value && !personaDrafting) {
+      if (!$('personaId').value && !personaDrafting
+          && !isControlLocked($('personaId')) && !isControlLocked($('personaName'))
+          && !isControlLocked($('personaTags')) && !isControlLocked($('personaBody'))) {
         const activeId = typeof data.activePersona === 'string' ? data.activePersona : (data.activePersona?.id || cfg.activePersona);
         const activeObj = personaList.find((p) => p.id === activeId) || (typeof data.activePersona === 'object' ? data.activePersona : null) || personaList[0];
         if (activeObj) fillPersonaEditor(activeObj);
       }
 
-      // Config form
-      $('ownerQQ').value = cfg.ownerQQ || '';
-      $('botName').value = cfg.botName || '';
-      $('modelFamily').value = cfg.modelFamily || 'gemini-helium';
-      $('thinkingLevel').value = cfg.thinkingLevel || 'low';
-      $('debounceMs').value = cfg.groupDebounceMs || 3000;
-      if ($('smartDebounceEnabled')) $('smartDebounceEnabled').checked = cfg.smartDebounceEnabled !== false;
-      if ($('privateDebounceMs')) $('privateDebounceMs').value = cfg.privateDebounceMs ?? 5000;
-      if ($('smartDebounceIncompleteMs')) $('smartDebounceIncompleteMs').value = cfg.smartDebounceIncompleteMs ?? 15000;
-      if ($('smartDebounceMaxWaitMs')) $('smartDebounceMaxWaitMs').value = cfg.smartDebounceMaxWaitMs ?? 50000;
-      if ($('groupFollowUpReplies')) $('groupFollowUpReplies').value = cfg.groupFollowUpReplies ?? 0;
+      // Config form (preserve focused or dirty controls during periodic status refreshes)
+      setValSafe('ownerQQ', cfg.ownerQQ || '');
+      setValSafe('botName', cfg.botName || '');
+      setValSafe('modelFamily', cfg.modelFamily || 'gemini-helium');
+      setValSafe('thinkingLevel', cfg.thinkingLevel || 'low');
+      setValSafe('debounceMs', cfg.groupDebounceMs || 3000);
+      setCheckedSafe('smartDebounceEnabled', cfg.smartDebounceEnabled !== false);
+      setValSafe('privateDebounceMs', cfg.privateDebounceMs ?? 5000);
+      setValSafe('smartDebounceIncompleteMs', cfg.smartDebounceIncompleteMs ?? 15000);
+      setValSafe('smartDebounceMaxWaitMs', cfg.smartDebounceMaxWaitMs ?? 50000);
+      setValSafe('groupFollowUpReplies', cfg.groupFollowUpReplies ?? 0);
       if ($('chimeKeywords')) {
-        $('chimeKeywords').value = typeof cfg.chimeKeywords === 'string' ? cfg.chimeKeywords : (cfg.defaultChimeKeywords || '');
+        setValSafe('chimeKeywords', typeof cfg.chimeKeywords === 'string' ? cfg.chimeKeywords : (cfg.defaultChimeKeywords || ''));
         $('chimeKeywords').dataset.defaultValue = cfg.defaultChimeKeywords || '';
       }
-      if ($('workingMemoryTurns')) $('workingMemoryTurns').value = cfg.workingMemoryTurns ?? 10;
-      if ($('episodicMemoryEnabled')) $('episodicMemoryEnabled').checked = cfg.episodicMemoryEnabled !== false;
-      if ($('firstTurnRecentContextLines')) $('firstTurnRecentContextLines').value = cfg.firstTurnRecentContextLines ?? 20;
-      if ($('maxRecentContextLines')) $('maxRecentContextLines').value = cfg.maxRecentContextLines ?? 5;
-      if ($('maxGroupBatchItems')) $('maxGroupBatchItems').value = cfg.maxGroupBatchItems ?? 6;
-      if ($('maxMsgChars')) $('maxMsgChars').value = cfg.maxMsgChars ?? 120;
-      if ($('maxDirectMsgChars')) $('maxDirectMsgChars').value = cfg.maxDirectMsgChars ?? 400;
-      if ($('maxMemoriesPerTurn')) $('maxMemoriesPerTurn').value = cfg.maxMemoriesPerTurn ?? 3;
-      $('allowedGroups').value = Array.isArray(cfg.allowedGroups) ? cfg.allowedGroups.join(', ') : '';
-      selectedWhitelist = new Set((cfg.allowedGroups || []).map(String));
-      if (cachedGroups.length) renderGroupList();
-      if ($('ignoredBotIds')) $('ignoredBotIds').value = Array.isArray(cfg.ignoredBotIds) ? cfg.ignoredBotIds.join(', ') : '';
-      $('requireMention').checked = cfg.requireMentionInGroup !== false;
+      setValSafe('workingMemoryTurns', cfg.workingMemoryTurns ?? 10);
+      setCheckedSafe('episodicMemoryEnabled', cfg.episodicMemoryEnabled !== false);
+      setValSafe('firstTurnRecentContextLines', cfg.firstTurnRecentContextLines ?? 20);
+      setValSafe('maxRecentContextLines', cfg.maxRecentContextLines ?? 5);
+      setValSafe('maxGroupBatchItems', cfg.maxGroupBatchItems ?? 6);
+      setValSafe('maxMsgChars', cfg.maxMsgChars ?? 120);
+      setValSafe('maxDirectMsgChars', cfg.maxDirectMsgChars ?? 400);
+      setValSafe('maxMemoriesPerTurn', cfg.maxMemoriesPerTurn ?? 3);
+      if (setValSafe('allowedGroups', Array.isArray(cfg.allowedGroups) ? cfg.allowedGroups.join(', ') : '')) {
+        selectedWhitelist = new Set((cfg.allowedGroups || []).map(String));
+        if (cachedGroups.length) renderGroupList();
+      }
+      setValSafe('ignoredBotIds', Array.isArray(cfg.ignoredBotIds) ? cfg.ignoredBotIds.join(', ') : '');
+      setCheckedSafe('requireMention', cfg.requireMentionInGroup !== false);
       const chimeVal = Math.max(0, Math.min(100, Number(cfg.groupChimeInProbability || 0)));
-      if ($('chimeInProb')) $('chimeInProb').value = chimeVal;
-      if ($('chimeInProbLabel')) {
+      if (setValSafe('chimeInProb', chimeVal) && $('chimeInProbLabel')) {
         const desc = chimeVal === 0 ? '关闭' : (chimeVal <= 15 ? '偶尔冒泡' : (chimeVal <= 40 ? '比较活跃' : '话痨模式'));
         $('chimeInProbLabel').textContent = `${chimeVal}% · ${desc}`;
       }
-      if ($('groupChimeCooldownMin')) $('groupChimeCooldownMin').value = cfg.groupChimeCooldownMin ?? 10;
-      if ($('groupChimeMaxPerHour')) $('groupChimeMaxPerHour').value = cfg.groupChimeMaxPerHour ?? 4;
-      groupChimeOverridesDraft = Object.fromEntries(
-        Object.entries(cfg.groupChimeOverrides || {}).map(([k, v]) => [String(k), { ...(v || {}) }])
-      );
-      renderGroupChimeOverrides();
-      $('splitReplies').checked = cfg.splitReplies !== false;
-      $('allowAllGroups').checked = Boolean(cfg.allowAllGroups);
-      $('allowPrivateNonOwner').checked = Boolean(cfg.allowPrivateNonOwner);
-      $('proactiveInterval').value = cfg.proactiveIntervalMin || 120;
-      $('quietStart').value = cfg.proactiveQuietStart ?? 23;
-      $('quietEnd').value = cfg.proactiveQuietEnd ?? 8;
-      if ($('memoryDistillEnabled')) $('memoryDistillEnabled').checked = cfg.memoryDistillEnabled !== false;
-      if ($('memoryDistillMinMessages')) $('memoryDistillMinMessages').value = Math.min(400, cfg.memoryDistillMinMessages ?? 200);
-      if ($('memoryDistillIntervalMin')) $('memoryDistillIntervalMin').value = cfg.memoryDistillIntervalMin ?? 120;
-      if ($('memoryDistillDailyBatches')) $('memoryDistillDailyBatches').value = cfg.memoryDistillDailyBatches ?? 30;
-      if ($('memoryDistillPresentOnly')) $('memoryDistillPresentOnly').checked = Boolean(cfg.memoryDistillPresentOnly);
-      if ($('memoryGroupImpressionEnabled')) $('memoryGroupImpressionEnabled').checked = cfg.memoryGroupImpressionEnabled !== false;
-      if ($('memoryShortTermEnabled')) $('memoryShortTermEnabled').checked = cfg.memoryShortTermEnabled !== false;
-      if ($('memoryShortTermHours')) $('memoryShortTermHours').value = cfg.memoryShortTermHours ?? 2;
-      if ($('memoryShortTermChars')) $('memoryShortTermChars').value = cfg.memoryShortTermChars ?? 150;
-      if ($('memoryGroupPublicEnabled')) $('memoryGroupPublicEnabled').checked = cfg.memoryGroupPublicEnabled !== false;
-      if ($('memoryTierGrowEnabled')) $('memoryTierGrowEnabled').checked = cfg.memoryTierGrowEnabled !== false;
-      if ($('affinityEnabled')) $('affinityEnabled').checked = cfg.affinityEnabled !== false;
-      if ($('assocEnabled')) $('assocEnabled').checked = cfg.assocEnabled !== false;
-      if ($('assocExtraSlots')) $('assocExtraSlots').value = cfg.assocExtraSlots ?? 2;
-      if ($('assocHops')) $('assocHops').value = String(cfg.assocHops ?? 2);
-      if ($('assocMinSim')) $('assocMinSim').value = String(cfg.assocMinSim ?? 0.45);
-      if ($('assocPerNode')) $('assocPerNode').value = cfg.assocPerNode ?? 4;
-      if ($('assocHopDecay')) $('assocHopDecay').value = String(cfg.assocHopDecay ?? 0.65);
-      if ($('crossSessionEnabled')) $('crossSessionEnabled').checked = cfg.crossSessionEnabled !== false;
-      if ($('crossSessionMaxChars')) $('crossSessionMaxChars').value = cfg.crossSessionMaxChars ?? 400;
-      if ($('crossSessionMaxHours')) $('crossSessionMaxHours').value = cfg.crossSessionMaxHours ?? 24;
-      if ($('memoryCompressEnabled')) $('memoryCompressEnabled').checked = Boolean(cfg.memoryCompressEnabled);
-      if ($('memoryCompressAfterDays')) $('memoryCompressAfterDays').value = cfg.memoryCompressAfterDays ?? 14;
+      setValSafe('groupChimeCooldownMin', cfg.groupChimeCooldownMin ?? 10);
+      setValSafe('groupChimeMaxPerHour', cfg.groupChimeMaxPerHour ?? 4);
+      const overrideBox = $('groupChimeOverridesBox');
+      if (!overrideBox || !overrideBox.contains(document.activeElement)) {
+        groupChimeOverridesDraft = Object.fromEntries(
+          Object.entries(cfg.groupChimeOverrides || {}).map(([k, v]) => [String(k), { ...(v || {}) }])
+        );
+        renderGroupChimeOverrides();
+      }
+      setCheckedSafe('splitReplies', cfg.splitReplies !== false);
+      setCheckedSafe('allowAllGroups', Boolean(cfg.allowAllGroups));
+      setCheckedSafe('allowPrivateNonOwner', Boolean(cfg.allowPrivateNonOwner));
+      setValSafe('proactiveInterval', cfg.proactiveIntervalMin || 120);
+      setValSafe('quietStart', cfg.proactiveQuietStart ?? 23);
+      setValSafe('quietEnd', cfg.proactiveQuietEnd ?? 8);
+      setValSafe('chatIdleRotateMin', Math.max(1, Math.min(1440, Math.round(Number(cfg.chatIdleRotateMin ?? 10) || 10))));
+      setCheckedSafe('memoryDistillEnabled', cfg.memoryDistillEnabled !== false);
+      setValSafe('memoryDistillMinMessages', Math.min(400, cfg.memoryDistillMinMessages ?? 200));
+      setValSafe('memoryDistillIntervalMin', cfg.memoryDistillIntervalMin ?? 120);
+      setValSafe('memoryDistillDailyBatches', cfg.memoryDistillDailyBatches ?? 30);
+      setCheckedSafe('memoryDistillPresentOnly', Boolean(cfg.memoryDistillPresentOnly));
+      setCheckedSafe('memoryGroupPublicEnabled', cfg.memoryGroupPublicEnabled !== false);
+      setCheckedSafe('memoryTierGrowEnabled', cfg.memoryTierGrowEnabled !== false);
+      setCheckedSafe('affinityEnabled', cfg.affinityEnabled !== false);
+      setCheckedSafe('assocEnabled', cfg.assocEnabled !== false);
+      setValSafe('assocExtraSlots', cfg.assocExtraSlots ?? 2);
+      setValSafe('assocHops', String(cfg.assocHops ?? 2));
+      setValSafe('assocMinSim', String(cfg.assocMinSim ?? 0.45));
+      setValSafe('assocPerNode', cfg.assocPerNode ?? 4);
+      setValSafe('assocHopDecay', String(cfg.assocHopDecay ?? 0.65));
+      setCheckedSafe('crossSessionEnabled', cfg.crossSessionEnabled !== false);
+      setValSafe('crossSessionMaxChars', cfg.crossSessionMaxChars ?? 400);
+      setValSafe('crossSessionMaxHours', cfg.crossSessionMaxHours ?? 24);
+      setCheckedSafe('memoryCompressEnabled', Boolean(cfg.memoryCompressEnabled));
+      setValSafe('memoryCompressAfterDays', cfg.memoryCompressAfterDays ?? 14);
+      setCheckedSafe('memoryOnDemandTools', cfg.memoryOnDemandTools !== false);
+      setValSafe('memoryAuditMode', String(cfg.memoryAuditMode || 'local'));
+      setCheckedSafe('memoryEmbeddingSyncEnabled', cfg.memoryEmbeddingSyncEnabled !== false);
+      setCheckedSafe('assocAutoRebuild', Boolean(cfg.assocAutoRebuild));
+      setValSafe('weeklyAuditCandidateMode', String(cfg.weeklyAuditCandidateMode || 'vector'));
+      setCheckedSafe('weeklyAuditVectorlessShadow', Boolean(cfg.weeklyAuditVectorlessShadow));
       updateMemoryControlReadouts();
-      if ($('autoThinkingRouter')) $('autoThinkingRouter').checked = cfg.autoThinkingRouter !== false;
-      if ($('pokeCooldownSec')) $('pokeCooldownSec').value = cfg.pokeCooldownSec ?? 10;
-      if ($('groupWelcomeEnabled')) $('groupWelcomeEnabled').checked = cfg.groupWelcomeEnabled !== false;
-      if ($('welcomeCooldownSec')) $('welcomeCooldownSec').value = cfg.welcomeCooldownSec ?? 5;
-      if ($('morningWeatherCity')) $('morningWeatherCity').value = cfg.morningWeatherCity || '北京';
+      setCheckedSafe('autoThinkingRouter', cfg.autoThinkingRouter !== false);
+      setValSafe('pokeCooldownSec', cfg.pokeCooldownSec ?? 10);
+      setCheckedSafe('groupWelcomeEnabled', cfg.groupWelcomeEnabled !== false);
+      setValSafe('welcomeCooldownSec', cfg.welcomeCooldownSec ?? 5);
+      setValSafe('morningWeatherCity', cfg.morningWeatherCity || '北京');
       const probVal = cfg.stickerSendProbability ?? 20;
-      $('stickerProb').value = probVal;
-      $('stickerProbLabel').textContent = `${probVal}%`;
+      if (setValSafe('stickerProb', probVal) && $('stickerProbLabel')) {
+        $('stickerProbLabel').textContent = `${probVal}%`;
+      }
       const customPriVal = cfg.customStickerPriority ?? 65;
-      if ($('customStickerPri')) $('customStickerPri').value = customPriVal;
-      if ($('customStickerPriLabel')) $('customStickerPriLabel').textContent = `${customPriVal}%`;
+      if (setValSafe('customStickerPri', customPriVal) && $('customStickerPriLabel')) {
+        $('customStickerPriLabel').textContent = `${customPriVal}%`;
+      }
 
       // SnowLuma
       const slBar = $('slStatusBar');
@@ -3579,8 +3700,7 @@
         ];
         pipeGrid.innerHTML = '';
         for (const c of cards) {
-          const el = document.createElement('div');
-          el.className = 'pipe-card';
+          const el = panelElement('div', 'pipe-card');
           el.innerHTML = `
             <div class="pipe-head">
               <span class="pipe-title"><span class="pipe-dot ${c.dot}"></span>${c.title}</span>
@@ -3606,9 +3726,9 @@
       }
       const slBox = $('slInfo');
       slBox.innerHTML = '';
-      if ($('snowlumaConfigDir')) $('snowlumaConfigDir').value = data.config?.snowlumaConfigDir || '';
-      if ($('onebotHttpUrl')) $('onebotHttpUrl').value = data.config?.onebotHttpUrl || '';
-      if ($('onebotWsUrl')) $('onebotWsUrl').value = data.config?.onebotWsUrl || '';
+      setValSafe('snowlumaConfigDir', data.config?.snowlumaConfigDir || '');
+      setValSafe('onebotHttpUrl', data.config?.onebotHttpUrl || '');
+      setValSafe('onebotWsUrl', data.config?.onebotWsUrl || '');
       if ($('onebotHttpTokBadge')) {
         $('onebotHttpTokBadge').textContent = data.config?.onebotHasHttpToken ? '已设置' : '未设置';
         $('onebotHttpTokBadge').className = data.config?.onebotHasHttpToken ? 'chip ok' : 'chip';
@@ -3624,8 +3744,7 @@
         ['SnowLuma 目录', sl.rootDir || '未配置（可手动连接 OneBot）'],
       ];
       for (const [k, v] of slPairs) {
-        const d = document.createElement('div');
-        d.className = 'kpi';
+        const d = panelElement('div', 'kpi');
         d.innerHTML = '<span class="kpi-label"></span><span class="mono"></span>';
         d.firstElementChild.textContent = k;
         d.lastElementChild.textContent = v;
@@ -3697,8 +3816,12 @@
     bindQuickSetting('dryRun', 'swDryRun', '试运行模式已开启', '试运行模式已关闭');
     bindQuickSetting('proactiveEnabled', 'swProactive', '主动找主人搭话已开启', '主动找主人搭话已关闭');
 
+    let memQueryTimer = null;
     $('memQuery').addEventListener('input', () => {
-      if (state) renderGroupedMemories(state.memories || [], state.profiles || [], state.config?.ownerQQ || '');
+      clearTimeout(memQueryTimer);
+      memQueryTimer = setTimeout(() => {
+        if (state) renderGroupedMemories(state.memories || [], state.profiles || [], state.config?.ownerQQ || '');
+      }, 250);
     });
     $('memTierFilter').addEventListener('change', () => {
       if (state) renderGroupedMemories(state.memories || [], state.profiles || [], state.config?.ownerQQ || '');
@@ -3724,12 +3847,10 @@
       if ($('memSubSettings')) $('memSubSettings').classList.toggle('hidden', target !== 'settings');
       if ($('memSubSharing')) $('memSubSharing').classList.toggle('hidden', target !== 'sharing');
       if ($('memSubRel')) $('memSubRel').classList.toggle('hidden', target !== 'relations');
-      if ($('memSubImp')) $('memSubImp').classList.toggle('hidden', target !== 'impressions');
       if ($('memSubAssoc')) $('memSubAssoc').classList.toggle('hidden', target !== 'assoc');
       if ($('pwPaneWall')) $('pwPaneWall').classList.toggle('hidden', target !== 'wall');
       if ($('pwPanePrivacy')) $('pwPanePrivacy').classList.toggle('hidden', target !== 'privacy');
       if (target === 'wall') ensurePersonaWallLoaded();
-      if (target === 'impressions') renderPwChats();
     }
     document.querySelectorAll('[data-mem-sub]').forEach((btn) => {
       btn.addEventListener('click', () => switchMemorySubTab(btn.getAttribute('data-mem-sub')));
@@ -3739,12 +3860,13 @@
       switchMemorySubTab('settings');
     };
     $('jumpMemSettingsFromBudget')?.addEventListener('click', jumpToMemSettings);
-    ['maxMemoriesPerTurn', 'assocExtraSlots', 'assocMinSim', 'assocHopDecay', ...Object.keys(dependentSettings)].forEach((id) => {
+    ['chatIdleRotateMin', 'maxMemoriesPerTurn', 'assocExtraSlots', 'assocMinSim', 'assocHopDecay', ...Object.keys(dependentSettings)].forEach((id) => {
       $(id)?.addEventListener('input', updateMemoryControlReadouts);
       $(id)?.addEventListener('change', updateMemoryControlReadouts);
     });
     async function saveMemorySettings() {
       const payload = {
+        chatIdleRotateMin: Math.max(1, Math.min(1440, Math.round(Number($('chatIdleRotateMin')?.value) || 10))),
         memoryDistillEnabled: $('memoryDistillEnabled') ? $('memoryDistillEnabled').checked : true,
         memoryDistillPresentOnly: Boolean($('memoryDistillPresentOnly')?.checked),
         memoryGroupPublicEnabled: $('memoryGroupPublicEnabled') ? $('memoryGroupPublicEnabled').checked : true,
@@ -3753,9 +3875,7 @@
         memoryDistillDailyBatches: Math.max(1, Math.min(200, Number($('memoryDistillDailyBatches')?.value) || 30)),
         maxMemoriesPerTurn: Math.max(0, Math.min(10, Number($('maxMemoriesPerTurn')?.value ?? 3))),
         assocExtraSlots: Math.max(0, Math.min(4, Number($('assocExtraSlots')?.value ?? 2))),
-        memoryShortTermEnabled: $('memoryShortTermEnabled') ? $('memoryShortTermEnabled').checked : true,
-        memoryShortTermHours: Math.max(0.5, Math.min(24, Number($('memoryShortTermHours')?.value) || 2)),
-        memoryShortTermChars: Math.max(60, Math.min(300, Math.round(Number($('memoryShortTermChars')?.value) || 150))),
+        memoryShortTermEnabled: Boolean(state?.config?.memoryShortTermEnabled),
         assocEnabled: $('assocEnabled') ? $('assocEnabled').checked : true,
         assocMinSim: Math.max(0.25, Math.min(0.95, Number($('assocMinSim')?.value ?? 0.45))),
         assocHops: Math.max(1, Math.min(2, Number($('assocHops')?.value ?? 2))),
@@ -3763,9 +3883,15 @@
         assocHopDecay: Math.max(0.1, Math.min(1, Number($('assocHopDecay')?.value ?? 0.65))),
         memoryTierGrowEnabled: $('memoryTierGrowEnabled') ? $('memoryTierGrowEnabled').checked : true,
         affinityEnabled: $('affinityEnabled') ? $('affinityEnabled').checked : true,
-        memoryGroupImpressionEnabled: $('memoryGroupImpressionEnabled') ? $('memoryGroupImpressionEnabled').checked : true,
+        memoryGroupImpressionEnabled: Boolean(state?.config?.memoryGroupImpressionEnabled),
         memoryCompressEnabled: Boolean($('memoryCompressEnabled')?.checked),
         memoryCompressAfterDays: Math.max(3, Math.min(365, Math.round(Number($('memoryCompressAfterDays')?.value) || 14))),
+        memoryOnDemandTools: $('memoryOnDemandTools') ? $('memoryOnDemandTools').checked : true,
+        memoryAuditMode: $('memoryAuditMode')?.value || 'local',
+        memoryEmbeddingSyncEnabled: $('memoryEmbeddingSyncEnabled') ? $('memoryEmbeddingSyncEnabled').checked : true,
+        assocAutoRebuild: Boolean($('assocAutoRebuild')?.checked),
+        weeklyAuditCandidateMode: $('weeklyAuditCandidateMode')?.value || 'vector',
+        weeklyAuditVectorlessShadow: Boolean($('weeklyAuditVectorlessShadow')?.checked),
       };
       await callTool('qq_config_update', payload);
       await refreshStatus();
@@ -3859,7 +3985,7 @@
         } else {
           const rs = res?.results || [];
           const sum = (k) => rs.reduce((a, b) => a + (Number(b?.[k]) || 0), 0);
-          toast(`整理完成：+${sum('saved')} 事实 / 更新 ${sum('updated')} / 过时 ${sum('superseded')} / 档案 ${sum('profiles')} / 关系 ${sum('relations')} / 印象 ${sum('impressions')}`);
+          toast(`整理完成：+${sum('saved')} 事实 / 更新 ${sum('updated')} / 过时 ${sum('superseded')} / 档案 ${sum('profiles')} / 关系 ${sum('relations')}`);
           await refreshStatus();
         }
       } finally {
@@ -3883,20 +4009,6 @@
       if ($('relQuote')) $('relQuote').value = '';
       await refreshStatus();
       toast('关系已保存');
-    });
-    $('saveImpBtn')?.addEventListener('click', async () => {
-      const chatKey = $('impChatKey')?.value.trim() || '';
-      if (!chatKey) return toast('请填写会话 key', true);
-      await callTool('qq_memory_impression_save', {
-        chatKey,
-        vibe: $('impVibe')?.value.trim() || '',
-        topics: $('impTopics')?.value.trim() || '',
-        impression: $('impText')?.value.trim() || '',
-        shortTerm: $('impShortTerm')?.value.trim() || '',
-        overwrite: true,
-      });
-      await refreshStatus();
-      toast('印象已保存');
     });
     $('addMemBtn').addEventListener('click', async () => {
       const content = $('newMemContent').value.trim();
@@ -4073,19 +4185,14 @@
           img.loading = 'lazy';
           item.appendChild(img);
         }
-        const nm = document.createElement('div');
-        nm.className = 'sticker-name';
-        nm.textContent = s.name;
+        const nm = panelElement('div', 'sticker-name', s.name);
         item.appendChild(nm);
 
         if (tags.length > 0) {
-          const tagWrap = document.createElement('div');
-          tagWrap.className = 'sticker-tags';
+          const tagWrap = panelElement('div', 'sticker-tags');
           const visible = tags.slice(0, 3);
           for (const t of visible) {
-            const sp = document.createElement('span');
-            sp.className = 'sticker-tag' + (s.source === 'custom' ? ' custom' : '');
-            sp.textContent = t;
+            const sp = panelElement('span', 'sticker-tag' + (s.source === 'custom' ? ' custom' : ''), t);
             sp.title = `按「${t}」筛选表情`;
             sp.addEventListener('click', (ev) => {
               ev.stopPropagation();
@@ -4095,18 +4202,33 @@
             tagWrap.appendChild(sp);
           }
           if (tags.length > visible.length) {
-            const moreTag = document.createElement('span');
-            moreTag.className = 'sticker-tag more';
-            moreTag.textContent = `+${tags.length - visible.length}`;
+            const moreTag = panelElement('span', 'sticker-tag more', `+${tags.length - visible.length}`);
             moreTag.title = `全部标签：${tags.join('、')}`;
             tagWrap.appendChild(moreTag);
           }
           item.appendChild(tagWrap);
         }
 
-        item.addEventListener('click', () => {
-          navigator.clipboard?.writeText(`:${s.name}:`).catch(() => {});
-          toast(`已复制 :${s.name}:`);
+        item.addEventListener('click', async () => {
+          const text = `:${s.name}:`;
+          let copied = false;
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function' && window.isSecureContext !== false) {
+            try { await navigator.clipboard.writeText(text); copied = true; } catch {}
+          }
+          if (!copied) {
+            try {
+              const ta = document.createElement('textarea');
+              ta.value = text;
+              ta.setAttribute('readonly', '');
+              ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              copied = Boolean(document.execCommand('copy'));
+              ta.remove();
+            } catch {}
+          }
+          toast(copied ? `已复制 ${text}` : `请手动复制 ${text}`, !copied);
         });
         grid.appendChild(item);
       }
@@ -4129,8 +4251,7 @@
         bar.innerHTML = '<span class="muted" style="font-size:12px;">暂无偷图记录（QQ 内引用图片发 /收图 标签 即可收录）</span>';
         return;
       }
-      const head = document.createElement('span');
-      head.className = 'muted';
+      const head = panelElement('span', 'muted');
       head.style.fontSize = '12px';
       head.textContent = `已收图 ${summary.total} 张：`;
       bar.appendChild(head);
@@ -4284,8 +4405,7 @@
         const hasBasicCustom = ov.maxPerHour !== undefined || ov.cooldownMin !== undefined || ov.probability !== undefined;
         const hasExtraCustom = Object.keys(ov).some((k) => k !== 'maxPerHour' && k !== 'cooldownMin' && k !== 'probability');
         const hasCustom = hasBasicCustom || hasExtraCustom;
-        const row = document.createElement('div');
-        row.className = 'chime-override';
+        const row = panelElement('div', 'chime-override');
         row.innerHTML = `
           <div style="min-width:0">
             <div style="font-weight:700;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${name ? escapeTokHtml(name) : '群 ' + escapeTokHtml(gid)}</div>
@@ -4328,15 +4448,12 @@
             ['followUpSemanticMinSim', '语义相似度门槛'], ['coldSessionIdleMin', '冷会话间隔（分钟）'],
             ['requireInterestOrOwner', '限定兴趣词或主人'], ['chimeKeywordsOverride', '独立兴趣词'],
           ];
-          const details = document.createElement('details');
-          details.className = 'override-extra muted';
-          const summary = document.createElement('summary');
-          summary.textContent = '查看已设置的高级项';
+          const details = panelElement('details', 'override-extra muted');
+          const summary = panelElement('summary', undefined, '查看已设置的高级项');
           details.appendChild(summary);
           for (const [key, label] of fields) {
             if (!Object.hasOwn(ov, key)) continue;
-            const div = document.createElement('div');
-            div.textContent = label + ' · ' + (typeof ov[key] === 'boolean' ? (ov[key] ? '开启' : '关闭') : String(ov[key]));
+            const div = panelElement('div', undefined, label + ' · ' + (typeof ov[key] === 'boolean' ? (ov[key] ? '开启' : '关闭') : String(ov[key])));
             details.appendChild(div);
           }
           row.appendChild(details);
@@ -4510,11 +4627,9 @@
         const lastAt = c.lastActiveAt ?? c.last_active_at ?? 0;
         const meta = resolveSessionMeta(key, c);
 
-        const el = document.createElement('div');
-        el.className = 'sess-item' + (key === currentSessKey ? ' active' : '');
+        const el = panelElement('div', 'sess-item' + (key === currentSessKey ? ' active' : ''));
 
-        const topRow = document.createElement('div');
-        topRow.className = 'row';
+        const topRow = panelElement('div', 'row');
         topRow.style.gap = '8px';
         topRow.style.alignItems = 'center';
 
@@ -4529,8 +4644,7 @@
         infoCol.style.flex = '1';
         infoCol.style.minWidth = '0';
 
-        const titleRow = document.createElement('div');
-        titleRow.className = 'between';
+        const titleRow = panelElement('div', 'between');
         titleRow.style.gap = '6px';
         const titleSpan = document.createElement('span');
         titleSpan.style.fontWeight = '700';
@@ -4541,19 +4655,15 @@
         titleSpan.textContent = meta.title;
         titleRow.appendChild(titleSpan);
 
-        const badge = document.createElement('span');
-        badge.className = 'chip';
+        const badge = panelElement('span', 'chip');
         badge.style.fontSize = '10.5px';
         badge.textContent = totalMsgs ? `${totalMsgs}条` : `${turns}轮`;
         titleRow.appendChild(badge);
         infoCol.appendChild(titleRow);
 
-        const subRow = document.createElement('div');
-        subRow.className = 'between muted';
+        const subRow = panelElement('div', 'between muted');
         subRow.style.fontSize = '11px';
-        const idSpan = document.createElement('span');
-        idSpan.className = 'mono';
-        idSpan.textContent = meta.subId;
+        const idSpan = panelElement('span', 'mono', meta.subId);
         const timeSpan = document.createElement('span');
         const isCurrent = Boolean(c.conversation_id || c.conversationId);
         timeSpan.textContent = (isCurrent ? `当前 ${turns} 轮` : '历史记录') + ' · ' + fmtTime(lastAt);
@@ -4610,16 +4720,13 @@
         const who = m.senderName || m.sender_name || m.nickname || senderId || '未知';
         const ts = m.createdAt || m.created_at || m.ts || m.at || 0;
 
-        const b = document.createElement('div');
-        b.className = 'chat-bubble' + (isSelf ? ' self' : '');
+        const b = panelElement('div', 'chat-bubble' + (isSelf ? ' self' : ''));
 
-        const head = document.createElement('div');
-        head.className = 'between';
+        const head = panelElement('div', 'between');
         head.style.fontSize = '11.5px';
         head.style.gap = '8px';
 
-        const left = document.createElement('div');
-        left.className = 'row';
+        const left = panelElement('div', 'row');
         left.style.gap = '7px';
         left.style.minWidth = '0';
         const avatarEl = createAvatarEl(senderId, who);
@@ -4634,15 +4741,13 @@
         left.appendChild(nameEl);
 
         if (senderId) {
-          const idEl = document.createElement('span');
-          idEl.className = 'mono muted';
+          const idEl = panelElement('span', 'mono muted');
           idEl.style.fontSize = '10.5px';
           idEl.textContent = `(${senderId})`;
           left.appendChild(idEl);
         }
 
-        const timeEl = document.createElement('span');
-        timeEl.className = 'mono muted';
+        const timeEl = panelElement('span', 'mono muted');
         timeEl.style.flexShrink = '0';
         timeEl.textContent = ts ? fmtTime(ts) : '';
 
@@ -4761,10 +4866,18 @@
       if ($('tokReplySub')) $('tokReplySub').textContent = `${s.replyCalls || 0} 次调用`;
       if ($('tokSilent')) $('tokSilent').textContent = `${s.silentRatio || 0}%`;
       if ($('tokSilentSub')) $('tokSilentSub').textContent = `${fmtTok(s.silentTokens)} · ${s.silentCalls || 0} 次调用`;
-      if ($('tokCache')) $('tokCache').textContent = `${s.cacheHitRate || 0}%`;
+      const hasChatCache = (Number(s.chatMeasuredInputTokens) || 0) > 0;
+      const hasBgCache = (Number(s.bgMeasuredInputTokens) || 0) > 0;
+      const displayCacheRate = hasChatCache ? (s.chatCacheHitRate ?? 0) : (s.cacheHitRate || 0);
+      if ($('tokCache')) $('tokCache').textContent = `${displayCacheRate}%`;
       if ($('tokCacheSub')) {
         const cwNote = s.cachedWriteTokens > 0 ? ` · 写入 ${fmtTok(s.cachedWriteTokens)}` : '';
-        $('tokCacheSub').textContent = `实测缓存命中 ${fmtTok(s.measuredCachedTokens)}${cwNote}`;
+        const parts = [];
+        if (hasChatCache) parts.push(`对话 ${fmtTok(s.chatMeasuredCachedTokens)}/${fmtTok(s.chatMeasuredInputTokens)}`);
+        if (hasBgCache) parts.push(`后台 ${s.bgCacheHitRate ?? 0}%（${fmtTok(s.bgMeasuredInputTokens)}）`);
+        if (hasChatCache && hasBgCache) parts.push(`综合 ${s.cacheHitRate || 0}%`);
+        if (!parts.length) parts.push(`实测缓存命中 ${fmtTok(s.measuredCachedTokens)}`);
+        $('tokCacheSub').textContent = `${parts.join(' · ')}${cwNote}`;
       }
       if ($('tokThought')) $('tokThought').textContent = fmtTok(s.thoughtTokens);
       if ($('tokThoughtSub')) $('tokThoughtSub').textContent = `占总消耗 ${s.thoughtRatio || 0}%`;
@@ -4830,7 +4943,9 @@
               </div>
               <div class="tok-chat-stats">
                 <span class="tok-pill">总计 <b>${fmtTok(c.totalTokens)}</b>（${c.calls}次）</span>
-                <span class="tok-pill ok">缓存 ${c.cacheHitRate}%</span>
+                ${c.chatCacheHitRate !== null && c.chatCacheHitRate !== undefined ? `<span class="tok-pill ok">对话缓存 ${c.chatCacheHitRate}%</span>` : ''}
+                ${c.bgCacheHitRate !== null && c.bgCacheHitRate !== undefined ? `<span class="tok-pill">后台缓存 ${c.bgCacheHitRate}%</span>` : ''}
+                ${(c.chatCacheHitRate === null || c.chatCacheHitRate === undefined) && (c.bgCacheHitRate === null || c.bgCacheHitRate === undefined) ? `<span class="tok-pill ok">缓存 ${c.cacheHitRate}%</span>` : ''}
                 <span class="tok-pill ${c.silentRatio >= 30 ? 'warn' : ''}">沉默 ${c.silentRatio}%（${c.silentCalls}）</span>
                 <span class="tok-pill">入 ${fmtTok(tokenInputTotal(c))} / 出 ${fmtTok(c.outputTokens)}${c.thoughtTokens ? ` / 思 ${fmtTok(c.thoughtTokens)}` : ''}</span>
               </div>
@@ -4858,7 +4973,7 @@
       const recent = Array.isArray(res.recent) ? res.recent : [];
       const recentList = $('tokRecentList');
       if (recentList) {
-        const srcLabel = { chat: '对话', follow_up: '追问', chime_in: '插嘴', name_mention: '提及名字', proactive: '主动', poke: '戳一戳', memory_distill: '记忆提炼', rotation_memory: '轮换前记忆', memory_maintain: '记忆维护', wiki_compile: '人物 Wiki', mimic_evolve: '风格同步', mimic_card_evolve: '人设演进', media_bypass: '媒体摘要', weekly_audit: '周度整理', safety_audit: '安全审计', chime_filter: '插嘴过滤' };
+        const srcLabel = { chat: '对话', follow_up: '追问', chime_in: '插嘴', name_mention: '提及名字', proactive: '主动', poke: '戳一戳', memory_distill: '记忆提炼', rotation_memory: '轮换前记忆', memory_maintain: '记忆维护', wiki_compile: '人物 Wiki', mimic_evolve: '风格同步', mimic_card_evolve: '人设演进', media_bypass: '媒体摘要', weekly_audit: '周度整理', safety_audit: '安全审计', chime_filter: '插嘴过滤', memory_fact_audit: '事实审核', memory_fact_audit_shadow: '事实审核(影子)' };
         recentList.innerHTML = recent.length === 0
           ? '<div class="muted">暂无数据</div>'
           : recent.map((r) => `<div class="tok-chat-row" style="padding:6px 10px">
@@ -4938,8 +5053,7 @@
     function pwFaceEl(p, big = false) {
       const qq = String(p?.qq || p?.user_id || '').trim();
       const label = pwDisplayName(p);
-      const wrap = document.createElement('span');
-      wrap.className = 'pw-face' + (big ? ' big' : '');
+      const wrap = panelElement('span', 'pw-face' + (big ? ' big' : ''));
       const uri = state?.avatars?.[qq] || (window.__HEPCAT_WEB_MODE__ && /^\d{5,15}$/.test(qq) ? `/api/avatar/user/${qq}` : '');
       if (uri) {
         const img = document.createElement('img');
@@ -4975,7 +5089,6 @@
       if (pwList === null && rowsEl) rowsEl.innerHTML = '<div class="pw-empty">⏳ 加载人物墙中…</div>';
       try {
         const r = await readPanelTool('qq_persona_wall_overview', {
-          includeAvatars: true,
           groupNames: pwGroupNameMap(),
         });
         if (stamp !== wallSequence) return;
@@ -5088,22 +5201,17 @@
         const who = document.createElement('span');
         who.className = 'who';
 
-        const nmRow = document.createElement('span');
-        nmRow.className = 'name';
+        const nmRow = panelElement('span', 'name');
         const nm = document.createElement('span');
         nm.className = 'nm';
         nm.textContent = pwDisplayName(p);
         nmRow.appendChild(nm);
         if (p.isOwner) {
-          const badge = document.createElement('span');
-          badge.className = 'pw-own';
-          badge.textContent = '主人';
+          const badge = panelElement('span', 'pw-own', '主人');
           nmRow.appendChild(badge);
         }
         if (p.noMemory && !p.isOwner) {
-          const badge = document.createElement('span');
-          badge.className = 'pw-nomem';
-          badge.textContent = '不记';
+          const badge = panelElement('span', 'pw-nomem', '不记');
           nmRow.appendChild(badge);
         }
         const affScore = Number.isFinite(Number(p.affinity)) ? Number(p.affinity) : 60;
@@ -5123,9 +5231,7 @@
         if (p.groups?.length) subParts.push(gMap[p.groups[0].id] || p.groups[0].name || p.groups[0].id);
         if (p.groups?.length > 1) subParts.push(`+${p.groups.length - 1}群`);
         if (subParts.length) {
-          const line2 = document.createElement('span');
-          line2.className = 'line';
-          line2.textContent = subParts.join(' · ');
+          const line2 = panelElement('span', 'line', subParts.join(' · '));
           who.appendChild(line2);
         }
 
@@ -5194,20 +5300,60 @@
       return String(text || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
     }
 
+    function wikiBareKey(text, row = null) {
+      let s = String(text || '').normalize('NFKC').trim();
+      const uid = String(row?.about_qq || '').trim();
+      if (/^\d{5,15}$/.test(uid)) {
+        const qqRe = new RegExp(`^[^\\s，,。；;：:、！？!?()（）]{0,24}\\s*[（(](?:QQ[号]?[：:\\s]*)?${uid}[）)](?:[：:]\\s*)?`, 'iu');
+        const m = s.match(qqRe);
+        if (m) s = s.slice(m[0].length);
+      }
+      const names = [row?.about_name, row?.subject]
+        .map(n => String(n || '').normalize('NFKC').trim())
+        .filter(n => [...n].length >= 2)
+        .sort((a, b) => b.length - a.length);
+      for (const nm of names) {
+        if (s.toLowerCase().startsWith(nm.toLowerCase())) {
+          const next = s[nm.length] || '';
+          if (!(/[a-z0-9_-]/i.test(nm.at(-1)) && /[a-z0-9_-]/i.test(next))) {
+            s = s.slice(nm.length).replace(/^[：:]\s*/u, '');
+            break;
+          }
+        }
+      }
+      s = s.replace(/^(?:ta(?![a-z0-9_-])|本人|他|她|我|俺|咱)(?!们|俩)(?:[：:]\s*)?/iu, '');
+      const k = wikiKey(s);
+      return k.replace(/^的(?=[\p{L}\p{N}])/u, '');
+    }
+
     // An input to a synthesis is evidence to check, not a citation for every sentence.
     function rankWikiSources(sources, sentence, filter) {
       const key = wikiKey(sentence);
+      const bare = wikiBareKey(sentence);
       const query = wikiKey(filter);
       const pairs = new Set();
-      for (let i = 0; i + 1 < key.length; i++) pairs.add(key.slice(i, i + 2));
+      for (let i = 0; i + 1 < bare.length; i++) pairs.add(bare.slice(i, i + 2));
       return sources.map(row => {
-        const fact = wikiKey(row.displayText || row.content);
-        const exact = key.length >= 4 && key === fact;
+        const rawText = row.displayText || row.content || '';
+        const presText = row.presentationText || '';
+        const fact = wikiKey(rawText);
+        const presFact = wikiKey(presText);
+        const bareFact = wikiBareKey(presText || rawText, row);
+        const rawBareFact = wikiBareKey(rawText, row);
+        const rowSentenceBare = wikiBareKey(sentence, row);
+        const exact = (key.length >= 4 && (key === fact || key === presFact))
+          || (bare.length >= 4 && (bare === fact || bare === presFact || bare === bareFact || bare === rawBareFact))
+          || (rowSentenceBare.length >= 4 && (rowSentenceBare === bareFact || rowSentenceBare === rawBareFact));
+        const target = bareFact || fact;
         let hits = 0;
-        for (const pair of pairs) if (fact.includes(pair)) hits++;
-        const score = exact ? 2 : hits / Math.max(1, pairs.size);
-        return { row, score, exact, fact };
-      }).filter(({ row, fact }) => !query || fact.includes(query) || String(row.id) === query)
+        const rowPairs = rowSentenceBare && rowSentenceBare !== bare ? new Set() : pairs;
+        if (rowPairs !== pairs) {
+          for (let i = 0; i + 1 < rowSentenceBare.length; i++) rowPairs.add(rowSentenceBare.slice(i, i + 2));
+        }
+        for (const pair of rowPairs) if (target.includes(pair) || fact.includes(pair)) hits++;
+        const score = exact ? 2 : hits / Math.max(1, rowPairs.size);
+        return { row, score, exact, fact, presFact, bareFact };
+      }).filter(({ row, fact, presFact, bareFact }) => !query || fact.includes(query) || presFact.includes(query) || bareFact.includes(query) || String(row.id) === query)
         .sort((a, b) => b.score - a.score);
     }
 
@@ -5488,8 +5634,7 @@
       el.innerHTML = '';
 
       // Mobile back button
-      const backDiv = document.createElement('div');
-      backDiv.className = 'pw-back';
+      const backDiv = panelElement('div', 'pw-back');
       const backBtn = document.createElement('button');
       backBtn.type = 'button';
       backBtn.className = 'btn sm';
@@ -5508,12 +5653,10 @@
       const hero = document.createElement('div');
       hero.className = 'pw-hero';
       hero.appendChild(pwFaceEl(p, true));
-      const heroBody = document.createElement('div');
-      heroBody.className = 'body';
+      const heroBody = panelElement('div', 'body');
       const top = document.createElement('div');
       top.className = 'top';
-      const h3 = document.createElement('h3');
-      h3.textContent = pwDisplayName(p);
+      const h3 = panelElement('h3', undefined, pwDisplayName(p));
       top.appendChild(h3);
       if (p.isOwner) {
         const own = document.createElement('span');
@@ -5522,22 +5665,15 @@
         top.appendChild(own);
       }
       if (p.is_automated) {
-        const auto = document.createElement('span');
-        auto.className = 'pw-tag';
-        auto.textContent = '自动播报';
+        const auto = panelElement('span', 'pw-tag', '自动播报');
         top.appendChild(auto);
       } else if (/(?:ai)?(?:机器人|bot)/i.test(String(p.relationship || ''))) {
-        const botTag = document.createElement('span');
-        botTag.className = 'pw-tag';
-        botTag.textContent = 'AI机器人';
+        const botTag = panelElement('span', 'pw-tag', 'AI机器人');
         top.appendChild(botTag);
       }
-      const affPill = document.createElement('span');
-      affPill.className = 'pw-aff-pill' + (affScore < 0 ? ' neg' : affScore >= 75 ? ' high' : '');
-      affPill.textContent = `好感度 ${affScore} 分`;
+      const affPill = panelElement('span', 'pw-aff-pill' + (affScore < 0 ? ' neg' : affScore >= 75 ? ' high' : ''), `好感度 ${affScore} 分`);
       top.appendChild(affPill);
-      const sp = document.createElement('span');
-      sp.className = 'spacer';
+      const sp = panelElement('span', 'spacer');
       top.appendChild(sp);
       const editToggle = document.createElement('button');
       editToggle.type = 'button';
@@ -5563,9 +5699,7 @@
       heroBody.appendChild(meta);
 
       if (groupStr) {
-        const gm = document.createElement('div');
-        gm.className = 'meta';
-        gm.textContent = '所在群：' + groupStr + ((p.groups?.length || 0) > 6 ? ` 等 ${p.groups.length} 个群` : '');
+        const gm = panelElement('div', 'meta', '所在群：' + groupStr + ((p.groups?.length || 0) > 6 ? ` 等 ${p.groups.length} 个群` : ''));
         heroBody.appendChild(gm);
       }
 
@@ -5575,8 +5709,7 @@
       heroBody.appendChild(quote);
 
       if ((p.tags || []).length) {
-        const tagsRow = document.createElement('div');
-        tagsRow.className = 'pw-tags-row';
+        const tagsRow = panelElement('div', 'pw-tags-row');
         for (const t of p.tags) {
           const chip = document.createElement('span');
           chip.className = 'pw-tag-chip' + (t === '喜欢' ? ' like' : t === '讨厌' ? ' hate' : '');
@@ -5615,16 +5748,14 @@
           lbl.appendChild(inp);
           form.appendChild(lbl);
         }
-        const autoLbl = document.createElement('label');
-        autoLbl.className = 'check full';
+        const autoLbl = panelElement('label', 'check full');
         autoLbl.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:2px;';
         const autoChk = document.createElement('input');
         autoChk.type = 'checkbox';
         autoChk.checked = Boolean(p.is_automated);
         autoChk.style.width = 'auto';
         autoLbl.appendChild(autoChk);
-        const autoTxt = document.createElement('span');
-        autoTxt.textContent = '自动播报机器人（跳过记忆提取）';
+        const autoTxt = panelElement('span', undefined, '自动播报机器人（跳过记忆提取）');
         autoLbl.appendChild(autoTxt);
         form.appendChild(autoLbl);
         card.appendChild(form);
@@ -5632,13 +5763,11 @@
         // Tags editor
         const tagBox = document.createElement('div');
         tagBox.style.cssText = 'margin-top:12px;padding-top:10px;border-top:1px solid var(--border);';
-        const tagTitle = document.createElement('div');
-        tagTitle.className = 'muted';
+        const tagTitle = panelElement('div', 'muted');
         tagTitle.style.cssText = 'font-size:12px;margin-bottom:6px;';
         tagTitle.textContent = '标签（最多 8 个，每个 8 字；喜欢与讨厌互斥）';
         tagBox.appendChild(tagTitle);
-        const tagChips = document.createElement('div');
-        tagChips.className = 'row';
+        const tagChips = panelElement('div', 'row');
         tagChips.style.cssText = 'gap:6px;flex-wrap:wrap;align-items:center;';
         const renderEditTags = () => {
           tagChips.innerHTML = '';
@@ -5676,8 +5805,7 @@
         renderEditTags();
         tagBox.appendChild(tagChips);
 
-        const addTagRow = document.createElement('div');
-        addTagRow.className = 'row';
+        const addTagRow = panelElement('div', 'row');
         addTagRow.style.cssText = 'margin-top:8px;gap:6px;flex-wrap:wrap;';
         const tagIn = document.createElement('input');
         tagIn.type = 'text';
@@ -5706,8 +5834,7 @@
         tagBox.appendChild(addTagRow);
         card.appendChild(tagBox);
 
-        const btnRow = document.createElement('div');
-        btnRow.className = 'row';
+        const btnRow = panelElement('div', 'row');
         btnRow.style.cssText = 'margin-top:12px;gap:8px;';
         const saveBtn = document.createElement('button');
         saveBtn.type = 'button';
@@ -5760,14 +5887,9 @@
         if (p.persona) traitItems.push(['persona', '性格特点', p.persona, '']);
         if (p.handle) traitItems.push(['handle', '账号/叫法', p.handle, '']);
         for (const [k, label, val, emptyLabel] of traitItems) {
-          const box = document.createElement('div');
-          box.className = 'pw-trait';
-          const kt = document.createElement('div');
-          kt.className = 'k';
-          kt.textContent = label;
-          const vt = document.createElement('div');
-          vt.className = 'v' + (!val ? ' empty' : '');
-          vt.textContent = val || emptyLabel || '暂无';
+          const box = panelElement('div', 'pw-trait');
+          const kt = panelElement('div', 'k', label);
+          const vt = panelElement('div', 'v' + (!val ? ' empty' : ''), val || emptyLabel || '暂无');
           box.appendChild(kt);
           box.appendChild(vt);
           traits.appendChild(box);
@@ -5779,8 +5901,7 @@
       if (!p.is_automated) el.appendChild(renderPersonWiki(d, notesCard));
 
       // Affinity Card
-      const affCard = document.createElement('div');
-      affCard.className = 'card';
+      const affCard = panelElement('div', 'card');
       affCard.innerHTML = `<div class="card-head">
         <div>
           <h2 class="card-title">好感度</h2>
@@ -5796,8 +5917,7 @@
         <div class="pw-aff-marker${affScore < 0 ? ' neg' : affScore >= 75 ? ' high' : ''}" style="left:${affPct}%"></div>
       </div>
       <div class="pw-aff-scale"><span>-100</span><span>-90</span><span>0（分界）</span><span>90</span><span>100</span></div>`;
-      const affCtrl = document.createElement('div');
-      affCtrl.className = 'row';
+      const affCtrl = panelElement('div', 'row');
       affCtrl.style.cssText = 'gap:8px;flex-wrap:wrap;margin-top:10px;';
       const affScoreIn = document.createElement('input');
       affScoreIn.type = 'number';
@@ -5839,8 +5959,7 @@
       affCtrl.appendChild(affSaveBtn);
       affCard.appendChild(affCtrl);
       if (affEvents.length) {
-        const evWrap = document.createElement('div');
-        evWrap.className = 'pw-aff-events';
+        const evWrap = panelElement('div', 'pw-aff-events');
         for (const ev of affEvents.slice(0, 30)) {
           const delta = Number(ev.delta) || 0;
           const strip = document.createElement('div');
@@ -5853,8 +5972,7 @@
         }
         affCard.appendChild(evWrap);
       } else {
-        const emp = document.createElement('div');
-        emp.className = 'muted';
+        const emp = panelElement('div', 'muted');
         emp.style.cssText = 'font-size:12px;margin-top:8px;';
         emp.textContent = '还没有好感度变化记录（默认初始 60）。';
         affCard.appendChild(emp);
@@ -5863,8 +5981,7 @@
 
       // Private short-term impression if present
       if (d.privateImpression && (d.privateImpression.short_term || d.privateImpression.impression)) {
-        const piCard = document.createElement('div');
-        piCard.className = 'card';
+        const piCard = panelElement('div', 'card');
         piCard.innerHTML = '<div class="card-head"><h2 class="card-title">私聊近期印象</h2></div>';
         if (d.privateImpression.short_term) {
           const st = document.createElement('div');
@@ -5873,8 +5990,7 @@
           piCard.appendChild(st);
         }
         if (d.privateImpression.impression) {
-          const im = document.createElement('div');
-          im.className = 'muted';
+          const im = panelElement('div', 'muted');
           im.style.cssText = 'font-size:12px;margin-top:4px;';
           im.textContent = d.privateImpression.impression;
           piCard.appendChild(im);
@@ -5883,19 +5999,15 @@
       }
 
       // Memory Permission Card
-      const permCard = document.createElement('div');
-      permCard.className = 'card';
+      const permCard = panelElement('div', 'card');
       permCard.innerHTML = `<div class="card-head"><h2 class="card-title">是否留下记忆</h2></div>
         <div class="muted" style="font-size:12px;margin-bottom:10px;">讨厌 = 不爱搭理；不再记住 = 不留记忆。两者分别设置。撤销后，以后的互动会恢复记忆。</div>`;
-      const permRow = document.createElement('div');
-      permRow.className = 'mem-pref-row';
+      const permRow = panelElement('div', 'mem-pref-row');
       permRow.style.borderTop = 'none';
-      const permInfo = document.createElement('div');
-      permInfo.className = 'mem-pref-info';
+      const permInfo = panelElement('div', 'mem-pref-info');
       permInfo.innerHTML = `<div class="mem-pref-label">不再记住</div>
         <div class="mem-pref-hint">${p.isOwner ? '主人始终会被记住。' : p.noMemory ? '已停止形成人物记忆，已有记忆也不会带进聊天。' : '可以随时开启或撤销。'}</div>`;
-      const sw = document.createElement('label');
-      sw.className = 'mem-switch';
+      const sw = panelElement('label', 'mem-switch');
       const swIn = document.createElement('input');
       swIn.type = 'checkbox';
       swIn.checked = Boolean(p.noMemory && !p.isOwner);
@@ -5927,8 +6039,7 @@
       permRow.appendChild(sw);
       permCard.appendChild(permRow);
 
-      const permActs = document.createElement('div');
-      permActs.className = 'row';
+      const permActs = panelElement('div', 'row');
       permActs.style.cssText = 'gap:8px;flex-wrap:wrap;margin-top:8px;';
       if (!p.isOwner) {
         const delPersonBtn = document.createElement('button');
@@ -5967,12 +6078,10 @@
 
       // Relations Card
       if ((d.relations || []).length) {
-        const relCard = document.createElement('div');
-        relCard.className = 'card';
+        const relCard = panelElement('div', 'card');
         relCard.innerHTML = `<div class="card-head"><h2 class="card-title">人物关系 (${d.relations.length})</h2></div>`;
         for (const r of d.relations) {
-          const row = document.createElement('div');
-          row.className = 'pw-fact';
+          const row = panelElement('div', 'pw-fact');
           row.innerHTML = `<span class="pw-dot t2"></span>
             <div class="main">
               <div class="text">${pwEsc(r.text)}</div>
@@ -6023,9 +6132,7 @@
       if (liveNotes.length) {
         for (const m of liveNotes) notesCard.appendChild(buildPwFactEl(m, d.factTiers || []));
       } else {
-        const emp = document.createElement('div');
-        emp.className = 'pw-empty';
-        emp.textContent = '还没记住关于这个人的有效记忆。';
+        const emp = panelElement('div', 'pw-empty', '还没记住关于这个人的有效记忆。');
         notesCard.appendChild(emp);
       }
       if (notes.length < (d.notesTotal || 0)) {
@@ -6060,8 +6167,7 @@
 
       // Obsolete notes collapsible
       if (oldNotes.length) {
-        const det = document.createElement('details');
-        det.className = 'card';
+        const det = panelElement('details', 'card');
         const sum = document.createElement('summary');
         sum.style.cssText = 'cursor:pointer;font-size:13px;color:var(--muted);font-weight:600;';
         sum.textContent = `已过时的 ${d.notesOld ?? oldNotes.length} 条${oldNotes.length < (d.notesOld || 0) ? `（已显示 ${oldNotes.length}）` : ''}`;
@@ -6076,8 +6182,7 @@
 
     function buildPwFactEl(m, tiers = []) {
       const isOld = Number(m.obsolete || 0) !== 0;
-      const row = document.createElement('div');
-      row.className = 'pw-fact' + (isOld ? ' old' : '');
+      const row = panelElement('div', 'pw-fact' + (isOld ? ' old' : ''));
       row.dataset.memoryId = String(m.id);
       const dot = document.createElement('span');
       dot.className = 'pw-dot t' + (m.tier ?? 2);
@@ -6085,48 +6190,37 @@
 
       const main = document.createElement('div');
       main.className = 'main';
-      const textDiv = document.createElement('div');
-      textDiv.className = 'text';
-      textDiv.textContent = m.displayText || m.content || '';
+      const textDiv = panelElement('div', 'text', m.presentationText || m.displayText || m.content || '');
       main.appendChild(textDiv);
 
       const sub = document.createElement('div');
       sub.className = 'sub';
-      const dt = document.createElement('span');
-      dt.textContent = m.validityText || fmtTime(m.said_at || m.created_at);
+      const dt = panelElement('span', undefined, m.validityText || fmtTime(m.said_at || m.created_at));
       sub.appendChild(dt);
       if (Number.isFinite(Number(m.retention))) {
-        const st = document.createElement('span');
-        st.textContent = `重要度 ${Math.round((Number(m.importance) || 3) * 20)}% · 当前强度 ${Math.round(Number(m.retention) * 100)}%`;
+        const st = panelElement('span', undefined, `重要度 ${Math.round((Number(m.importance) || 3) * 20)}% · 当前强度 ${Math.round(Number(m.retention) * 100)}%`);
         sub.appendChild(st);
       }
-      const tierBadge = document.createElement('span');
-      tierBadge.className = 'pw-tag';
-      tierBadge.textContent = (m.tierLabel || '一般') + (m.tierDays ? ` · ${m.tierDays}天` : '');
+      const tierBadge = panelElement('span', 'pw-tag', (m.tierLabel || '一般') + (m.tierDays ? ` · ${m.tierDays}天` : ''));
       sub.appendChild(tierBadge);
       if (m.status === 'hearsay' || m.status === 'guess' || m.status === 'joke') {
-        const sb = document.createElement('span');
-        sb.className = 'pw-tag warn';
-        sb.textContent = m.status === 'hearsay' ? '听说' : (m.status === 'joke' ? '玩梗' : '可能');
+        const sb = panelElement('span', 'pw-tag warn', m.status === 'hearsay' ? '听说' : (m.status === 'joke' ? '玩梗' : '可能'));
         sub.appendChild(sb);
       }
       if (isOld && m.supersededText) {
-        const sup = document.createElement('span');
-        sup.textContent = '现在是：' + m.supersededText;
+        const sup = panelElement('span', undefined, '现在是：' + m.supersededText);
         sub.appendChild(sup);
       }
       main.appendChild(sub);
 
       // Related memories expandable
-      const relWrap = document.createElement('div');
-      relWrap.className = 'pw-related';
+      const relWrap = panelElement('div', 'pw-related');
       const relBtn = document.createElement('button');
       relBtn.type = 'button';
       relBtn.className = 'pw-link';
       relBtn.style.paddingLeft = '0';
       relBtn.textContent = '看看相关记忆';
-      const relBody = document.createElement('div');
-      relBody.className = 'hidden';
+      const relBody = panelElement('div', 'hidden');
       let relatedSequence = 0;
       let retryRelated = false;
       relBtn.addEventListener('click', async () => {
@@ -6187,8 +6281,7 @@
           ta.rows = 3;
           ta.style.cssText = 'width:100%;box-sizing:border-box;';
           ta.value = m.displayText || m.content || '';
-          const ctrl = document.createElement('div');
-          ctrl.className = 'row';
+          const ctrl = panelElement('div', 'row');
           ctrl.style.cssText = 'margin-top:6px;gap:6px;flex-wrap:wrap;';
           const tierSel = document.createElement('select');
           tierSel.style.width = 'auto';
@@ -6222,7 +6315,8 @@
             sv.disabled = cn.disabled = ta.disabled = tierSel.disabled = true;
             let stage = 'content';
             try {
-              if (nextContent !== textDiv.textContent.trim()) {
+              const originalContent = (m.displayText || m.content || textDiv.textContent || '').trim();
+              if (nextContent !== originalContent) {
                 await callTool('qq_memory_update', { id: m.id, content: nextContent });
                 m.displayText = textDiv.textContent = nextContent;
               }
@@ -6281,140 +6375,6 @@
       </article>`).join('');
     }
 
-    function renderPwChats() {
-      const grid = $('pwChatsGrid');
-      if (!grid) return;
-      const list = Array.isArray(state?.impressions) ? state.impressions : [];
-      if (!list.length) {
-        grid.innerHTML = '<div class="card" style="grid-column:1/-1;"><div class="pw-empty">还没有群印象，在群里待一阵子就会慢慢形成。</div></div>';
-        return;
-      }
-      const gMap = pwGroupNameMap();
-      grid.innerHTML = '';
-      for (const chat of list) {
-        const ck = String(chat.chat_key || '');
-        const isGrp = ck.startsWith('group:');
-        const id = isGrp ? ck.slice(6) : ck.replace(/^private:/, '');
-        const title = isGrp ? (gMap[id] || `群 ${id}`) : `私聊 ${id}`;
-        const card = document.createElement('div');
-        card.className = 'pw-group-card';
-
-        const top = document.createElement('div');
-        top.className = 'top';
-        top.appendChild(isGrp ? createGroupAvatarEl(id, title) : createAvatarEl(id, title));
-        const nm = document.createElement('div');
-        nm.className = 'name';
-        nm.textContent = title;
-        top.appendChild(nm);
-        card.appendChild(top);
-
-        const vibe = document.createElement('div');
-        vibe.className = 'vibe' + (!chat.vibe ? ' empty' : '');
-        vibe.textContent = chat.vibe || '还说不上来是什么气氛';
-        card.appendChild(vibe);
-
-        const topics = String(chat.topics || '').split(/[、，,；;\s]+/).filter(Boolean);
-        if (topics.length) {
-          const chips = document.createElement('div');
-          chips.className = 'chips';
-          for (const t of topics.slice(0, 8)) {
-            const c = document.createElement('span');
-            c.className = 'chip';
-            c.textContent = t;
-            chips.appendChild(c);
-          }
-          card.appendChild(chips);
-        }
-        if (chat.impression) {
-          const note = document.createElement('div');
-          note.className = 'note';
-          note.textContent = chat.impression;
-          card.appendChild(note);
-        }
-        if (chat.short_term) {
-          const st = document.createElement('div');
-          st.className = 'note';
-          st.textContent = '近期：' + chat.short_term;
-          card.appendChild(st);
-        }
-
-        const foot = document.createElement('div');
-        foot.className = 'foot';
-        const dt = document.createElement('span');
-        dt.textContent = (fmtTime(chat.updated_at) || '刚刚') + ' 更新';
-        const btns = document.createElement('span');
-        const edBtn = document.createElement('button');
-        edBtn.type = 'button';
-        edBtn.className = 'pw-link';
-        edBtn.textContent = '编辑';
-        edBtn.addEventListener('click', () => {
-          card.innerHTML = '';
-          const form = document.createElement('div');
-          form.className = 'pw-form';
-          const vibeIn = document.createElement('textarea'); vibeIn.rows = 2; vibeIn.value = chat.vibe || '';
-          const topicIn = document.createElement('textarea'); topicIn.rows = 2; topicIn.value = chat.topics || '';
-          const impIn = document.createElement('textarea'); impIn.rows = 2; impIn.value = chat.impression || '';
-          const stIn = document.createElement('textarea'); stIn.rows = 2; stIn.value = chat.short_term || '';
-          for (const [label, el] of [['气氛', vibeIn], ['常聊什么', topicIn], ['印象', impIn], ['近期印象', stIn]]) {
-            const lbl = document.createElement('label');
-            lbl.className = 'full';
-            lbl.textContent = label;
-            lbl.appendChild(el);
-            form.appendChild(lbl);
-          }
-          const tEl = document.createElement('div');
-          tEl.className = 'name';
-          tEl.textContent = title;
-          card.appendChild(tEl);
-          card.appendChild(form);
-          const acts = document.createElement('div');
-          acts.className = 'row';
-          acts.style.gap = '6px';
-          const sv = document.createElement('button');
-          sv.type = 'button';
-          sv.className = 'btn primary sm';
-          sv.textContent = '保存';
-          sv.addEventListener('click', async () => {
-            const r = await callTool('qq_memory_impression_save', {
-              chatKey: ck,
-              vibe: vibeIn.value.trim(),
-              topics: topicIn.value.trim(),
-              impression: impIn.value.trim(),
-              shortTerm: stIn.value.trim(),
-              overwrite: true,
-            });
-            toast(r?.ok ? '群印象已保存' : '保存失败', !r?.ok);
-            await refreshStatus();
-            renderPwChats();
-          });
-          const cn = document.createElement('button');
-          cn.type = 'button';
-          cn.className = 'btn sm';
-          cn.textContent = '取消';
-          cn.addEventListener('click', () => renderPwChats());
-          acts.appendChild(sv);
-          acts.appendChild(cn);
-          card.appendChild(acts);
-        });
-        const clBtn = document.createElement('button');
-        clBtn.type = 'button';
-        clBtn.className = 'pw-link danger';
-        clBtn.textContent = '清空';
-        clBtn.addEventListener('click', async () => {
-          if (!confirm(`清空「${title}」的印象？`)) return;
-          const r = await callTool('qq_memory_impression_delete', { chatKey: ck });
-          toast(r?.ok ? '已清空印象' : '操作失败', !r?.ok);
-          await refreshStatus();
-          renderPwChats();
-        });
-        btns.appendChild(edBtn);
-        btns.appendChild(clBtn);
-        foot.appendChild(dt);
-        foot.appendChild(btns);
-        card.appendChild(foot);
-        grid.appendChild(card);
-      }
-    }
     // Other detail actions can rebuild the entire panel. Keep the source draft until the user finishes it.
     $('pwDetail').addEventListener('click', event => {
       const editor = $('pwDetail').querySelector('.wiki-editor');

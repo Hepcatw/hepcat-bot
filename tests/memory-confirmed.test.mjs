@@ -75,18 +75,24 @@ test("memory review regression cases in an isolated account",async t=>{
     for(const query of ["把照片发过去","文件传过去了吗","要走过去吗"])assert.equal(pastWindow(query,now),null,query);
     assert.ok(pastWindow("过去住在哪里？",now));
     assert.ok(pastWindow("以前发过去的照片",now));
-    assert.equal(recallPlan({query:"小明买了几杯奶茶"}).isQuestion,false);
-    assert.equal(recallPlan({query:"小明买了几杯奶茶？"}).isQuestion,true);
+    // Punctuation is preserved in the query. The lexical plan no longer
+    // guesses sentence intent from punctuation before reranking.
+    const statement=recallPlan({query:"小明买了几杯奶茶"});
+    const question=recallPlan({query:"小明买了几杯奶茶？"});
+    assert.equal(statement.query,"小明买了几杯奶茶");
+    assert.equal(question.query,"小明买了几杯奶茶？");
+    assert.ok(statement.terms.length>0);
+    assert.deepEqual(question.terms,statement.terms);
   });
 
   await t.test("a history question can return several versions of one attribute, present tense returns only the latest",async()=>{
     // Imported rows can contain independent old statements for the same
     // attribute. Ordinary live corrections intentionally replace a single row.
     const uid="10000415",name="林舟",day=86400000;
-    const insert=db.prepare("INSERT INTO memories (scope,about_qq,about_name,subject,content,created_at,last_accessed_at,said_at,tier,status) VALUES (?,?,?,?,?,?,?,?,0,'fact')");
+    const insert=db.prepare("INSERT INTO memories (bot_id,scope,about_qq,about_name,subject,content,created_at,last_accessed_at,said_at,tier,status) VALUES (?,?,?,?,?,?,?,?,?,0,'fact')");
     const place=(scope,city,age)=>{
       const at=Date.now()-age*day;
-      return Number(insert.run(scope,uid,name,name,name+"住在"+city,at,at,at).lastInsertRowid);
+      return Number(insert.run(bot,scope,uid,name,name,name+"住在"+city,at,at,at).lastInsertRowid);
     };
     const latest=place(room,"青岛",2), old=place(room,"临安",9), earlier=place(room,"南昌",18);
     place(other,"西宁",1);

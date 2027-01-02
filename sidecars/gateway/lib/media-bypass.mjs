@@ -14,16 +14,37 @@ import fs from "node:fs";
 const VIDEO_BYPASS_MIN_BYTES = 1500 * 1024;
 const AUDIO_BYPASS_MIN_BYTES = 2000 * 1024;
 const MULTI_IMAGE_BYPASS_MIN_COUNT = 6;
+const SINGLE_IMAGE_BYPASS_MIN_BYTES = 4 * 1024 * 1024;
+
+function fileBytesOf(entry) {
+  if (!entry) return 0;
+  if (typeof entry === "object" && Number.isFinite(Number(entry.sizeBytes)) && Number(entry.sizeBytes) > 0) {
+    return Number(entry.sizeBytes);
+  }
+  const p = typeof entry === "string" ? entry : entry.path;
+  if (!p) return 0;
+  try {
+    const st = fs.statSync(p);
+    if (st.isFile()) return st.size;
+  } catch {}
+  return 0;
+}
 
 function sumFileBytes(paths = []) {
   let total = 0;
   for (const p of paths || []) {
-    try {
-      const st = fs.statSync(p);
-      if (st.isFile()) total += st.size;
-    } catch {}
+    total += fileBytesOf(p);
   }
   return total;
+}
+
+function maxFileBytes(paths = []) {
+  let max = 0;
+  for (const p of paths || []) {
+    const sz = fileBytesOf(p);
+    if (sz > max) max = sz;
+  }
+  return max;
 }
 
 export function shouldUseMediaBypass({
@@ -40,8 +61,10 @@ export function shouldUseMediaBypass({
   if (Array.isArray(audioPaths) && audioPaths.length > 0) {
     if (sumFileBytes(audioPaths) >= AUDIO_BYPASS_MIN_BYTES) return true;
   }
-  if (Array.isArray(imagePaths) && imagePaths.length >= MULTI_IMAGE_BYPASS_MIN_COUNT) {
-    return true;
+  if (Array.isArray(imagePaths) && imagePaths.length > 0) {
+    if (imagePaths.length >= MULTI_IMAGE_BYPASS_MIN_COUNT || maxFileBytes(imagePaths) > SINGLE_IMAGE_BYPASS_MIN_BYTES) {
+      return true;
+    }
   }
   return false;
 }
@@ -71,8 +94,10 @@ export async function summarizeMediaInEphemeralSession({
   imagePaths = [],
   userHint = "",
   recordTokenUsage = null,
+  botId = undefined,
   chatKey = "global",
   isAborted = null,
+  onSession = null,
   log = () => {},
 } = {}) {
   if (!acp) return { ok: false, reason: "no_acp" };
@@ -80,15 +105,26 @@ export async function summarizeMediaInEphemeralSession({
   const startedAt = Date.now();
   const promptText = buildMediaBypassPrompt(userHint);
   try {
-    const reply = await runBackgroundPrompt(acp, sid => acp.prompt(sid, promptText, {
-      timeoutMs: 90000,
-      model,
-      isBackground: true,
-      isAborted,
-      images: imagePaths,
-      videos: videoPaths,
-      audios: audioPaths,
-    }), {
+    const reply = await runBackgroundPrompt(acp, async (sid) => {
+      if (typeof onSession === "function") {
+        try { onSession(sid, acp); } catch {}
+      }
+      try {
+        return await acp.prompt(sid, promptText, {
+          timeoutMs: 90000,
+          model,
+          isBackground: true,
+          isAborted,
+          images: imagePaths,
+          videos: videoPaths,
+          audios: audioPaths,
+        });
+      } finally {
+        if (typeof onSession === "function") {
+          try { onSession(null, acp); } catch {}
+        }
+      }
+    }, {
       skipBusy:true, isAborted, cleanupOldConversation,
       sessionOptions:{cwd,mcpServers:[],model,isBackground:true},
     });
@@ -98,6 +134,7 @@ export async function summarizeMediaInEphemeralSession({
       if (u && u.totalTokens > 0) {
         recordTokenUsage({
           chatKey,
+          ...(botId !== undefined ? { botId } : {}),
           model: reply?.effectiveModel || (reply?.modelSwitchFailed ? "unknown" : model),
           backend: "acp",
           source: "media_bypass",
@@ -130,14 +167,14 @@ export async function summarizeMediaInEphemeralSession({
   }
 }
 
-export function formatMediaBypassBlock(summary, mediaPaths = [], { isOwnerPrivate = false } = {}) {
+export function formatMediaBypassBlock(summary, mediaPaths = [], { allowReadFile = false, needHeavyOwnerAgent = false } = {}) {
   const clean = String(summary || "").trim();
   if (!clean) return "";
   const lines = [
     "[MEDIA_SUMMARY 独立视觉/听觉会话已完整解析原始媒体，请直接基于此回复]",
     clean,
   ];
-  if (isOwnerPrivate && Array.isArray(mediaPaths) && mediaPaths.length > 0) {
+  if ((allowReadFile || needHeavyOwnerAgent) && Array.isArray(mediaPaths) && mediaPaths.length > 0) {
     lines.push(`原文件本地路径（保留24h，仅当需二次核对极细微画面时才 read_file）：${mediaPaths.join(", ")}`);
   }
   return lines.join("\n");

@@ -13,14 +13,18 @@ import {
 import { truncateText as safeTruncate } from "../../../shared/md-to-plain.mjs";
 import {
   clearTokenUsage,
+  getActiveBotId,
   getChatSession,
+  getDb,
   getLastChatContextTokens,
   getLastTokenUsage,
   getTokenUsageStats,
   getUserProfile,
+  isNoMemoryUser,
   listMemories,
 } from "../../../shared/memory.mjs";
-import { getMsg } from "../../../shared/onebot.mjs";
+import { memoryScopeAllowed } from "../../../shared/memory-access.mjs";
+import { buildMessageSegments, getMsg, sendPrivateMsg } from "../../../shared/onebot.mjs";
 import { getPersona } from "../../../shared/personas.mjs";
 import {
   blockUser,
@@ -42,6 +46,7 @@ export function createOwnerSlashCommandHandler(ctx) {
     getSelfId,
     getOwnerAcpClient,
     getChatAcpClient,
+    getBgAcpClient,
     resolveAgyBinary,
     resolveStealImageSource,
     replyCommandOutput,
@@ -50,6 +55,7 @@ export function createOwnerSlashCommandHandler(ctx) {
     isGroupMuted,
     listActiveMutedGroups,
     abortChatInFlight,
+    cancelActiveChatTurn,
     resetChatSession,
     applyTierToModelId,
     resolveChatModelId,
@@ -106,7 +112,7 @@ export function createOwnerSlashCommandHandler(ctx) {
     let trimmed = String(text || "")
       .replace(/\[(?:图片|商城表情|表情)(?::[^\]]+)?\]/g, "");
     if (selfIdStr) {
-      trimmed = trimmed.replace(new RegExp(`@${selfIdStr}\\s*`, "g"), "");
+      trimmed = trimmed.replace(new RegExp(`@${selfIdStr}(?!\\d)\\s*`, "g"), "");
     }
     trimmed = trimmed.trim();
     if (!trimmed.startsWith("/")) return false;
@@ -297,7 +303,6 @@ export function createOwnerSlashCommandHandler(ctx) {
       const hadPrivBuffered = Boolean(!isGroup && privateBuffers?.has?.(targetKey));
       const wasRunning = Boolean(runningInfo || chatQueues.has(targetKey) || hadPrivBuffered);
       abortChatInFlight(targetKey);
-      activeChatRuns.delete(targetKey);
       if (isGroup) {
         const gid = String(evt.group_id);
         discardGroup(gid);
@@ -314,6 +319,12 @@ export function createOwnerSlashCommandHandler(ctx) {
       for (const cid of cancelIds) {
         getOwnerAcpClient()?.cancelTurn?.(cid);
         getChatAcpClient()?.cancelTurn?.(cid);
+      }
+      if (runningInfo?.bgCancel) {
+        try { runningInfo.bgCancel(); } catch {}
+      } else if (runningInfo?.bgConvId) {
+        runningInfo.bgClient?.cancelTurn?.(runningInfo.bgConvId);
+        getBgAcpClient?.()?.cancelTurn?.(runningInfo.bgConvId);
       }
       await replyCommandOutput(
         evt,
@@ -357,6 +368,8 @@ export function createOwnerSlashCommandHandler(ctx) {
       const until = Date.now() + mins * 60_000;
       groupMutedUntil.set(gid, until);
       discardGroup(gid);
+      cancelActiveChatTurn?.(`group:${gid}`, "mute");
+      abortChatInFlight?.(`group:${gid}`);
       groupFollowUpState.delete(gid);
       groupChimeInState.delete(gid);
       await replyCommandOutput(
@@ -465,7 +478,20 @@ export function createOwnerSlashCommandHandler(ctx) {
 
     // 4) /档案 — User profile viewer & cleaner
     if (cmd === "/档案" || cmd === "/profile" || cmd === "/profiles") {
-      await replyCommandOutput(evt, safeTruncate(formatProfileReport(arg), 2800));
+      const reportText = safeTruncate(formatProfileReport(arg), 2800);
+      if (evt.message_type === "group") {
+        const ownerId = String(cfg.ownerQQ || evt.user_id || "").trim();
+        if (ownerId && typeof sendPrivateMsg === "function" && typeof buildMessageSegments === "function") {
+          try {
+            await sendPrivateMsg(resolveOneBotConnection(cfg), ownerId, buildMessageSegments({ text: reportText }));
+            await replyCommandOutput(evt, "已私聊发你，避免在群里泄露跨群/私聊档案。");
+            return true;
+          } catch {}
+        }
+        await replyCommandOutput(evt, "为避免在群里泄露跨群/私聊档案，请私聊发送 /档案 查看。");
+        return true;
+      }
+      await replyCommandOutput(evt, reportText);
       return true;
     }
 
@@ -585,6 +611,12 @@ export function createOwnerSlashCommandHandler(ctx) {
     if (cmd === "/pause" || cmd === "/silent") {
       saveConfig({ ...cfg, paused: true });
       onPause?.();
+      if (activeChatRuns) {
+        for (const runKey of [...activeChatRuns.keys()]) {
+          cancelActiveChatTurn?.(runKey, "pause");
+          abortChatInFlight?.(runKey);
+        }
+      }
       for (const gid of new Set([...groupTimers.keys(), ...groupBuffers.keys()])) discardGroup(gid);
       for (const timer of privateTimers.values()) clearTimeout(timer);
       privateTimers.clear();
@@ -600,12 +632,19 @@ export function createOwnerSlashCommandHandler(ctx) {
       return true;
     }
     if (cmd === "/dryrun") {
-      const next = arg === "off" || arg === "false" ? false : true;
+      const lowArg = arg.trim().toLowerCase();
+      const next = ["off", "false", "0", "关", "关闭"].includes(lowArg) ? false : true;
       saveConfig({ ...cfg, dryRun: next });
       await replyCommandOutput(evt, `试运行模式已${next ? "开启" : "关闭"}。`);
       return true;
     }
-    if (cmd === "/persona" && arg) {
+    if (cmd === "/persona") {
+      if (!arg) {
+        const cur = getPersona(cfg.activePersona || "default");
+        const curLabel = cur ? `${cur.name} (${cur.id})` : (cfg.activePersona || "default");
+        await replyCommandOutput(evt, `当前人设卡: ${curLabel}\n用法：/persona <人设ID>`);
+        return true;
+      }
       const p = getPersona(arg);
       if (!p) {
         await replyCommandOutput(evt, `未找到人设卡: ${arg}`);
@@ -867,9 +906,38 @@ export function createOwnerSlashCommandHandler(ctx) {
       const pageSize = 15;
       const page = Math.max(1, parseInt(arg || "1", 10) || 1);
       const offset = (page - 1) * pageSize;
-      const { total, memories } = listMemories({ limit: pageSize, offset });
+      const isGroupMemoryView = evt.message_type === "group" && Boolean(evt.group_id);
+      let total = 0;
+      let memories = [];
+      if (isGroupMemoryView) {
+        const groupScope = `group:${evt.group_id}`;
+        if (typeof memoryScopeAllowed === "function" && !memoryScopeAllowed(groupScope)) {
+          await replyCommandOutput(evt, "当前群已暂停或未开启记忆访问，无法在群里展示记忆（可在私聊发 /记忆 查看）。");
+          return true;
+        }
+        const db = typeof getDb === "function" ? getDb() : null;
+        const bot = typeof getActiveBotId === "function" ? getActiveBotId(db) : String(cfg.botQQ || "");
+        if (db && bot) {
+          const totalRow = db.prepare(
+            "SELECT COUNT(*) AS cnt FROM accessible_facts WHERE bot_id = ? AND scope = ? AND obsolete = 0",
+          ).get(bot, groupScope);
+          const rows = db.prepare(
+            "SELECT id, scope, subject, about_qq, about_name, speaker_qq, content, tier FROM accessible_facts WHERE bot_id = ? AND scope = ? AND obsolete = 0 ORDER BY id DESC LIMIT ? OFFSET ?",
+          ).all(bot, groupScope, pageSize, offset);
+          const noMem = (uid) => Boolean(uid && typeof isNoMemoryUser === "function" && isNoMemoryUser(uid));
+          total = Number(totalRow?.cnt || 0);
+          memories = rows.filter((m) => !noMem(m.about_qq) && !noMem(m.speaker_qq));
+        } else {
+          const listed = listMemories({ scope: groupScope, limit: pageSize, offset });
+          const noMem = (uid) => Boolean(uid && typeof isNoMemoryUser === "function" && isNoMemoryUser(uid));
+          total = listed.total;
+          memories = listed.memories.filter((m) => !noMem(m.about_qq) && !noMem(m.speaker_qq));
+        }
+      } else {
+        ({ total, memories } = listMemories({ limit: pageSize, offset }));
+      }
       if (total === 0) {
-        await replyCommandOutput(evt, "当前还没有保存任何记忆。");
+        await replyCommandOutput(evt, isGroupMemoryView ? "本群当前还没有可展示的记忆。" : "当前还没有保存任何记忆。");
         return true;
       }
       const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -1084,10 +1152,10 @@ export function createOwnerSlashCommandHandler(ctx) {
           const summary = [...byChat.entries()]
             .map(([k, v]) => `· ${k}: 扫${v.processed}条(${v.batches}批) → 新增${v.saved}/更新${v.updated}/淘汰${v.superseded}记忆 · 画像${v.profiles}个`)
             .join("\n");
-          await replyCommandOutput(evt, `✅ 全服记忆整理完成：\n${summary}`);
+          await replyCommandOutput(evt, safeTruncate(`✅ 全服记忆整理完成：\n${summary}`, 2800));
         })
         .catch(async (err) => {
-          await replyCommandOutput(evt, `记忆整理失败：${err?.message || err}`).catch(() => {});
+          await replyCommandOutput(evt, safeTruncate(`记忆整理失败：${err?.message || err}`, 1000)).catch(() => {});
         });
       return true;
     }

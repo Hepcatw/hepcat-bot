@@ -90,8 +90,12 @@ test("quota, completion and interrupted weekly work cannot migrate between accou
     assert.deepEqual(starts,[A,B]);
     assert.deepEqual(errors,[]);
   });
-  for(let i=0;i<24;i++) assert.ok(mem.saveMemory({scope:scopes[i%2],subject:"远山",source:"rotation",tier:2,
-    aboutQQ:peer,speakerQQ:peer,content:"周审合成记录第"+i+"项"}).id);
+  for (const account of [A, B]) {
+    select(account);
+    for (let i=0;i<24;i++) assert.ok(mem.saveMemory({scope:scopes[i%2],subject:"远山",source:"rotation",tier:2,
+      aboutQQ:peer,speakerQQ:peer,content:"周审合成记录第"+i+"项"}).id);
+  }
+  select(A);
   await t.test("legacy checkpoints resume only for their recorded owner, even when reset labels collide",async()=>{
     onPrompt=()=>calls.length===2 || calls.length===4 ? fail : success;
     assert.equal((await run("same-label")).reason,"model_unavailable");

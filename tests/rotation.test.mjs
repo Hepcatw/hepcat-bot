@@ -6,7 +6,7 @@ import {fixture, isolate, root, config, bot, peer} from "./support/sandbox.mjs";
 const gpt = config.agentBackend === "openai";
 const model = gpt ? "gpt-6.3-astra" : "gemini-4-neon-low";
 const options = {dryRun:false,ownerQQ:"99999999",openaiModel:model,openaiWebSearchEnabled:true,
-  memoryDistillEnabled:true,memoryGroupImpressionEnabled:false,episodicMemoryEnabled:true,workingMemoryTurns:10};
+  memoryDistillEnabled:true,memoryOnDemandTools:false,memoryGroupImpressionEnabled:false,episodicMemoryEnabled:true,workingMemoryTurns:10};
 
 for (const job of ["rotate","rotate-error"]) test("gateway rotates after exactly one silent old-session memory pass: "+job, t => {
   const {env} = fixture(t,options);
@@ -45,7 +45,7 @@ for (const job of ["rotate","rotate-error"]) test("gateway rotates after exactly
   if (job==="rotate") {
     assert.equal(facts.length,1);
     assert.equal(facts[0].source,"rotation");
-    assert.match(next.text,/\[MEMORIES\].*小林吃火锅从来不放香菜/);
+    assert.match(next.text,/\[MEMORIES\] 小林\(10000009\)：TA吃火锅从来不放香菜/);
     assert.equal(data.through,0);
     assert.deepEqual(data.accounted,["601"]);
   } else {

@@ -1,7 +1,7 @@
 import { bot, peer } from "./sandbox.mjs";
 
-export async function makeBridge() {
-  const {createContextPromptBuilder} = await import("../../sidecars/gateway/lib/context-prompt.mjs");
+export async function makeBridge(module) {
+  const {createContextPromptBuilder} = module ?? await import("../../sidecars/gateway/lib/context-prompt.mjs");
   const ctx = createContextPromptBuilder({
     getSelfId:()=>bot, isAcpBackend:()=>true, resolveContextBudgets:cfg=>cfg,
     convSeenLogIds:new Map(),convSeenMemIds:new Map(),convSeenProfiles:new Map(),convSeenExtras:new Map(),

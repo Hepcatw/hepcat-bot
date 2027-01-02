@@ -22,11 +22,25 @@ from typing import Any, Dict, List, Optional
 
 import requests
 
-DATA_DIR = Path("/root/.hepcat-bot/bili")
+def _resolve_data_dir() -> Path:
+    from_env = os.environ.get("HEPCAT_BILI_DIR", "").strip()
+    if from_env:
+        return Path(from_env)
+    legacy = Path("/root/.hepcat-bot/bili")
+    if os.name != "nt" and (legacy.exists() or (Path("/root").exists() and os.access("/root", os.W_OK))):
+        return legacy
+    return Path.home() / ".hepcat-bot" / "bili"
+
+
+DATA_DIR = _resolve_data_dir()
 COOKIE_FILE = DATA_DIR / "cookies.json"
 BILIUP_COOKIE_FILE = DATA_DIR / "biliup-cookies.json"
 PENDING_QR_FILE = DATA_DIR / "pending_qr.json"
-QR_DEFAULT_OUT = Path("/mnt/android-tmp/bili-qr.png")
+QR_DEFAULT_OUT = (
+    Path("/mnt/android-tmp/bili-qr.png")
+    if Path("/mnt/android-tmp").is_dir()
+    else Path(tempfile.gettempdir()) / "bili-qr.png"
+)
 KEEP_COOKIE_KEYS = (
     "SESSDATA",
     "bili_jct",
@@ -279,8 +293,8 @@ def generate_qr_png(url: str, out_path: Path) -> os.stat_result:
         except ImportError:
             if not shutil.which("qrencode"):
                 raise RuntimeError("需要本地二维码组件 segno、qrcode 或 qrencode") from None
-            image.write(subprocess.run(["qrencode", "-o", "-", "-s", "8"],
-                                       input=url.encode("utf-8"), stdout=subprocess.PIPE, check=True).stdout)
+            image.write(subprocess.run(["qrencode", "-o", "-", "-s", "8", "--"],
+                                       input=url.encode("utf-8"), stdout=subprocess.PIPE, check=True, timeout=15).stdout)
     return _write_private(out_path, image.getvalue())
 
 
@@ -331,13 +345,22 @@ def _poll_once(qr_key: str) -> Dict[str, Any]:
     r.raise_for_status()
     data = check_bili_resp(r.json(), "轮询扫码状态")
     code = data.get("code")
-    if code in (0, 86038):
-        extra = fetch_buvid(s) if code == 0 else {}
+    if code == 0:
+        extra = fetch_buvid(s)
+        cookies = filter_cookies({c.name: c.value for c in s.cookies})
+        with _qr_guard():
+            if cookies.get("SESSDATA"):
+                # Save redeemed credentials BEFORE cleaning up pending_qr.json so a missing/replaced QR file never throws away login.
+                _save_login_cookies(s, data.get("refresh_token", ""), extra)
+                _finish_qr_locked(qr_key)
+            else:
+                if not _finish_qr_locked(qr_key):
+                    raise RuntimeError("登录二维码已经被替换或取消")
+                raise RuntimeError("登录成功但未返回有效 SESSDATA")
+    elif code == 86038:
         with _qr_guard():
             if not _finish_qr_locked(qr_key):
                 raise RuntimeError("登录二维码已经被替换或取消")
-            if code == 0:
-                _save_login_cookies(s, data.get("refresh_token", ""), extra)
     return data
 
 
@@ -353,11 +376,20 @@ def cmd_login_start(args: argparse.Namespace) -> None:
 
 
 def cmd_login_poll(args: argparse.Namespace) -> None:
-    if not PENDING_QR_FILE.exists():
-        print("ERROR: 没有待确认的二维码，请先运行 `bilictl login-start`。", file=sys.stderr)
+    with _qr_guard():
+        if not PENDING_QR_FILE.exists():
+            print("ERROR: 没有待确认的二维码，请先运行 `bilictl login-start`。", file=sys.stderr)
+            sys.exit(1)
+        try:
+            pending = json.loads(PENDING_QR_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            print("ERROR: 待确认二维码状态文件损坏，请重新运行 `bilictl login-start`。", file=sys.stderr)
+            sys.exit(1)
+        qr_key = pending.get("qrcode_key") if isinstance(pending, dict) else None
+    if not qr_key:
+        print("ERROR: 待确认二维码缺少 qrcode_key，请重新运行 `bilictl login-start`。", file=sys.stderr)
         sys.exit(1)
-    pending = json.loads(PENDING_QR_FILE.read_text(encoding="utf-8"))
-    data = _poll_once(pending["qrcode_key"])
+    data = _poll_once(qr_key)
     code = data.get("code")
     if code == 0:
         print("LOGIN_OK: 登录成功，凭据已保存至", COOKIE_FILE)
@@ -562,7 +594,6 @@ def cmd_video_upload(args: argparse.Namespace) -> None:
         "-u",
         str(BILIUP_COOKIE_FILE),
         "upload",
-        args.video,
         "--submit",
         "web",
         "--title",
@@ -576,8 +607,9 @@ def cmd_video_upload(args: argparse.Namespace) -> None:
         cmd.extend(["--tag", args.tags])
     if args.cover:
         cmd.extend(["--cover", args.cover])
+    cmd.extend(["--", args.video])
     print("RUNNING:", " ".join(cmd), flush=True)
-    proc = subprocess.run(cmd)
+    proc = subprocess.run(cmd, timeout=3600)
     sys.exit(proc.returncode)
 
 

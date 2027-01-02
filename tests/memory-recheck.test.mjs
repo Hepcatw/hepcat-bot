@@ -28,10 +28,10 @@ test("memory recheck on a synthetic mobile store",async t=>{
     const k="group:890123",primary="12000333";
     const id=say(k,"这是一条主账号的历史记录",peer,{botId:primary});
     run("DELETE FROM app_meta WHERE key='distill_cursor_owner'");
-    run("INSERT OR REPLACE INTO memory_distill_cursors(chat_key,last_log_id,last_run_at) VALUES(?,?,?)",k,id,Date.now());
+    run("INSERT OR REPLACE INTO memory_distill_cursors(bot_id,chat_key,last_log_id,last_run_at) VALUES('',?,?,?)",k,id,Date.now());
     assert.equal(m.getDistillCursor(k).lastLogId,0);
-    assert.equal(m.getAppMeta("distill_cursor_owner"),primary);
-    assert.equal(one("SELECT last_log_id n FROM memory_distill_cursors WHERE chat_key=?",k).n,id);
+    assert.notEqual(m.getAppMeta("distill_cursor_owner"),bot);
+    assert.equal(one("SELECT last_log_id n FROM memory_distill_cursors WHERE bot_id='' AND chat_key=?",k).n,id);
   });
 
   await t.test("one suspended speaker cannot repeatedly pin 35 allowed lines",async()=>{

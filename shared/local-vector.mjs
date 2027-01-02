@@ -6,7 +6,7 @@ import http from "node:http";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { botTempDir } from "./config.mjs";
+import { botTempDir, loadConfig } from "./config.mjs";
 import { resolveLocalModelMeta, loadEmbeddingModel, validEmbeddingDim, validEmbeddingKey } from "./model-paths.mjs";
 
 const require = createRequire(import.meta.url);
@@ -172,7 +172,12 @@ function unavailable(reason, pending = false) {
     modelDir:"", modelName:"", modelKey:"", dim:0 };
 }
 
+function isEmbeddingDisabledByConfig() {
+  try { return loadConfig()?.memoryEmbeddingSyncEnabled === false; } catch { return false; }
+}
+
 export function getLocalVectorStatus() {
+  if (isEmbeddingDisabledByConfig()) return unavailable("embedding disabled by config");
   if (Date.now() < retryAfter) return unavailable(localError || "ML temporarily unavailable");
   if (USE_SHARED_DAEMON) {
     const h = freshHealth();
@@ -238,7 +243,21 @@ function decodeVector(encoded, dim, key) {
 async function embedOnDaemon(batch, kind) {
   if (!existsSync(SHARED_ML_SOCK) && !await ensureSharedMlDaemon()) throw Error("ML unavailable");
   const payload = batch.length === 1 ? { text:batch[0].text } : { texts:batch.map(item => item.text) };
-  const reply = await requestSharedMlDaemon("/embed", { ...payload, kind, includeHealth:true }, 5000);
+  let reply;
+  try {
+    reply = await requestSharedMlDaemon("/embed", { ...payload, kind, includeHealth:true }, 5200);
+  } catch (err) {
+    if (["ENOENT", "ECONNREFUSED"].includes(err?.code)) {
+      cacheDaemonHealth(null, err.code);
+      if (await ensureSharedMlDaemon()) {
+        reply = await requestSharedMlDaemon("/embed", { ...payload, kind, includeHealth:true }, 5200);
+      } else {
+        throw err;
+      }
+    } else {
+      throw err;
+    }
+  }
   const { dim, model, modelKey:key = "", health:h } = reply;
   const vectors = batch.length === 1 ? [reply.vectorB64] : reply.vectors;
   if (!validEmbeddingDim(dim) || !Array.isArray(vectors) || vectors.length !== batch.length
@@ -289,15 +308,23 @@ async function drain() {
         }
         batch.forEach((item, i) => item.resolve(vectors[i]));
       } catch (err) {
-        retryAfter = Math.max(retryAfter, Date.now() + 2000);
-        if (USE_SHARED_DAEMON) cacheDaemonHealth(null, err.code || "failed");
-        for (const item of [...batch, ...pending.splice(0)]) item.resolve(null);
+        const daemonUnavailable = !USE_SHARED_DAEMON
+          || err?.message === "ML unavailable"
+          || ["ENOENT", "ECONNREFUSED", "ETIMEDOUT"].includes(err?.code);
+        if (USE_SHARED_DAEMON) cacheDaemonHealth(null, err?.code || "failed");
+        if (daemonUnavailable) {
+          retryAfter = Math.max(retryAfter, Date.now() + 2000);
+          for (const item of [...batch, ...pending.splice(0)]) item.resolve(null);
+        } else {
+          for (const item of batch) item.resolve(null);
+        }
       }
     }
   } finally { draining = false; }
 }
 
 export async function embedLocalText(text, { kind = "passage" } = {}) {
+  if (isEmbeddingDisabledByConfig()) return null;
   const clean = String(text || "").trim().slice(0, 4096);
   if (!clean || Date.now() < retryAfter) return null;
   if (pending.length >= MAX_PENDING) {

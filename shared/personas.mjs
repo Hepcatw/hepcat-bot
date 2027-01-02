@@ -1,13 +1,14 @@
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { getDataDir } from "./config.mjs";
+import { dataDirPath } from "./config.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUILTIN_PERSONAS_DIR = path.resolve(__dirname, "..", "personas");
 
 export function getUserPersonasDir() {
-  const dir = path.join(getDataDir(), "personas");
+  const dir = path.join(dataDirPath(), "personas");
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -30,75 +31,73 @@ export function parsePersonaMarkdown(rawText, fallbackId = "default") {
   const fmMatch = text.match(/^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/);
   if (fmMatch) {
     const fm = fmMatch[1];
-    body = fmMatch[2].trim();
-    const nameMatch = fm.match(/^name:\s*(.+)$/m);
-    if (nameMatch) name = nameMatch[1].trim().replace(/^['"]|['"]$/g, "");
-    const tagsMatch = fm.match(/^tags:\s*\[([^\]]*)\]/m);
-    if (tagsMatch) {
-      tags = tagsMatch[1]
-        .split(",")
-        .map((t) => t.trim().replace(/^['"]|['"]$/g, ""))
-        .filter(Boolean);
+    const fmLines = fm.split("\n").map((l) => l.trim()).filter(Boolean);
+    if (fmLines.length > 0 && fmLines.every((l) => /^[a-zA-Z0-9_-]+\s*:/.test(l))) {
+      body = fmMatch[2].trim();
+      const nameMatch = fm.match(/^name:\s*(.+)$/m);
+      if (nameMatch) name = nameMatch[1].trim().replace(/^['"]|['"]$/g, "");
+      const tagsMatch = fm.match(/^tags:\s*\[([^\]]*)\]/m);
+      if (tagsMatch) {
+        tags = tagsMatch[1]
+          .split(",")
+          .map((t) => t.trim().replace(/^['"]|['"]$/g, ""))
+          .filter(Boolean);
+      }
     }
   }
   return { id: fallbackId, name, tags, body, raw: text };
 }
 
-function readPersonasFromDir(dir, source) {
-  const out = [];
-  if (!fs.existsSync(dir)) return out;
-  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (!ent.isFile() || !ent.name.endsWith(".md")) continue;
-    const id = ent.name.slice(0, -3);
-    try {
-      const raw = fs.readFileSync(path.join(dir, ent.name), "utf8");
-      const parsed = parsePersonaMarkdown(raw, id);
-      out.push({ ...parsed, source });
-    } catch {
-      // Ignore unreadable persona file
+function readPersonas(wanted) {
+  const cards = new Map();
+  for (const [dir, source] of [[BUILTIN_PERSONAS_DIR, "builtin"], [getUserPersonasDir(), "user"]]) {
+    if (!fs.existsSync(dir)) continue;
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!ent.isFile() || !ent.name.endsWith(".md")) continue;
+      const id = ent.name.slice(0, -3);
+      // A lookup needs the requested card, default and first readable card.
+      // Always process overrides of those IDs, even in a later directory.
+      if (wanted && cards.size && !cards.has(id) && id !== wanted && id !== "default") continue;
+      try {
+        const raw = fs.readFileSync(path.join(dir, ent.name), "utf8");
+        cards.set(id, { ...parsePersonaMarkdown(raw, id), source });
+      } catch {} // An unreadable user card leaves the built-in card in place.
     }
   }
-  return out;
+  return cards;
 }
 
 export function listPersonas() {
-  const map = new Map();
-  for (const p of readPersonasFromDir(BUILTIN_PERSONAS_DIR, "builtin")) {
-    map.set(p.id, p);
-  }
-  for (const p of readPersonasFromDir(getUserPersonasDir(), "user")) {
-    map.set(p.id, p);
-  }
-  return Array.from(map.values());
+  return [...readPersonas().values()];
 }
 
 export function getPersona(id = "default") {
   const cleanId = sanitizePersonaId(id);
-  const all = listPersonas();
-  return all.find((p) => p.id === cleanId) || all.find((p) => p.id === "default") || all[0] || null;
+  const cards = readPersonas(cleanId);
+  return cards.get(cleanId) || cards.get("default") || cards.values().next().value || null;
 }
 
 export function deleteUserPersona(rawId) {
   const cleanId = sanitizePersonaId(rawId);
-  for (const { dir, source } of [
-    { dir: getUserPersonasDir(), source: "user" },
-    { dir: BUILTIN_PERSONAS_DIR, source: "builtin" },
-  ]) {
-    const filePath = path.join(dir, `${cleanId}.md`);
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
-      return { ok: true, id: cleanId, source };
-    }
+  const userPath = path.join(getUserPersonasDir(), `${cleanId}.md`);
+  if (fs.existsSync(userPath)) {
+    fs.unlinkSync(userPath);
+    return { ok: true, id: cleanId, source: "user" };
+  }
+  const builtinPath = path.join(BUILTIN_PERSONAS_DIR, `${cleanId}.md`);
+  if (fs.existsSync(builtinPath)) {
+    return { ok: false, id: cleanId, error: "Built-in persona cannot be deleted" };
   }
   return { ok: false, id: cleanId, error: `Persona not found: ${cleanId}` };
 }
 
 export function saveUserPersona({ id, name, tags = [], body }) {
   const cleanId = sanitizePersonaId(id);
-  const cleanName = String(name || cleanId).trim() || cleanId;
-  const cleanTags = Array.isArray(tags)
-    ? tags.map((t) => String(t).trim()).filter(Boolean)
-    : String(tags || "").split(/[,，]/).map((t) => t.trim()).filter(Boolean);
+  const sanitizeMeta = (raw) => String(raw || "").replace(/[\r\n]+/g, " ").replace(/\]/g, "").trim();
+  const cleanName = sanitizeMeta(name || cleanId) || cleanId;
+  const cleanTags = (Array.isArray(tags) ? tags : String(tags || "").split(/[,，]/))
+    .map((t) => sanitizeMeta(t).replace(/,/g, ""))
+    .filter(Boolean);
   const cleanBody = String(body || "").trim();
   if (!cleanBody) {
     throw new Error("Persona content cannot be empty");
@@ -112,7 +111,15 @@ export function saveUserPersona({ id, name, tags = [], body }) {
     cleanBody,
     "",
   ].join("\n");
-  const filePath = path.join(getUserPersonasDir(), `${cleanId}.md`);
-  fs.writeFileSync(filePath, md, "utf8");
+  const dir = getUserPersonasDir();
+  const filePath = path.join(dir, `${cleanId}.md`);
+  const tmpPath = path.join(dir, `.${cleanId}.md.tmp.${randomUUID()}`);
+  try {
+    fs.writeFileSync(tmpPath, md, "utf8");
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
   return { ...parsePersonaMarkdown(md, cleanId), source: "user", filePath };
 }

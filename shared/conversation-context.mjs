@@ -1,6 +1,6 @@
 // The chat ledger is the only copy of the dialogue. Store small, versioned
 // extracts separately so rotating a Responses session never resets the story.
-import { inSavepoint, rowsOf } from "./sqlite-helpers.mjs";
+import { inSavepoint, readStatement, rowsOf } from "./sqlite-helpers.mjs";
 import { memoryScopeAllowed, memoryUserAllowed } from "./memory-access.mjs";
 import { hasSensitiveSecret, looksLikeRuleMemory, stripLeadingMemoryTs } from "./memory-v2-helpers.mjs";
 
@@ -197,20 +197,14 @@ export function conflictsWithEpisodes(context, text, uid, saidAt = 0) {
   if (!active.length || !text) return false;
   const body = stripLeadingMemoryTs(text);
   for (const current of active) {
-    const [event,attr] = current.slot.split("/");
-    const now = current.value;
-    if (!attr) {
-      if (event==="称呼" && /(?:称呼|叫我|别称|昵称|外号)/.test(body) && !body.includes(now)) return true;
-      if (event==="居住地" && /现居|常驻|住在|定居|搬到|搬去|居住/.test(body) && !body.includes(now)) return true;
-      if (event==="偏好饮品" && /常喝|爱喝|喜欢喝|最喜欢的饮料|改喝/.test(body) && !body.includes(now)) return true;
-      continue;
-    }
-    const named = eventName(body);
-    if (named ? named!==event : event!=="约定" || !/约好|约定|改到|定在/.test(body)) continue;
-    if (attr==="状态" && now==="已取消" && !/取消/.test(body)) return true;
-    if (attr==="日期" && dateRe.test(body) && !body.includes(now)) return true;
-    if (attr==="时间" && timeRe.test(body) && !body.includes(now)) return true;
-    if (attr==="地点" && /地点|碰头|在.{1,24}(?:见面|集合|碰面)/.test(body) && !body.includes(now)) return true;
+    const [slot,field]=current.slot.split("/");
+    if (!slot || !current.value || body.includes(current.value)) continue;
+    if (slot==="称呼" && /叫我[\p{L}\d_-]+/u.test(body)) return true;
+    if (!body.includes(slot)) continue;
+    // Compare only explicit slot labels or calendar values for this event.
+    if (!field || field==="状态" || body.includes(field)) return true;
+    if (field==="日期" && dateRe.test(body)) return true;
+    if (field==="时间" && timeRe.test(body)) return true;
   }
   return false;
 }
@@ -219,19 +213,19 @@ function isAssistant(row, selfId) {
   return Boolean(row.is_bot) || row.sender_id === "bot" || Boolean(selfId && row.sender_id === selfId);
 }
 
-function updateEpisodes(db, { chatKey, botId, selfId, legacy, through, allowed }) {
-  const params = [chatKey, botId, legacy, through];
-  if (!memoryScopeAllowed(chatKey)) return;
-  const select = `FROM memory_chat_log WHERE chat_key=? AND (bot_id=? OR (bot_id='' AND ?)) AND id>?`;
-  if (!db.prepare("SELECT 1 " + select + " LIMIT 1").get(...params)) return;
+function updateEpisodes(db, { chatKey, botId, selfId, through, allowed }) {
+  if (!botId || !memoryScopeAllowed(chatKey)) return;
+  const params = [chatKey, botId, through];
+  const select = `FROM memory_chat_log WHERE chat_key=? AND bot_id=? AND id>?`;
+  if (!readStatement(db, "SELECT 1 " + select + " LIMIT 1").get(...params)) return;
   inSavepoint(db, () => {
-    const prior = db.prepare(`SELECT slot,created_at FROM chat_episodes WHERE chat_key=? AND bot_id=? AND speaker=?
+    const prior = readStatement(db, `SELECT slot,created_at FROM chat_episodes WHERE chat_key=? AND bot_id=? AND speaker=?
       AND replaced_by=0 AND instr(slot,'/')>0 ORDER BY log_id DESC LIMIT 1`);
     const replace = db.prepare(`UPDATE chat_episodes SET replaced_by=?
       WHERE chat_key=? AND bot_id=? AND speaker=? AND slot=? AND replaced_by=0 AND log_id<?`);
     const append = db.prepare(`INSERT OR IGNORE INTO chat_episodes(chat_key,bot_id,speaker,slot,value,log_id,created_at)
       VALUES (?,?,?,?,?,?,?)`);
-    const currentDate = db.prepare(`SELECT value,created_at FROM chat_episodes
+    const currentDate = readStatement(db, `SELECT value,created_at FROM chat_episodes
       WHERE chat_key=? AND bot_id=? AND speaker=? AND slot=? AND replaced_by=0`);
     const events = new Map();
     const rows = db.prepare("SELECT id,sender_id,is_bot,text,created_at " + select + " ORDER BY id");
@@ -296,12 +290,13 @@ function formatEpisodes(rows, query, isGroup, ambient = false) {
 
 // All raw-message feeds use the same account scope, explicit reset boundary
 // and superseded evidence filter, including the small timestamped QQ feed.
-function replayRows(db, { chatKey, cfg, botId, selfId, legacy, floor, count }) {
-  const rows = db.prepare(`SELECT l.id,l.sender_id,l.sender_name,l.message_id,l.text,l.is_bot,l.created_at,
+function replayRows(db, { chatKey, cfg, botId, selfId, floor, count }) {
+  if (!botId) return [];
+  const rows = readStatement(db, `SELECT l.id,l.sender_id,l.sender_name,l.message_id,l.text,l.is_bot,l.created_at,
       ? AND EXISTS(SELECT 1 FROM chat_episodes e WHERE e.log_id=l.id AND e.bot_id=? AND e.replaced_by>0) AS stale
-      FROM memory_chat_log l WHERE l.chat_key=? AND (l.bot_id=? OR (l.bot_id='' AND ?))
+      FROM memory_chat_log l WHERE l.chat_key=? AND l.bot_id=?
       AND l.id>? ORDER BY l.id DESC LIMIT ?`)
-    .all(Number(cfg.episodicMemoryEnabled !== false), botId, chatKey, botId, legacy, floor, count);
+    .all(Number(cfg.episodicMemoryEnabled !== false), botId, chatKey, botId, floor, count);
   let omitReply = false;
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i];
@@ -313,57 +308,63 @@ function replayRows(db, { chatKey, cfg, botId, selfId, legacy, floor, count }) {
 
 export function recentReplayRows(db, { chatKey, cfg, selfId, count }) {
   if (!memoryScopeAllowed(chatKey)) return [];
-  const botId = String(cfg.botQQ || selfId || "");
-  if (!(Math.round(Number(cfg.workingMemoryTurns ?? 10)) > 0) || count <= 0) return [];
-  const legacy = Number(Object.keys(cfg.accounts || {}).every(id => id === botId));
-  const floor = db.prepare("SELECT reset_after FROM chat_context WHERE chat_key=? AND bot_id=?")
+  const botId = String(cfg.botQQ || selfId || "").trim();
+  if (!botId || !(Math.round(Number(cfg.workingMemoryTurns ?? 10)) > 0) || count <= 0) return [];
+  const floor = readStatement(db, "SELECT reset_after FROM chat_context WHERE chat_key=? AND bot_id=?")
     .get(chatKey, botId)?.reset_after || 0;
-  return replayRows(db, { chatKey, cfg, selfId: selfId || botId, botId, legacy, floor, count })
+  return replayRows(db, { chatKey, cfg, selfId: selfId || botId, botId, floor, count })
     .reverse().filter(row => !row.stale);
 }
 
 export function getConversationContext(db, {
-  chatKey, items = [], cfg = {}, selfId = "", allowed = () => true, mode = "full", episodeTargets=[],
+  chatKey, items = [], cfg = {}, selfId = "", allowed = () => true, mode = "full", episodeTargets=[], queryItems = null,
 }) {
   if (!memoryScopeAllowed(chatKey)) return {history:[],summary:"",episodes:[]};
-  const botId = String(cfg.botQQ || selfId || "");
+  const botId = String(cfg.botQQ || selfId || "").trim();
+  if (!botId) return {history:[],summary:"",episodes:[]};
   selfId = String(selfId || botId);
-  const legacy = Object.keys(cfg.accounts || {}).every(id => id === botId) ? 1 : 0;
   const isGroup = chatKey.startsWith("group:");
-  const query = items.map(i => String(i.text || "")).join(" ");
+  const querySource = Array.isArray(queryItems) && queryItems.length ? queryItems : items;
+  const query = querySource.map(i => String(i.text || "")).join(" ");
   const limit = Math.max(0, Math.min(256, Math.round(Number(cfg.workingMemoryTurns ?? 10) || 0)));
-  const cursor = db.prepare("SELECT * FROM chat_context WHERE chat_key=? AND bot_id=?").get(chatKey, botId);
+  const cursor = readStatement(db, "SELECT * FROM chat_context WHERE chat_key=? AND bot_id=?").get(chatKey, botId);
   const floor = cursor?.reset_after || 0;
   const authors=new Set(items.map(i=>String(i.senderId || "")).filter(Boolean));
   const targets=isGroup ? episodeTargets.filter(uid=>uid!==botId && uid!==String(cfg.ownerQQ || "")) : [];
   const speakers=[...new Set([...authors,...targets])].filter(memoryUserAllowed).slice(0,19);
   let episodes = [];
   if (cfg.episodicMemoryEnabled !== false && speakers.length) {
-    updateEpisodes(db, { chatKey, botId, selfId, legacy, through: cursor?.through_id || floor, allowed });
+    updateEpisodes(db, { chatKey, botId, selfId, through: cursor?.through_id || floor, allowed });
     const args = [chatKey, botId, ...speakers];
     // memory_visible=2 retains verified revision history without making its
     // original message readable. A hide or deletion removes the episode by
     // trigger. Scope and speaker checks above also cover retained revisions.
     const filter = `FROM chat_episodes WHERE chat_key=? AND bot_id=? AND speaker IN (${speakers.map(() => "?").join(",")})`;
-    episodes = liveEpisodes(db.prepare("SELECT * " + filter + " AND replaced_by=0 ORDER BY log_id DESC LIMIT 96").all(...args));
+    episodes = liveEpisodes(readStatement(db, "SELECT * " + filter + " AND replaced_by=0 ORDER BY log_id DESC LIMIT 96").all(...args));
     if (mode !== "ambient" && historyRe.test(query)) {
-      episodes.push(...db.prepare("SELECT * " + filter + " AND replaced_by>0 ORDER BY log_id DESC LIMIT 48").all(...args));
+      episodes.push(...readStatement(db, "SELECT * " + filter + " AND replaced_by>0 ORDER BY log_id DESC LIMIT 48").all(...args));
     }
   }
   // A referenced person's corrections veto stale facts, but only the
   // requested topic can appear in their visible short-term summary.
-  const topic=eventName(query);
-  const relevant=episodes.filter(r=>authors.has(r.speaker) || (topic && r.slot.startsWith(topic+"/"))
-    || (r.slot==="称呼" && /叫(?:他|她|啥|什么)|怎么叫|称呼|昵称|外号|别名|怎么喊/.test(query))
-    || (!topic && r.slot.startsWith("约定/") && /约定|约好|说好|约的|改约|定的时间|定的地点/.test(query))
-    || (r.slot==="居住地" && /住|搬到|定居|常驻/.test(query))
-    || (r.slot==="偏好饮品" && /喝|饮品|饮料/.test(query))
-    || (r.slot==="待办" && /待办|没做完|没完成/.test(query)));
+  // Use the scoped source wording or stored slot names. A correction can
+  // update multiple fields of the same event without naming it again.
+  const source=readStatement(db, "SELECT text FROM memory_chat_log WHERE id=? AND chat_key=? AND bot_id=? AND sender_id=?");
+  const matches=new Set();
+  for (const r of episodes) {
+    if (authors.has(r.speaker)) continue;
+    const slot=r.slot.split("/")[0];
+    const text=source.get(r.log_id,chatKey,botId,r.speaker)?.text || "";
+    if (query.includes(slot) || [...text.matchAll(/(?=([\p{L}\d]{2}))/gu)].some(m=>query.includes(m[1]))) {
+      matches.add(r.speaker+"/"+slot);
+    }
+  }
+  const relevant=episodes.filter(r=>authors.has(r.speaker) || matches.has(r.speaker+"/"+r.slot.split("/")[0]));
   const summary = formatEpisodes(relevant, query, isGroup, mode === "ambient");
   // Auxiliary turns may advance the episode cursor, never the main window.
   if (mode !== "full") return { history: [], summary, episodes };
   if (!limit) return { history: [], summary, episodes };
-  const rows = replayRows(db, { chatKey, cfg, botId, selfId, legacy, floor, count: limit * 4 + items.length + 20 });
+  const rows = replayRows(db, { chatKey, cfg, botId, selfId, floor, count: limit * 4 + items.length + 20 });
   const current = new Set();
   for (const item of items) {
     // Match only the newest copy. OneBot can reuse IDs after reconnects and

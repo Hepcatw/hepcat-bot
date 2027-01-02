@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const root = fs.realpathSync(fileURLToPath(new URL("../../", import.meta.url)));
+const HOST_TMPDIR = fs.realpathSync(os.tmpdir());
 export const bot = "10000001", peer = "10000009";
 export const config = {
   agentBackend:"acp", modelFamily:"gemini-4-carbon",
@@ -16,7 +17,8 @@ export const config = {
   stickerStealEnabled:false, stickerSendProbability:0, splitReplies:false,
 };
 export function fixture(t, override = {}, beforeCleanup = null) {
-  const base = fs.mkdtempSync(path.join(root, ".memory-test-"));
+  const tmpParent = fs.existsSync(HOST_TMPDIR) ? HOST_TMPDIR : fs.realpathSync(os.tmpdir());
+  const base = fs.mkdtempSync(path.join(tmpParent, "hepcat-memory-test-"));
   fs.writeFileSync(path.join(base, ".fixture"), "Synthetic data only");
   fs.writeFileSync(path.join(base, "bot-config.json"), JSON.stringify({...config, ...override}));
   const env = Object.fromEntries(["SystemRoot","WINDIR","PATH","PATHEXT","COMSPEC","LANG","TZ"].filter(k => process.env[k]).map(k => [k,process.env[k]]));
@@ -30,8 +32,8 @@ export function fixture(t, override = {}, beforeCleanup = null) {
   t.after(() => {
     beforeCleanup?.();
     const resolved = fs.realpathSync(base);
-    assert.equal(path.dirname(resolved), root);
-    assert.ok(path.basename(resolved).startsWith(".memory-test-"));
+    assert.equal(path.dirname(resolved), tmpParent);
+    assert.ok(path.basename(resolved).startsWith("hepcat-memory-test-"));
     assert.equal(fs.readFileSync(path.join(resolved, ".fixture"),"utf8"),"Synthetic data only");
     fs.rmSync(resolved, {recursive:true, force:true, maxRetries:3});
   });

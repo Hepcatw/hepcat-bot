@@ -1,10 +1,10 @@
 // A separate stress suite: colloquial prompts, two facts per question, sparse
 // lexical overlap, indirect questions and several superficially related distractors.
-export function variedCases(db) {
+export function variedCases(db, botId = "10000001") {
   const uid="90000007",group="group:987654",at=Date.now();
   const put=db.prepare(`INSERT INTO memories
-    (scope,subject,content,created_at,last_accessed_at,tier,about_qq,about_name,source)
-    VALUES (?,?,?,?,?,0,?,?,'command')`);
+    (bot_id,scope,subject,content,created_at,last_accessed_at,tier,about_qq,about_name,source)
+    VALUES (?,?,?,?,?,?,0,?,?,'command')`);
   const facts=[
     "陆遥老家在福建泉州","陆遥现在住在深圳南山","陆遥生日是十一月十二日",
     "陆遥是后端工程师","陆遥最爱喝桂花乌龙茶","陆遥不吃香菜",
@@ -13,8 +13,8 @@ export function variedCases(db) {
     "陆遥周日晚上七点打本","陆遥见面地点定在市博物馆","陆遥最喜欢藏蓝色",
     "陆遥常用 Go 和 Python 开发","陆遥晚上十一点睡觉","陆遥待办是周五前交方案",
   ];
-  const ids=facts.map((text,i)=>Number(put.run(group,"陆遥",text,at-i,at-i,uid,"陆遥").lastInsertRowid));
-  for (const f of facts) put.run(group,"何川",f.replace("陆遥","何川"),at,at,"90000008","何川");
+  const ids=facts.map((text,i)=>Number(put.run(botId,group,"陆遥",text,at-i,at-i,uid,"陆遥").lastInsertRowid));
+  for (const f of facts) put.run(botId,group,"何川",f.replace("陆遥","何川"),at,at,"90000008","何川");
   const questions=[
     ["陆遥是哪儿人来着？",0],["陆遥现在在哪住？",1],["他过生日在几月？",2],
     ["他干哪行的呢",3],["给小陆带饮料选哪款？",4],["点菜时他不吃哪种配菜？",5],

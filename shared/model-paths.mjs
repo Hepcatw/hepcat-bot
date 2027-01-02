@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { getDataDir } from "./config.mjs";
+import { dataDirPath } from "./config.mjs";
 
 export const pluginModelsDir = fileURLToPath(new URL("../models/", import.meta.url));
 export const sharedModelsRoot = (process.env.HEPCAT_SHARED_MODELS_DIR || path.join(os.homedir(), ".hepcat-bot", "shared-models")).trim();
@@ -13,7 +13,7 @@ export function resolveLocalModelMeta() {
   const candidates = [
     { dir: path.join(sharedModelsRoot, "bge-base-zh-v1.5"), name: "bge-base-zh-v1.5-int8", dim: 768 },
     { dir: path.join(sharedModelsRoot, "bge-small-zh-v1.5"), name: "bge-small-zh-v1.5-int8", dim: 512 },
-    { dir: path.join(getDataDir(), "models"), name: "bge-local-int8", dim: 512 },
+    { dir: path.join(dataDirPath(), "models"), name: "bge-local-int8", dim: 512 },
     { dir: path.resolve(pluginModelsDir), name: "bge-small-zh-v1.5-int8", dim: 512 },
   ];
   return candidates.find(c => fs.existsSync(path.join(c.dir, "model_int8.onnx"))
@@ -34,8 +34,21 @@ export function buildWordPieceTokenizer(vocabPath, { embedding = true } = {}) {
     ? /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u30fc]/u
     : /[\u4e00-\u9fff]/;
 
+  function sliceCodePoints(str, maxPoints) {
+    const s = String(str ?? "");
+    if (s.length <= maxPoints) return s;
+    let count = 0;
+    let i = 0;
+    while (i < s.length && count < maxPoints) {
+      const cp = s.codePointAt(i);
+      i += cp > 0xffff ? 2 : 1;
+      count += 1;
+    }
+    return s.slice(0, i);
+  }
+
   function clean(s) {
-    let text = String(s ?? "").slice(0, 8192);
+    let text = sliceCodePoints(s, 8192);
     if (embedding) text = text.normalize("NFKC");
     text = text.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
     // Recompose voiced kana after removing Latin accents.
@@ -52,12 +65,13 @@ export function buildWordPieceTokenizer(vocabPath, { embedding = true } = {}) {
 
   function pieces(tok) {
     if (vocab.has(tok)) return [vocab.get(tok)];
-    if (tok.length > 100) return [unk];
+    const chars = Array.from(tok);
+    if (chars.length > 100) return [unk];
     const out = [];
-    for (let start = 0; start < tok.length;) {
-      let end = tok.length;
+    for (let start = 0; start < chars.length;) {
+      let end = chars.length;
       while (end > start) {
-        const id = vocab.get((start ? "##" : "") + tok.slice(start, end));
+        const id = vocab.get((start ? "##" : "") + chars.slice(start, end).join(""));
         if (id != null) {
           out.push(id);
           break;
@@ -105,7 +119,7 @@ export async function loadEmbeddingModel(meta, ort) {
   if (!meta) throw new Error("embedding model files not found");
   const files = ["model_int8.onnx", "vocab.txt"].map(f => path.join(meta.dir, f));
   const before = files.map(fileStamp);
-  const prefix = /^bge-(base|small)-zh-v1\.5-int8$/.test(meta.name)
+  const prefix = /^bge-(?:(?:base|small)-zh-v1\.5|local)-int8$/.test(meta.name)
     ? "为这个句子生成表示以用于检索相关文章：" : "";
   const hash = createHash("sha256").update(JSON.stringify(["wp2", "cls-l2", 256, prefix]));
   for (const file of files) {

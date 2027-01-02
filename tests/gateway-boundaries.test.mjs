@@ -18,7 +18,7 @@ if (process.argv[2]==="--gateway-boundaries") {
 test("session retirement, access changes and public affinity commands use the real gateway",async t=>{
   const {env}=fixture(t,{ownerQQ:owner,dryRun:false,paused:false,requireMentionInGroup:true,
     groupDebounceMs:debounce,maxGroupBatchItems:6,groupFollowUpReplies:0,groupChimeInProbability:0,
-    ignoredBotIds:[],memoryDistillEnabled:true,affinityEnabled:true,proactiveEnabled:false});
+    ignoredBotIds:[],memoryDistillEnabled:true,memoryOnDemandTools:false,affinityEnabled:true,proactiveEnabled:false});
   const child=spawnSync(process.execPath,["tests/gateway-boundaries.test.mjs","--gateway-boundaries"],{
     cwd:root,env,windowsHide:true,timeout:30000,encoding:"utf8"});
   assert.equal(child.status,0,child.stderr || child.error?.message);
@@ -66,7 +66,7 @@ async function exercise() {
     return {unref(){}};
   };
   globalThis.setInterval=(fn,ms,...args)=>{
-    if(ms===5000 && String(fn).includes("reapRevokedSessions")) {
+    if((ms===5000 || ms===15000) && String(fn).includes("reapRevokedSessions")) {
       watchdog=()=>fn(...args);
       return {unref(){}};
     }
@@ -282,7 +282,7 @@ async function exercise() {
   ledger(gid,person,"天气不错");
   mem.savePersonaPerson(person,{nickname:"夏栗"});
   const fact=mem.saveMemory({scope:key,aboutQQ:person,subject:"夏栗",speakerQQ:person,
-    content:"夏栗在松风大学学习建筑",tier:0,source:"panel"});
+    content:"夏栗读书的学校是松风大学建筑学院",tier:0,source:"panel"});
   assert.ok(fact.id);
   const ask=async(text,takeover)=>{
     const p=pending={key,name:text,mode:"ok",takeover,calls:0};
@@ -326,7 +326,7 @@ async function exercise() {
     const opened=await ask("夏栗的学校是什么");
     assert.notEqual(opened.id,"legacy-id");
     assert.match(mem.getChatSession(key).personaId,/:[a-f0-9]{8}:[a-f0-9]{16}$/);
-    assert.ok(mem.updateMemoryContent(fact.id,"夏栗在云帆大学学习建筑").ok);
+    assert.ok(mem.updateMemoryContent(fact.id,"夏栗读书的学校是云帆大学建筑学院").ok);
     const changed=await ask("夏栗的学校是什么");
     assert.notEqual(changed.id,opened.id);
     assert.match(changed.prompt,/云帆大学/);

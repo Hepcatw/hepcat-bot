@@ -2,15 +2,15 @@ import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import test from "node:test";
 import {fixture, isolate, root, bot, peer} from "./support/sandbox.mjs";
-import {evaluateSessionRotation} from "../sidecars/gateway/lib/session-rotation.mjs";
+import {evaluateSessionRotation, resolveChatIdleMin, resolveChatIdleMs, chatIdleReason} from "../sidecars/gateway/lib/session-rotation.mjs";
 
-const options = {dryRun:false, ownerQQ:"99999999", memoryDistillEnabled:true,
+const options = {dryRun:false, ownerQQ:"99999999", memoryDistillEnabled:true, memoryOnDemandTools:false,
   memoryGroupImpressionEnabled:false, episodicMemoryEnabled:true, workingMemoryTurns:10,
   memoryDistillDailyBatches:30};
 const statement = "我吃火锅从来不放香菜";
-function simulate(t, job) {
+function simulate(t, job, extraCfg = {}) {
   const {env} = fixture(t,{...options, ownerQQ:job==="owner" ? peer : options.ownerQQ,
-    memoryDistillEnabled:job!=="disabled",privateDebounceMs:job==="debounce" ? 260 : 0});
+    memoryDistillEnabled:job!=="disabled",privateDebounceMs:job==="debounce" ? 260 : 0, ...extraCfg});
   const r = spawnSync(process.execPath,["tests/support/gateway-fixture.mjs","idle-"+job],
     {env,cwd:root,encoding:"utf8",windowsHide:true,timeout:18000,maxBuffer:4*1024*1024});
   if (r.status!==0) throw r.error || Error(r.stderr.slice(-2200));
@@ -43,7 +43,7 @@ for (const job of ["success","owner","group","reset-clock","clock-edge","early",
     else {
       assert.equal(d.facts.length,1);
       assert.equal(d.facts[0].source,"rotation");
-      if (resumed) assert.match(d.packets.at(-1).text,/\[MEMORIES\].*小林吃火锅从来不放香菜/);
+      if (resumed) assert.match(d.packets.at(-1).text,/\[MEMORIES\] 小林\(10000009\)：TA吃火锅从来不放香菜/);
     }
     if (job==="gap") assert.deepEqual(d.marked,["@"+bot+statement]);
     assert.equal(d.through,0);
@@ -106,6 +106,45 @@ test("ordinary 10 minute expiry preserves the hot-session caps and work threshol
   assert.equal(evaluate(dm+":work",true,900000,1,256000),"private_work_fat_256k_idle");
   assert.equal(evaluate(dm+":work",true,1800000),"");
   assert.equal(evaluate(dm+":work",true,1800001),"private_work_idle_30m");
+});
+
+test("custom chatIdleRotateMin clamps 1..1440, updates rotation reasons, and reschedules live gateway alarms", async t => {
+  assert.equal(resolveChatIdleMin(), 10);
+  assert.equal(resolveChatIdleMin({ chatIdleRotateMin: "" }), 10);
+  assert.equal(resolveChatIdleMin({ chatIdleRotateMin: null }), 10);
+  assert.equal(resolveChatIdleMin({ chatIdleRotateMin: "abc" }), 10);
+  assert.equal(resolveChatIdleMin({ chatIdleRotateMin: 0 }), 1);
+  assert.equal(resolveChatIdleMin({ chatIdleRotateMin: -5 }), 1);
+  assert.equal(resolveChatIdleMin({ chatIdleRotateMin: 3.6 }), 4);
+  assert.equal(resolveChatIdleMin({ chatIdleRotateMin: 2000 }), 1440);
+  assert.equal(resolveChatIdleMs({ chatIdleRotateMin: 3 }), 180000);
+  assert.equal(chatIdleReason("group:123456", { chatIdleRotateMin: 25 }), "group_idle_25m");
+  assert.equal(chatIdleReason("private:" + peer, { chatIdleRotateMin: 25 }), "private_idle_25m");
+  assert.equal(chatIdleReason("private:" + peer + ":work", { chatIdleRotateMin: 25 }), "");
+
+  const evalCustom = (chatKey, idleMs, chatIdleRotateMin) => evaluateSessionRotation({
+    existing: { conversationId: "test", turnCount: 1 },
+    chatKey,
+    isOwnerPrivate: false,
+    idleMs,
+    lastCtxTokens: 0,
+    cfg: { chatIdleRotateMin },
+  }).reason;
+  assert.equal(evalCustom("group:123456", 179999, 3), "");
+  assert.equal(evalCustom("group:123456", 180000, 3), "group_idle_3m");
+  assert.equal(evalCustom("private:" + peer, 1799999, 30), "");
+  assert.equal(evalCustom("private:" + peer, 1800000, 30), "private_idle_30m");
+
+  await t.test("gateway arms custom chatIdleRotateMin, normalizes config, and extends armed alarm live", st => {
+    const d = simulate(st, "custom", { chatIdleRotateMin: 3 });
+    assert.equal(d.outgoing, 2);
+    assert.equal(d.leaked, false);
+    assert.equal(d.after, "");
+    assert.deepEqual(d.closed, [d.old]);
+    assert.equal(d.packets.filter(p => p.extracting).length, 1);
+    assert.equal(d.facts.length, 1);
+    assert.equal(d.facts[0].source, "rotation");
+  });
 });
 
 test("local candidate screen and shared scheduled cursor", async t => {

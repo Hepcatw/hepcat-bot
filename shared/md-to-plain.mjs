@@ -28,10 +28,18 @@ export function sanitizeSingleLine(value, max = 200) {
 
 export function mdToPlain(md) {
   let s = String(md ?? "");
-  // Fenced code blocks -> keep body without fences
-  s = s.replace(/```[a-zA-Z0-9_+-]*\n?([\s\S]*?)```/g, (_, body) => body.replace(/\n+$/, ""));
-  // Inline code
-  s = s.replace(/`([^`\n]+)`/g, "$1");
+  const codeSlots = [];
+  let tokenPrefix = "\uE000HEPCATCODE";
+  while (s.includes(tokenPrefix)) tokenPrefix += "X";
+  const stashCode = (code) => {
+    const idx = codeSlots.length;
+    codeSlots.push(code);
+    return `${tokenPrefix}${idx}\uE001`;
+  };
+  // Protect fenced code blocks -> strip fences, keep body verbatim
+  s = s.replace(/```[a-zA-Z0-9_+-]*\n?([\s\S]*?)```/g, (_, body) => stashCode(body.replace(/\n+$/, "")));
+  // Protect inline code spans -> strip backticks, keep body verbatim
+  s = s.replace(/`([^`\n]+)`/g, (_, body) => stashCode(body));
   // Images & links (bounded to prevent ReDoS)
   s = s.replace(/!\[([^\]\n]{0,500})\]\(([^)\s]{1,2000})\)/g, (_, alt, url) => alt || url);
   s = s.replace(/\[([^\]\n]{0,500})\]\(([^)\s]{1,2000})\)/g, "$1 ($2)");
@@ -55,6 +63,11 @@ export function mdToPlain(md) {
   s = s.replace(/^\s*\|/gm, "").replace(/\|\s*$/gm, "");
   // Collapse extra blank lines
   s = s.replace(/\n{3,}/g, "\n\n");
+  // Restore protected code text verbatim (function replacer keeps $&/$1 literal)
+  if (codeSlots.length > 0) {
+    const restoreRe = new RegExp(`${tokenPrefix}(\\d+)\uE001`, "g");
+    s = s.replace(restoreRe, (_, idx) => codeSlots[Number(idx)] ?? "");
+  }
   return s.trim();
 }
 

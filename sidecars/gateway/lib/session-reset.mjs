@@ -87,7 +87,9 @@ export function createSessionReset({
             || end.lastActiveAt !== existing?.lastActiveAt))) return {changed:true};
       const deleted = deleteChatSession(chatKey,point);
       if (liveChatSessions.get(chatKey) === live) liveChatSessions.delete(chatKey);
-      if (end?.conversationId && deleted) cleanupOldConversation(id).catch(()=>{});
+      if (id && ((end?.conversationId && deleted) || (joining && !end))) {
+        cleanupOldConversation(id).catch(()=>{});
+      }
       return {hadSession:!!id, result, joined:!!joining};
     }
 

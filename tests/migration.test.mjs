@@ -43,7 +43,12 @@ test("upgrade a legacy ledger with numeric bot replies and an existing opt-out",
     {role:"user",content:peer+"("+peer+"): 保留的内容"},
     {role:"assistant",content:"收到，保留"},
   ]);
-  assert.deepEqual(context({[bot]:{},"91000001":{}}).history,[]);
+  assert.deepEqual(context({[bot]:{},"91000001":{}}).history,[
+    {role:"user",content:peer+"("+peer+"): 保留的内容"},
+    {role:"assistant",content:"收到，保留"},
+  ]);
+  assert.deepEqual(getConversationContext(db,{chatKey:room, cfg:{botQQ:"91000001",accounts:{[bot]:{},"91000001":{}}},
+    items:[{senderId:peer,text:"再见"}]}).history,[]);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM chat_log").get().n,4);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM memory_chat_log").get().n,2);
 });

@@ -38,7 +38,10 @@ export async function fetchOpenMeteoWeather(cityName = "北京") {
     const timer = setTimeout(() => ctrl.abort(), 10000);
     try {
       const res = await fetch(geoUrl, { signal: ctrl.signal });
-      if (!res.ok) throw new Error(`Geocoding HTTP ${res.status}`);
+      if (!res.ok) {
+        await res.body?.cancel?.().catch(() => {});
+        throw new Error(`Geocoding HTTP ${res.status}`);
+      }
       const data = await res.json();
       const first = data?.results?.[0];
       if (!first) throw new Error(`找不到城市：${city}`);
@@ -63,16 +66,27 @@ export async function fetchOpenMeteoWeather(cityName = "北京") {
   const timer = setTimeout(() => ctrl.abort(), 10000);
   try {
     const res = await fetch(wUrl, { signal: ctrl.signal });
-    if (!res.ok) throw new Error(`Weather HTTP ${res.status}`);
+    if (!res.ok) {
+      await res.body?.cancel?.().catch(() => {});
+      throw new Error(`Weather HTTP ${res.status}`);
+    }
     const w = await res.json();
     const cur = w?.current || {};
     const daily = w?.daily || {};
     const curDesc = WEATHER_CODE_ZH[cur.weather_code] || "多云";
     const dayDesc = WEATHER_CODE_ZH[daily.weather_code?.[0]] || curDesc;
-    const tMin = Math.round(Number(daily.temperature_2m_min?.[0] ?? cur.temperature_2m ?? 0));
-    const tMax = Math.round(Number(daily.temperature_2m_max?.[0] ?? cur.temperature_2m ?? 0));
-    const tNow = Math.round(Number(cur.temperature_2m ?? tMax));
-    const rainProb = Number(daily.precipitation_probability_max?.[0] ?? 0);
+    const parseTemp = (v) => (v === null || v === undefined || v === "" ? NaN : Number(v));
+    const nMin = parseTemp(daily.temperature_2m_min?.[0] ?? cur.temperature_2m);
+    const nMax = parseTemp(daily.temperature_2m_max?.[0] ?? cur.temperature_2m);
+    const nNow = parseTemp(cur.temperature_2m ?? daily.temperature_2m_max?.[0]);
+    if (!Number.isFinite(nMin) || !Number.isFinite(nMax) || !Number.isFinite(nNow)) {
+      throw new Error(`天气接口返回温度数据异常（${geo.name}）`);
+    }
+    const tMin = Math.round(nMin);
+    const tMax = Math.round(nMax);
+    const tNow = Math.round(nNow);
+    const rawRain = Number(daily.precipitation_probability_max?.[0]);
+    const rainProb = Number.isFinite(rawRain) ? Math.max(0, Math.min(100, Math.round(rawRain))) : 0;
 
     const tip = rainProb >= 50
       ? "今天可能会下雨，出门记得带伞喵！"

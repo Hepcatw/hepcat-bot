@@ -10,6 +10,7 @@ import {
   getForgetVersion, isNoMemoryUser, recordTokenUsage,
 } from "./memory.mjs";
 import { supportedMemoryEvidence, hasSensitiveSecret, looksLikeRuleMemory, simpleAliasRequest, stripLeadingMemoryTs } from "./memory-v2-helpers.mjs";
+import { stripSelfSubjectCore } from "./memory-identity.mjs";
 
 const DEADLINE_MS = 15000;
 const MAX_LEDGER_ROWS = 1000;
@@ -24,17 +25,17 @@ export function rotationScope(chatKey, cfg, revision) {
 // Incoming events have already been appended when the rotation decision runs.
 // Use row IDs in addition to the active-time fence: two events can share a ms.
 function ledgerWindow(chatKey, cfg, existing, batchItems, evidenceIds) {
-  const bot = String(cfg.botQQ || "");
-  const legacy = Number(Object.keys(cfg.accounts || {}).every(id => id === bot));
+  const bot = String(cfg.botQQ || "").trim();
+  if (!bot) return { throughId: 0, afterId: 0 };
   const ids = batchItems.map(m => Number(m.logId)).filter(id => id > 0);
   // The command itself (or a later queued message) can share the exact
   // millisecond of a committed turn. Stop at the last accepted human row.
   const before = Math.min(ids.length ? Math.min(...ids) : Number.MAX_SAFE_INTEGER,
     evidenceIds?.size ? Math.max(...evidenceIds)+1 : Number.MAX_SAFE_INTEGER);
   const rows = getDb().prepare(
-    "SELECT id FROM memory_chat_log WHERE chat_key=? AND (bot_id=? OR (bot_id='' AND ?)) " +
+    "SELECT id FROM memory_chat_log WHERE chat_key=? AND bot_id=? " +
     "AND id<? AND created_at<=? AND rotation_done=0 ORDER BY id DESC LIMIT ?"
-  ).all(chatKey, bot, legacy, before, existing.lastActiveAt, MAX_LEDGER_ROWS+1);
+  ).all(chatKey, bot, before, existing.lastActiveAt, MAX_LEDGER_ROWS+1);
   return { throughId: rows[0]?.id || 0, afterId: rows[MAX_LEDGER_ROWS]?.id || 0 };
 }
 
@@ -68,10 +69,19 @@ function worthChecking(text) {
   });
 }
 
-function factKey(text, entry) {
-  let key = clean(stripLeadingMemoryTs(text)).replace(/[\s，。！？、!?,“”"「」]/gu,"").replace(/^(?:请|麻烦|帮我|你要|你给我)?(?:记住|记一下)/, "");
-  if (entry.name && key.startsWith(entry.name)) key = key.slice(entry.name.length);
-  return key.replace(/^(?:我|俺|本人|咱)(?!们)/, "");
+function factKey(text, names = [], uid = "") {
+  const cleaned = clean(stripLeadingMemoryTs(text)).replace(/^(?:请|麻烦|帮我|你要|你给我)?(?:记住|记一下)/, "").trim();
+  const stripped = stripSelfSubjectCore(cleaned, {
+    uid,
+    names: Array.isArray(names) ? names : [names],
+    allowPronouns: true,
+    allowTA: true,
+  });
+  let core = stripped.matched ? stripped.rest : cleaned;
+  if (stripped.matched) core = core.replace(/^的(?=[\p{L}\p{N}])/u, "");
+  return core
+    .replace(/(?<=\d)[.:/~-](?=\d)/g, (ch) => ({ ".": "小数点", ":": "时", "/": "斜线", "-": "横线", "~": "至" }[ch]))
+    .replace(/[\s，。！？、!?,“”"「」]/gu, "");
 }
 
 export function hasNewMemoryCandidate({ chatKey, humanEntries, existing }) {
@@ -79,11 +89,11 @@ export function hasNewMemoryCandidate({ chatKey, humanEntries, existing }) {
     const text = clean(e.text);
     // The distiller will never write an owner's personal card from group chat.
     if (e.isBotRow || (e.isBossRow && chatKey.startsWith("group:")) || !worthChecking(text)) return false;
-    const key = factKey(text,e);
+    const key = factKey(text, [e.name], e.sid);
     // Exact match after stripping names and punctuation only. Never discard a
     // correction because it is *similar* to a previous time, place or number.
     return key.length > 1 && !existing.some(m => m.scope === chatKey && m.status === "fact"
-      && m.about_qq === e.sid && factKey(m.content,e) === key);
+      && m.about_qq === e.sid && factKey(m.content, [m.about_name, m.subject, e.name], e.sid) === key);
   });
 }
 
@@ -288,6 +298,7 @@ async function extract(client, session, cfg, scope, openai, model, deadline, abo
   };
   // Keep the old model and session. ACP does not need a model switch.
   if (openai) Object.assign(options, { model, rotation: task, rotationScope: scope, isBackground: true });
+  const rotationBotId = String(cfg?.botQQ || "").trim();
   rotation.onRequest?.();
   const reply = await client.prompt(session.conversationId, task.text || "", options);
   const measured = Number(reply?.usage?.totalTokens) > 0;
@@ -297,6 +308,7 @@ async function extract(client, session, cfg, scope, openai, model, deadline, abo
         inputTokens: estimateTokensRough(estimateInput || task.text || JSON.stringify(humanEntries.map(e=>e.text))),
         outputTokens: estimateTokensRough(estimateOutput || reply.text || ""),
       }),
+      ...(rotationBotId ? { botId: rotationBotId } : {}),
       chatKey, source: "rotation_memory", isSilent: true, estimated: !measured,
       backend: openai ? "openai" : "acp", model: reply.effectiveModel || model,
       durationMs: Number(reply.durationMs) || Date.now()-started,
@@ -355,7 +367,7 @@ export async function flushRotationMemory({
       customDistillFn: bundle => {
         extracting = true;
         return Promise.race([
-          extract(client,existing,cfg,scope,openai,model,deadline,aborted,bundle,rotation),
+          extract(client,existing,cfg,scope,openai,model,deadline,aborted,bundle,rotation).finally(() => { extracting = false; }),
           timeout.then(() => { throw Error("expired"); }),
         ]);
       },

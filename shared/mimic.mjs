@@ -7,7 +7,7 @@ import { getDataDir, loadConfig } from "./config.mjs";
 import { inSavepoint, rowsOf } from "./sqlite-helpers.mjs";
 import { collectMimicSources, fingerprint, mimicSourcesAllowed, readMimicSources, saveMimicSources } from "./mimic-privacy.mjs";
 import { getAppMeta, getDb, getForgetVersion, hasSensitiveSecret, isNoMemoryUser, setAppMeta } from "./memory.mjs";
-import { getUserPersonasDir, sanitizePersonaId } from "./personas.mjs";
+import { getPersona, getUserPersonasDir, sanitizePersonaId } from "./personas.mjs";
 
 const AUTO_MIN_NEW_MSGS = 30;
 const AUTO_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -184,11 +184,11 @@ function sampleRows(cfg, uid, {after=0,limit=180,latest=false,count=false,clean=
   if (!uid || isNoMemoryUser(uid)) return count ? 0 : [];
   const groups = (cfg.allowedGroups || []).map(id => "group:"+id);
   if (!cfg.allowAllGroups && !groups.length) return count ? 0 : [];
-  const bot = String(cfg.botQQ || "");
-  const legacy = Object.keys(cfg.accounts || {}).every(id => id === bot) ? 1 : 0;
+  const bot = String(cfg.botQQ || "").trim();
+  if (!bot) return count ? 0 : [];
   const where = cfg.allowAllGroups ? "chat_key LIKE 'group:%'" : `chat_key IN (${groups.map(()=>"?").join(",")})`;
-  const args = [uid, after, bot, legacy, ...(cfg.allowAllGroups ? [] : groups)];
-  const from = `FROM memory_chat_log WHERE sender_id=? AND id>? AND (bot_id=? OR (bot_id='' AND ?)) AND ${where}`;
+  const args = [uid, after, bot, ...(cfg.allowAllGroups ? [] : groups)];
+  const from = `FROM memory_chat_log WHERE sender_id=? AND id>? AND bot_id=? AND ${where}`;
   if (count) return Number(getDb().prepare("SELECT COUNT(*) AS n " + from).get(...args).n);
   const select = `SELECT id,chat_key,bot_id,text ${from} ORDER BY id ${latest ? "DESC" : "ASC"}`;
   if (!clean) return getDb().prepare(select+" LIMIT ?").all(...args,limit);
@@ -315,30 +315,6 @@ function cleanUtterance(raw) {
   return s;
 }
 
-export function getRecentMimicSamples(userId, { limit = 18, minLen = 2, maxLen = 28, cfg = loadConfig() } = {}) {
-  const uid = String(userId || "").trim();
-  if (!uid) return [];
-  try {
-    const rows = sampleRows(cfg,uid,{latest:true});
-    const seen = new Set();
-    const picked = [];
-    for (const r of rows) {
-      const s = cleanUtterance(r.text);
-      if (!s) continue;
-      const len = [...s].length;
-      if (len < minLen || len > maxLen) continue;
-      const key = s.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      picked.push(s);
-      if (picked.length >= limit) break;
-    }
-    return picked.reverse();
-  } catch {
-    return [];
-  }
-}
-
 export function isMimicTargetRecentlyActive(chatKey, cfg = {}, now = Date.now()) {
   if (cfg?.mimicStyleEnabled === false) return false;
   const uid = String(cfg?.mimicUserQQ || "").trim();
@@ -396,7 +372,16 @@ export function getMimicStatus(cfg = {}) {
     const cardLastId = Number(getAppMeta("mimic_card_last_log_id_"+styleOwner(cfg))) || 0;
     base.pendingCount = sampleRows(cfg,uid,{after:lastId,limit:250,latest:true}).filter(r=>cleanUtterance(r.text).length>=2).length;
     base.cardPendingCount = sampleRows(cfg,uid,{after:cardLastId,limit:400,latest:true}).filter(r=>cleanUtterance(r.text).length>=2).length;
-    base.sampleCount = getRecentMimicSamples(uid,{limit:18,cfg}).length;
+    const seenSamples = new Set();
+    for (const r of sampleRows(cfg, uid, { latest: true })) {
+      const s = cleanUtterance(r.text);
+      if (!s) continue;
+      const len = [...s].length;
+      if (len < 2 || len > 28) continue;
+      seenSamples.add(s.toLowerCase());
+      if (seenSamples.size >= 18) break;
+    }
+    base.sampleCount = seenSamples.size;
     return base;
   } catch {
     return base;
@@ -626,7 +611,19 @@ export async function runPersonaCardEvolution(cfg = {}, { customSummarizeFn = nu
     return { ok: false, ran: false, reason: `Few-Shot 数量校验未通过（得到 ${cleanPairs.length} 组，需 6~8 组），已保护原卡` };
   }
 
-  const nextFewShotText = cleanPairs.map((p) => `群友：${p.user}\n小哈：${p.reply}`).join("\n\n");
+  let replyPrefix = "";
+  for (const line of String(curFewShot || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+    const m = line.match(/^([^：:\s]{1,16})[：:]/);
+    if (m && m[1] && !/^(?:群友|用户|对方|user|路人|提问)$/i.test(m[1])) {
+      replyPrefix = m[1];
+      break;
+    }
+  }
+  if (!replyPrefix) {
+    const personaObj = getPersona(personaId);
+    replyPrefix = String(personaObj?.name || cfg?.botName || "我").trim() || "我";
+  }
+  const nextFewShotText = cleanPairs.map((p) => `群友：${p.user}\n${replyPrefix}：${p.reply}`).join("\n\n");
   if ([...nextFewShotText].length > 900) {
     return { ok: false, ran: false, reason: "Few-Shot 总字数超限，已保护原卡" };
   }

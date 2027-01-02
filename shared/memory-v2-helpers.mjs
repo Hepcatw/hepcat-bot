@@ -69,19 +69,8 @@ export function singleRecallTerm(text) {
   return /^[\u4e00-\u9fff]$/u.test(s) && !STOP_SINGLE.has(s) && !NOISE_CHAR.has(s) ? s : "";
 }
 
-export function hasTokenOverlap(textA, textB) {
-  const a = tokenize(textA);
-  const b = tokenize(textB);
-  if (!a.length || !b.length) return false;
-  const setB = new Set(b);
-  for (const t of a) {
-    if (setB.has(t)) return true;
-  }
-  return false;
-}
-
 // Recall ranking is deliberately broader than the evidence for extending retention.
-const GENERIC_RECALL = /(?:我[们俩]?|你们?|他们?|她们?|自己|喜欢|喜爱|爱好|偏好|平时|很爱|经常|最近|以前|之前|现在|还是|什么|怎么|为什么|哪个|记得|记住|知道|觉得|想要|一个|这个|那个|可以|就是|也是|真的|非常|比较|有点|特别|一直|\b(?:the|and|likes?|love|really)\b)/giu;
+const GENERIC_RECALL = /(?:我[们俩]?|你们?|他们?|她们?|本人|(?<![a-z0-9_])ta(?![a-z0-9_])|自己|喜欢|喜爱|爱好|偏好|平时|很爱|经常|最近|以前|之前|现在|还是|什么|怎么|为什么|哪个|记得|记住|知道|觉得|想要|一个|这个|那个|可以|就是|也是|真的|非常|比较|有点|特别|一直|\b(?:the|and|likes?|love|really)\b)/giu;
 const recallTerms = text => tokenize(String(text)
   .replace(GENERIC_RECALL," ")).filter(t=>[...t].length>1);
 export function strongRecallOverlap(query, content, subject="") {
@@ -94,6 +83,13 @@ export function strongRecallOverlap(query, content, subject="") {
   const name=String(subject||"").trim();
 
   const strip=s=>name.length>=2 ? s.split(name).join(" ") : s;
+  // Shared leading subjects and predicates do not identify the object.
+  const core=s=>strip(stripLeadingMemoryTs(s)).toLowerCase().replace(GENERIC_RECALL," ").trim()
+    .replace(/^(?:i |you |we )/,"").replace(/[吗呢呀啊?？]+$/,"");
+  const a=core(q), b=core(body);
+  let i=0;
+  while (i<a.length && a[i]===b[i]) i++;
+  if (i>=2 && !b.includes(a) && !a.includes(b) && i<a.length && i<b.length && !recallTerms(a.slice(i)).some(t=>recallTerms(b.slice(i)).includes(t))) return false;
   const terms=new Set(recallTerms(strip(body)));
   return recallTerms(strip(q)).some(t=>terms.has(t));
 }
@@ -106,7 +102,7 @@ export function memoryPreview(body,limit=96) {
   if (end<1) return "";
   const tail=body.slice(end+1);
   if (/(?:如果|只有|除非|假如|倘若|只要|前提是|条件是|当.+时|\bif\b|\bunless\b)/iu.test(prefix.slice(0,end+1))) return "";
-  if (/(?:不|没|无|勿|禁止|别再|例外|除|但|仅|只|才|否则|然而|不过|改|取消|作废|暂停|截至|截止|过期|到期|有效|期限|开始|之后|之前|如果|除非|限于|从|[年月日周天时]|(?:凌晨|上午|中午|下午|晚上|[一二三四五六七八九十两])点|[0-9]|except|unless|only|until|before|after|never|not\b|but\b)/iu.test(tail)) return "";
+  if (/(?:不|没|未|无|勿|禁止|别再|例外|除|但|仅|只|才|否则|然而|不过|改|取消|作废|暂停|截至|截止|过期|到期|有效|期限|开始|之后|之前|如果|除非|限于|从|[年月日周天时]|(?:凌晨|上午|中午|下午|晚上|[一二三四五六七八九十两])点|[0-9]|except|unless|only|until|before|after|never|not\b|but\b)/iu.test(tail)) return "";
   return prefix.slice(0,end+1).trimEnd()+"…";
 }
 
@@ -219,6 +215,75 @@ export function sameFact(a, b) {
   return Boolean(x && x === y);
 }
 
+// Same-person deduplication helper: only normalizes each row's OWN leading subject
+// when both rows are verified to belong to the exact same QQ and compatible provenance.
+export function samePersonFact(priorRow, incomingRow) {
+  if (!priorRow || !incomingRow) return false;
+  const uidA = String(priorRow.about_qq || priorRow.aboutQQ || "").trim();
+  const uidB = String(incomingRow.about_qq || incomingRow.aboutQQ || "").trim();
+  if (!/^\d{5,15}$/.test(uidA) || uidA !== uidB) return false;
+  if (String(priorRow.memory_scope || priorRow.memoryScope || "") !== String(incomingRow.memory_scope || incomingRow.memoryScope || "")) return false;
+  if (String(priorRow.memory_scope || priorRow.memoryScope || "") === "group") return false;
+  const spA = String(priorRow.speaker_qq || priorRow.speakerQQ || "").trim();
+  const spB = String(incomingRow.speaker_qq || incomingRow.speakerQQ || "").trim();
+  const firstHandA = !spA || spA === uidA;
+  const firstHandB = !spB || spB === uidB;
+  if (firstHandA !== firstHandB) return false;
+  const stripOwn = (row, allowPronouns) => {
+    const s = stripLeadingMemoryTs(String(row.content || "")).trim();
+    if (!s) return "";
+    const finish = (rest, stripped) => {
+      let out = rest.replace(/^[：:]\s*/u, "");
+      if (stripped) out = out.replace(/^的(?=[\p{L}\p{N}])/u, "");
+      return normalizedFact(out);
+    };
+    const ownNames = [...new Set([row.about_name, row.aboutName, row.subject]
+      .map((n) => String(n || "").trim())
+      .filter((n) => [...n].length >= 2 && !/^[\d\p{P}\p{S}\s]+$/u.test(n)))]
+      .sort((a, b) => b.length - a.length);
+    const knownFolded = new Set(
+      [row.about_name, row.aboutName, row.subject]
+        .map((n) => String(n || "").normalize("NFKC").toLowerCase().trim())
+        .filter(Boolean),
+    );
+    // Single-pass pure structural strip: AT MOST ONE leading self-subject.
+    // 1) Leading `Name(uid)` / `Name（uid）` matching this person's QQ (lead must be empty or exact known self-name).
+    const qqRe = new RegExp(`^([^\\s，,。；;：:、！？!?()（）]{0,24})\\s*[（(](?:QQ[号]?[：:\\s]*)?${uidA}[）)](?:[：:]\\s*)?`, "iu");
+    const qm = s.match(qqRe);
+    if (qm) {
+      const lead = String(qm[1] || "").trim();
+      const leadOk = !lead || knownFolded.has(lead.normalize("NFKC").toLowerCase());
+      if (leadOk) {
+        let rest = s.slice(qm[0].length).replace(/^[：:]\s*/u, "");
+        const afterTa = rest.match(/^ta(?![A-Za-z0-9_-])(?:[：:]\s*)?/iu);
+        if (afterTa) rest = rest.slice(afterTa[0].length);
+        return finish(rest, true);
+      }
+    }
+    // 2) Leading safe `TA`
+    const tm = s.match(/^ta(?![A-Za-z0-9_-])(?:[：:]\s*)?/iu);
+    if (tm) return finish(s.slice(tm[0].length), true);
+    // 3) Leading own stored name (>= 2 chars, ASCII word boundary safe)
+    for (const nm of ownNames) {
+      if (s.toLowerCase().startsWith(nm.toLowerCase())) {
+        const next = s[nm.length] || "";
+        if (!(/[A-Za-z0-9_-]/.test(nm.at(-1)) && /[A-Za-z0-9_-]/.test(next))) {
+          return finish(s.slice(nm.length), true);
+        }
+      }
+    }
+    // 4) Leading first-person pronoun (first-hand only)
+    if (allowPronouns) {
+      const pm = s.match(/^(?:本人|我|俺|咱)(?!们|俩)(?:[：:]\s*)?/u);
+      if (pm) return finish(s.slice(pm[0].length), true);
+    }
+    return finish(s, false);
+  };
+  const x = stripOwn(priorRow, firstHandA);
+  const y = stripOwn(incomingRow, firstHandB);
+  return Boolean(x && y && [...x].length >= 2 && x === y);
+}
+
 // Treat a bare technical word differently from a credential assignment.
 // Use ASCII identifier boundaries so Chinese prose can touch an English key.
 const SENSITIVE_SECRET_RE = /密码|口令|验证码|密钥|秘钥|激活码|提取码|兑换码|身份证|银行卡|(?<![a-z0-9])(?:api[._ -]?key|secret|(?:access|refresh|auth|bot|api|bearer)[_\s-]*token)(?![a-z0-9])|\bsk-[a-zA-Z0-9_-]{16,}|\bghp_[a-zA-Z0-9]{20,}/i;
@@ -266,10 +331,13 @@ export function simpleAliasRequest(text) {
 export function parseMemoryCommand(text) {
   const t = String(text || "").trim();
   if (!t) return null;
-  const noMem = t.match(/^(?:以后)?(?:别再?|不要)(?:记住我|记我了|记录我)$/);
-  if (noMem) return { action: "no_memory", enabled: true };
-  const allowMem = t.match(/^(?:可以|恢复)(?:记住我|记录我)$/);
-  if (allowMem) return { action: "no_memory", enabled: false };
+  const noMemBody = t.replace(/[\s\p{P}\p{S}\p{Extended_Pictographic}\uFE0E\uFE0F]+$/gu, "");
+  if (/^(?:(?:请|麻烦|你|以后|今后)\s*)*(?:别再?|不要再?)(?:记住我|记我|记录我)(?:了|吧|呀|啊)?$/u.test(noMemBody)) {
+    return { action: "no_memory", enabled: true };
+  }
+  if (/^(?:(?:请|麻烦|你|以后|今后)\s*)*(?:可以|恢复)(?:记住我|记我|记录我)(?:了|吧|呀|啊)?$/u.test(noMemBody)) {
+    return { action: "no_memory", enabled: false };
+  }
 
   const m = t.match(/^(?:请|麻烦|你)?\s*(记住|你要记得|要记得|忘掉|忘记|删掉记忆|别记了|别记|不要记)(?:[：:,，\s]+)?(.+?)\s*[。！!]*$/s);
   if (!m) return null;
@@ -364,8 +432,6 @@ export function pastWindow(query, now = Date.now()) {
   const hit = text.match(/(?:\d{4}年|去年|前年|今年)(?:\d{1,2}月)?|上个月|上月|昨天|前天/);
   if (hit) {
     const word = hit[0];
-    if (!/聊过|说过|提过|当时|那时|发生|哪天|那年|的事|回忆|记录|消息|还记得.*说|记得.*聊/.test(text)
-        && /(?:出生|生于|生日|哪年生|毕业|买的|买了|生产|出厂|发布的|上映|款的|入职|结婚|搬到|入手的|出生于)/.test(text)) return null;
     const n = shanghaiClock(now);
     let start;
     let end;
@@ -577,8 +643,7 @@ export function showBirthday(value, now = Date.now()) {
 export const GROUP_TALK_RE = /(群|群聊|群里|隔壁|他们|大家|那些人在聊)/;
 export const FOLLOW_UP_STARTER_RE = /^(那|所以|然后|刚才|刚刚|这个|那个|这事|几点|什么时候|在哪里|在哪|谁去)/u;
 
-const SMALL_TALK_RE = /^(早+|早安|早上好|午安|中午好|下午好|晚上好|晚安|你好|您好|哈喽|hello|hi|hey|在吗|在么|有人吗|嗯+|哦+|噢+|好+|好的|好呀|好哒|行|行吧|可以|收到|了解|明白|知道啦?|哈哈+|嘿嘿+|嘻嘻+|草|笑死|乐|确实|真的吗|真的假|6+|牛+|赞|ok|okay|拜拜|再见|溜了|来了|回来了|冒泡|打卡|签到|\+1|[？?！!。.,，~～\s]+)$/i;
-const HIGH_SALIENCE_RE = /(通知|公告|开黑|打本|上线|更新|维护|集合|约定|截止|改到|取消|发布|发售|售价|价格|钱|元|块|点钟|\d{1,2}[:点月日号]|\d{4,}|今天|今日|今晚|明天|后天|周[一二三四五六日天]|下周)/i;
+const HIGH_SALIENCE_RE = /\d{1,2}[:：点月日号]|\d{2,}|今天|今日|今晚|明天|后天|周[一二三四五六日天]|下周/u;
 const QUERY_STOPWORDS = new Set([
   "什么", "怎么", "多少", "哪个", "哪里", "哪儿", "是不是", "有没有", "一下", "一个",
   "这个", "那个", "今天", "刚才", "最近", "大家", "他们", "你们", "我们", "群里",
@@ -593,7 +658,8 @@ export function isSmallTalkLine(text) {
   const clean = cleanLine(text);
   if (!clean) return true;
   if (clean.length <= 2 && !/\d/.test(clean)) return true;
-  return SMALL_TALK_RE.test(clean);
+  const letters=clean.replace(/[^\p{L}\p{N}]/gu,"");
+  return letters.length<4 && !/\d/.test(letters) || new Set(letters).size<=1;
 }
 
 export function isHighSalienceFact(text) {

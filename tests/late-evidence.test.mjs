@@ -42,11 +42,11 @@ test("account-aware evidence, restored sources and explicit panel fields",async 
   await t.test("an eligible profile beyond eighty ignored authors is still selected",()=>{
     const ids=Array.from({length:81},(_,i)=>String(20000001+i));
     const target="30000001";
-    const insert=db.prepare("INSERT INTO memories(scope,subject,about_qq,content,status,source,created_at,tier) VALUES (?, '案例',?, '喜欢阅读', 'fact','self-distill',?,2)");
+    const insert=db.prepare("INSERT INTO memories(bot_id,scope,subject,about_qq,content,status,source,created_at,tier) VALUES (?, ?, '案例',?, '喜欢阅读', 'fact','self-distill',?,2)");
     const before=loadConfig();
     try {
-      insert.run(room,target,Date.now()-5000);
-      for(const id of ids) insert.run(room,id,Date.now());
+      insert.run(bot,room,target,Date.now()-5000);
+      for(const id of ids) insert.run(bot,room,id,Date.now());
       saveConfig({...before,ignoredBotIds:ids});
       assert.equal(m.listWikiCompileCandidates({minMemories:1,maxPeople:1})[0]?.userId,target);
     } finally {saveConfig(before);}
@@ -70,7 +70,7 @@ test("account-aware evidence, restored sources and explicit panel fields",async 
     try { assert.equal(m.saveChatImpression({chatKey:other,topics:"未开放"},{panel:true}),null); }
     finally {restrict(false);}
   });
-  await t.test("an unassigned legacy receipt only works in the single account context",()=>{
+  await t.test("an unassigned legacy receipt stays isolated until bound to the active account",()=>{
     const uid="13570022",quote="周末喜欢去游泳",logId=say(room,quote,uid);
     say(other,"这里有一条其他群的记录",uid);
     run("UPDATE chat_log SET bot_id='' WHERE id=?",logId);
@@ -78,12 +78,10 @@ test("account-aware evidence, restored sources and explicit panel fields",async 
     const prior=loadConfig();
     try {
       restrict(true);
-      assert.equal(m.getPromptProfile(uid).impression,quote);
-      const otherAccount=say(room,"另一账号的历史消息",uid);
-      run("UPDATE chat_log SET bot_id='15000888' WHERE id=?",otherAccount);
       assert.equal(m.getPromptProfile(uid).impression,"");
-      run("UPDATE chat_log SET bot_id=? WHERE id=?",bot,otherAccount);
-      saveConfig({...loadConfig(),accounts:{...loadConfig().accounts,"15000888":{botQQ:"15000888"}}});
+      run("UPDATE chat_log SET bot_id=? WHERE id=?",bot,logId);
+      assert.equal(m.getPromptProfile(uid).impression,quote);
+      run("UPDATE chat_log SET bot_id='15000888' WHERE id=?",logId);
       assert.equal(m.getPromptProfile(uid).impression,"");
     } finally {saveConfig(prior);}
   });

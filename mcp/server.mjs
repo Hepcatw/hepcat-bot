@@ -2,11 +2,12 @@
 import { getMimicStatus, reviewMimicCandidate, rollbackMimicStyle, rollbackPersonaFile, writeMimicStyleDelta } from "../shared/mimic.mjs";
 import fs from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_CHIME_KEYWORDS, getDataDir, loadConfig, normalizeGroupChimeOverrides, resolveModelId, saveConfig, resolveOneBotConnection } from "../shared/config.mjs";
+import { DEFAULT_CHIME_KEYWORDS, getDataDir, getGatewayIpcSock, isKnownModelFamily, isValidThinkingLevel, loadConfig, normalizeChatIdleRotateMin, normalizeGroupChimeOverrides, normalizeModelFamily, resolveModelId, saveConfig, resolveOneBotConnection } from "../shared/config.mjs";
+import { getSharedMlHealth } from "../shared/local-vector.mjs";
+import { mediaUrl } from "../shared/media-source.mjs";
 import { syncCatWorkspace, getCatWorkspaceMountStatus } from "../shared/workspace.mjs";
 import {
   FACT_TIERS,
@@ -46,7 +47,6 @@ import {
   savePersonaPerson,
   saveRelation,
   saveUserProfile,
-  searchMemories,
   searchMemoriesHybrid,
   listMemories,
   setAffinity,
@@ -59,7 +59,6 @@ import {
 import { runMemoryMaintenanceCycle } from "../shared/memory-distiller.mjs";
 import {
   buildImageSegment,
-  buildMessageSegments,
   callOneBotApi,
   getLoginInfo,
   sendGroupMsg,
@@ -73,7 +72,7 @@ import {
 import { sendFormattedQQMessage } from "../shared/outbound.mjs";
 import { deleteUserPersona, getPersona, listPersonas, saveUserPersona, sanitizePersonaId } from "../shared/personas.mjs";
 import { autoConfigureSnowLuma, inspectSnowLuma, startSnowLuma, stopSnowLuma } from "../shared/snowluma.mjs";
-import { hasExactStickerCodeword, listStickers, pickStickerByTag, summarizeCustomStickerTags } from "../shared/stickers.mjs";
+import { listStickers, pickStickerByTag, summarizeCustomStickerTags } from "../shared/stickers.mjs";
 import { blockUser, listBlockedUsers, unblockUser } from "../shared/safety-guard.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -109,6 +108,21 @@ const APP_CALLABLE_META = {
   ui: { visibility: ["model", "app"] },
 };
 
+// Only the open-panel tool has pane metadata. The built-in management tools
+// retain their original absence of app metadata and their independent access checks.
+function tool(name, description, properties = {}, required, meta = APP_CALLABLE_META) {
+  const inputSchema = { type: "object", properties };
+  if (required) inputSchema.required = required;
+  return { name, description, inputSchema, ...(meta && { _meta: meta }) };
+}
+
+const stringField = Object.freeze({ type: "string" });
+const integerField = Object.freeze({ type: "integer" });
+const numberField = Object.freeze({ type: "number" });
+const booleanField = Object.freeze({ type: "boolean" });
+const objectField = Object.freeze({ type: "object" });
+const stringList = Object.freeze({ type: "array", items: stringField });
+
 const TOOLS = [
   {
     name: "qq_open_panel",
@@ -117,642 +131,176 @@ const TOOLS = [
     inputSchema: { type: "object", properties: {} },
     _meta: APP_PANE_META,
   },
-  {
-    name: "qq_get_status",
-    description: "Check Hepcat Bot configuration, active persona, SnowLuma status, and active chat sessions.",
-    inputSchema: { type: "object", properties: {
-      summaryOnly: { type: "boolean", description: "Omit detailed memory and profile lists. Default false." },
-      includeAvatars: { type: "boolean" },
-      includeObsoleteMemories: { type: "boolean" },
-    } },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_token_usage",
-    description: "Query or clear per-group/per-chat LLM token usage analytics (24h trend, silent ratio, cache hit rate, per-chat breakdown).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        action: { type: "string", enum: ["stats", "clear"], description: "stats (default) or clear." },
-        rangeHours: { type: "number", description: "Time window in hours (24, 168, 720, or 0 for all time)." },
-        chatKey: { type: "string", description: "Optional chat key filter (e.g. group:123456 or private:123456)." },
-      },
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_send_message",
-    description: "Send a QQ message (private or group) through SnowLuma OneBot v11. Supports '|||' splitting and :表情名: / <sticker:tag>.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        targetType: { type: "string", enum: ["private", "group"] },
-        targetId: { type: "string" },
-        text: { type: "string" },
-        replyToMessageId: { type: "string" },
-        atUserId: { type: "string" },
-      },
-      required: ["targetType", "targetId", "text"],
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_persona_list",
-    description: "List all available QQ Bot persona cards (built-in and user custom) and show the active persona.",
-    inputSchema: { type: "object", properties: {} },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_persona_save",
-    description: "Create or update a user persona card (.md) and optionally set it as the active persona.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "string" },
-        name: { type: "string" },
-        tags: { type: "array", items: { type: "string" } },
-        body: { type: "string" },
-        activate: { type: "boolean" },
-      },
-      required: ["id", "body"],
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_persona_delete",
-    description: "Delete a user persona card. If it was the active persona, another card (or an empty persona) becomes active.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "string" },
-      },
-      required: ["id"],
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_update",
-    description: "Edit the text of an existing memory by ID and re-embed it for semantic search.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "integer" },
-        content: { type: "string" },
-        qq: { type: "string", description: "Person whose Wiki source is being corrected." },
-        expectedRevision: { type: "string", description: "Current Wiki source revision, required with qq." },
-      },
-      required: ["id", "content"],
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_snowluma_status",
-    description: "Inspect SnowLuma installation, WebUI status, onebot*.json configs, and OneBot login info.",
-    inputSchema: { type: "object", properties: {} },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_snowluma_autoconfig",
-    description: "Safely auto-configure SnowLuma onebot.json (or onebot_<qq>.json) with backup.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        botQQ: { type: "string" },
-        httpPort: { type: "integer" },
-        wsPort: { type: "integer" },
-      },
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_snowluma_start",
-    description: "Start SnowLuma detached in background (requires existing consent.json).",
-    inputSchema: { type: "object", properties: {} },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_snowluma_stop",
-    description: "Stop the running SnowLuma process.",
-    inputSchema: { type: "object", properties: {} },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_group_list",
-    description: "List joined QQ groups from OneBot (get_group_list) along with current groupWhitelist.",
-    inputSchema: { type: "object", properties: {} },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_save",
-    description: "Save a durable fact or preference to the QQ Bot SQLite FTS5 memory store.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        scope: { type: "string" },
-        subject: { type: "string" },
-        content: { type: "string" },
-        source: { type: "string", description: "Optional source. The management panel uses panel." },
-        importance: { type: "integer", description: "1 (trivial) to 5 (critical), default 3." },
-      },
-      required: ["scope", "content"],
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_search",
-    description: "Search QQ Bot SQLite FTS5 memories within allowed scopes (forgetting-curve & importance weighted).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        query: { type: "string" },
-        allowedScopes: { type: "array", items: { type: "string" } },
-        limit: { type: "integer" },
-      },
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_list",
-    description: "List QQ Bot memories directly (newest first) with optional scope filter and pagination.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        scope: { type: "string", description: "Optional scope filter, e.g. global, group:123, private:456" },
-        limit: { type: "integer", description: "Max items to return (default 30, max 100)" },
-        offset: { type: "integer", description: "Pagination offset (default 0)" },
-        includeObsolete: { type: "boolean" },
-        excludeDiary: { type: "boolean" },
-      },
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_supersede",
-    description: "Mark an outdated memory ID as obsolete (soft-delete, preserves history).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "integer" },
-        qq: { type: "string", description: "Person whose Wiki source is being corrected." },
-        expectedRevision: { type: "string", description: "Current Wiki source revision, required with qq." },
-      },
-      required: ["id"],
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_promote",
-    description: "Change a memory's retention tier (0=永久, 3=重要180天, 2=一般90天, 5=小事30天, 1=琐碎14天, 4=短暂3天).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "integer" },
-        tier: { type: "integer" },
-      },
-      required: ["id"],
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_no_memory",
-    description: "Toggle 'do not remember' privacy flag for a QQ user.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        userId: { type: "string" },
-        enabled: { type: "boolean" },
-      },
-      required: ["userId", "enabled"],
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_profile_get",
-    description: "Get a user's mini-dossier profile (nickname, impression, relationship).",
-    inputSchema: {
-      type: "object",
-      properties: { userId: { type: "string" } },
-      required: ["userId"],
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_profile_save",
-    description: "Create or update a user's mini-dossier profile (impression, relationship). Set overwrite=true to also clear fields with empty strings.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        userId: { type: "string" },
-        nickname: { type: "string" },
-        impression: { type: "string" },
-        relationship: { type: "string" },
-        overwrite: { type: "boolean" },
-        delete: { type: "boolean" },
-      },
-      required: ["userId"],
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_sticker_list",
-    description: "List collected stickers, optionally filtered by tag or note.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        query: { type: "string" },
-        limit: { type: "integer" },
-        offset: { type: "integer" },
-        includePreview: { type: "boolean" },
-      },
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_sticker_send",
-    description: "Send a sticker by tag or explicit URL to a QQ private/group chat.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        targetType: { type: "string", enum: ["private", "group"] },
-        targetId: { type: "string" },
-        tag: { type: "string" },
-        url: { type: "string" },
-      },
-      required: ["targetType", "targetId"],
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_poke",
-    description: "Send a QQ poke (戳一戳) to a user in private or group chat.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        userId: { type: "string" },
-        groupId: { type: "string" },
-      },
-      required: ["userId"],
-    },
-  },
-  {
-    name: "qq_group_admin",
-    description: "Execute a group admin action (ban, card, title, kick). Requires an authenticated management channel and groupAdminEnabled.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        action: { type: "string", enum: ["ban", "card", "title", "kick"] },
-        groupId: { type: "string" },
-        userId: { type: "string" },
-        durationSec: { type: "integer" },
-        value: { type: "string" },
-      },
-      required: ["action", "groupId", "userId"],
-    },
-  },
-  {
-    name: "qq_chat_history",
-    description: "Read or clear local QQ chat log messages for a chatKey ('group:<id>' or 'private:<id>'). Set action='clear' (with optional chatKey; omit chatKey to clear all).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        action: { type: "string", enum: ["list", "clear"] },
-        chatKey: { type: "string" },
-        limit: { type: "integer" },
-      },
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_config_update",
-    description: "Update QQ Bot runtime settings (paused, dryRun, ownerQQ, botName, activePersona, splitReplies, allowedGroups, stickers, proactive, groupAdminEnabled, etc.).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        paused: { type: "boolean" },
-        dryRun: { type: "boolean" },
-        ownerQQ: { type: "string" },
-        botName: { type: "string" },
-        mimicUserQQ: {type:"string",description:"Optional target for reviewed style proposals."},
-        mimicStyleEnabled: {type:"boolean"},
-        mimicYieldSeconds: {type:"integer",minimum:0,maximum:600},
-        modelFamily: { type: "string" },
-        thinkingLevel: { type: "string", enum: ["low", "medium", "high", "xhigh"] },
-        activePersona: { type: "string" },
-        splitReplies: { type: "boolean" },
-        allowedGroups: { type: "array", items: { type: "string" } },
-        allowAllGroups: { type: "boolean" },
-        allowPrivateNonOwner: { type: "boolean" },
-        requireMentionInGroup: { type: "boolean" },
-        groupDebounceMs: { type: "integer" },
-        privateDebounceMs: { type: "integer" },
-        smartDebounceEnabled: { type: "boolean" },
-        smartDebounceIncompleteMs: { type: "integer" },
-        smartDebounceMaxWaitMs: { type: "integer" },
-        groupChimeInProbability: { type: "integer" },
-        groupChimeCooldownMin: { type: "integer", description: "Default per-group chime-in cooldown in minutes (0-120, 0=no cooldown)." },
-        groupChimeMaxPerHour: { type: "integer", description: "Default per-group max chime-ins per hour (0-60, 0=unlimited)." },
-        groupChimeOverrides: { type: "object", description: "Per-group chime-in overrides keyed by groupId: { [groupId]: { maxPerHour?, cooldownMin?, probability? } }." },
-        groupFollowUpReplies: { type: "integer", description: "0-10 follow-up replies after wake-up in a group without requiring another @mention." },
-        ignoredBotIds: { type: "array", items: { type: "string" }, description: "QQ IDs of other bots to ignore at 0-token in group chats." },
-        chimeKeywords: { type: "string", description: "Comma-separated interest keywords that boost group chime-in probability (empty string disables keyword boost)." },
-        workingMemoryTurns: { type: "integer", minimum:0, maximum:256, description:"ACP compact replay window on session creation, in dialogue turns." },
-        episodicMemoryEnabled: { type: "boolean", description:"Keep incremental local episode summaries across turns." },
-        firstTurnRecentContextLines: { type: "integer", description: "0-40 preceding chat lines injected as [RECENT] on the first turn of a new session." },
-        maxRecentContextLines: { type: "integer", description: "0-20 preceding chat lines injected as [RECENT]." },
-        maxGroupBatchItems: { type: "integer", description: "1-20 max group messages merged per batch." },
-        maxMsgChars: { type: "integer", description: "40-1000 max chars for casual group messages." },
-        maxDirectMsgChars: { type: "integer", description: "80-2000 max chars for private or directly addressed messages." },
-        maxMemoriesPerTurn: { type: "integer", description: "0-10 max pre-fetched memories injected per turn." },
-        groupAdminEnabled: { type: "boolean" },
-        stickerSendProbability: { type: "integer", description: "0-100 probability percentage for sending stickers." },
-        customStickerPriority: { type: "integer", description: "0-100 probability percentage to prefer custom/stolen stickers over built-in stickers when both match." },
-        proactiveEnabled: { type: "boolean" },
-        proactiveIntervalMin: { type: "integer" },
-        proactiveQuietStart: { type: "integer" },
-        proactiveQuietEnd: { type: "integer" },
-        memoryDistillEnabled: { type: "boolean" },
-        memoryDistillMinMessages: { type: "integer" },
-        memoryDistillIntervalMin: { type: "integer" },
-        memoryDistillPresentOnly: { type: "boolean" },
-        memoryDistillDailyBatches: { type: "integer" },
-        memoryGroupImpressionEnabled: { type: "boolean" },
-        memoryShortTermEnabled: { type: "boolean" },
-        memoryShortTermHours: { type: "number" },
-        memoryShortTermChars: { type: "integer" },
-        memoryGroupPublicEnabled: { type: "boolean" },
-        memoryTierGrowEnabled: { type: "boolean" },
-        assocEnabled: { type: "boolean" },
-        assocExtraSlots: { type: "integer" },
-        assocHops: { type: "integer" },
-        assocMinSim: { type: "number" },
-        assocPerNode: { type: "integer" },
-        assocHopDecay: { type: "number" },
-        crossSessionEnabled: { type: "boolean" },
-        crossSessionMaxChars: { type: "integer" },
-        crossSessionMaxHours: { type: "integer" },
-        memoryCompressEnabled: { type: "boolean" },
-        memoryCompressAfterDays: { type: "integer" },
-        affinityEnabled: { type: "boolean" },
-        pokeCooldownSec: { type: "integer" },
-        groupWelcomeEnabled: { type: "boolean" },
-        welcomeCooldownSec: { type: "integer" },
-        morningWeatherCity: { type: "string" },
-        autoThinkingRouter: { type: "boolean" },
-        catWorkspaceMountDismissed: { type: "boolean" },
-        snowlumaConfigDir: { type: "string", description: "Custom SnowLuma root or config directory path (e.g. E:\\SnowLuma or E:\\SnowLuma\\config)." },
-        onebotHttpUrl: { type: "string", description: "Manual OneBot v11 HTTP API URL (e.g. http://127.0.0.1:3000) for NapCat/LLOneBot/Lagrange/remote SnowLuma." },
-        onebotHttpToken: { type: "string", description: "Manual OneBot v11 HTTP access token (pass '__CLEAR__' to clear)." },
-        onebotWsUrl: { type: "string", description: "Manual OneBot v11 WebSocket URL (e.g. ws://127.0.0.1:3001)." },
-        onebotWsToken: { type: "string", description: "Manual OneBot v11 WebSocket access token (pass '__CLEAR__' to clear)." },
-        blockUserId: { type: "string" },
-        blockReason: { type: "string" },
-        unblockUserId: { type: "string" },
-      },
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_distill_now",
-    description: "Run an immediate Aurabot-style background memory distillation pass.",
-    inputSchema: { type: "object", properties: { force: { type: "boolean" } } },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_relation_save",
-    description: "Add or update a person-to-person relation tuple.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        chatKey: { type: "string" },
-        subjName: { type: "string" },
-        subjQQ: { type: "string" },
-        pred: { type: "string" },
-        objName: { type: "string" },
-        objQQ: { type: "string" },
-        speakerQQ: { type: "string" },
-        quote: { type: "string" },
-      },
-      required: ["subjName", "pred", "objName"],
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_relation_delete",
-    description: "Delete a relation tuple by id.",
-    inputSchema: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_impression_save",
-    description: "Save or update a group/private chat impression.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        chatKey: { type: "string" },
-        vibe: { type: "string" },
-        topics: { type: "string" },
-        impression: { type: "string" },
-        shortTerm: { type: "string" },
-        overwrite: { type: "boolean" },
-      },
-      required: ["chatKey"],
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_impression_delete",
-    description: "Delete a group/private chat impression.",
-    inputSchema: { type: "object", properties: { chatKey: { type: "string" } }, required: ["chatKey"] },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_restore",
-    description: "Restore an obsolete memory back to active state.",
-    inputSchema: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_recalls",
-    description: "List or clear memory recall debug logs.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        action: { type: "string", enum: ["list", "clear"] },
-        limit: { type: "integer" },
-      },
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_assoc_preview",
-    description: "Preview 1-2 hop vector association recall, or rebuild the memory_assoc graph.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        action: { type: "string", enum: ["preview", "rebuild"] },
-        query: { type: "string" },
-        allowedScopes: { type: "array", items: { type: "string" } },
-        limit: { type: "integer" },
-        hops: { type: "integer" },
-      },
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_affinity",
-    description: "Nudge or set a user's affinity score (-100..+100).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        userId: { type: "string" },
-        delta: { type: "number" },
-        score: { type: "number" },
-        reason: { type: "string" },
-      },
-      required: ["userId"],
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_maintain",
-    description: "Archive expired memories locally and optionally compress or merge older memories.",
-    inputSchema: { type: "object", properties: { force: { type: "boolean" } } },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_compile_wiki",
-    description: "Synthesize objective fact Wiki cards for active people (or a specific userId) from their fragmented memories.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        userId: { type: "string" },
-        force: { type: "boolean" },
-        maxPeople: { type: "integer" },
-      },
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_mimic_evolve",
-    description: "Generate a review-only style or card draft, review a specific draft, or manage approved revisions.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        action: { type: "string", enum: ["evolve","save","clear","card_evolve","card_rollback","delta_rollback","approve","reject"] },
-        kind: { type:"string",enum:["delta","card"] },
-        candidateId: { type:"string" },
-        force: { type: "boolean" },
-        text: { type: "string" },
-      },
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_persona_wall_overview",
-    description: "List all known people for the Aurabot-style Persona Wall with affinity, tags, groups, activity, and counts.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        includeAvatars: { type: "boolean" },
-        groupNames: { type: "object" },
-      },
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_persona_wall_person",
-    description: "Get full Persona Wall detail for a specific user QQ.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        qq: { type: "string" },
-        notesLimit: { type: "integer" },
-        groupNames: { type: "object" },
-      },
-      required: ["qq"],
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_persona_wall_notes",
-    description: "Load more paginated memories about a person in the Persona Wall.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        qq: { type: "string" },
-        limit: { type: "integer" },
-        offset: { type: "integer" },
-      },
-      required: ["qq"],
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_persona_wall_save",
-    description: "Save impression fields and tags for a person in the Persona Wall.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        qq: { type: "string" },
-        nickname: { type: "string" },
-        alias: { type: "string" },
-        relationship: { type: "string" },
-        style: { type: "string" },
-        persona: { type: "string" },
-        handle: { type: "string" },
-        birthday: { type: "string" },
-        impression: { type: "string" },
-        text: { type: "string" },
-        isAutomated: { type: "boolean" },
-        tags: { type: "array", items: { type: "string" } },
-      },
-      required: ["qq"],
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_persona_wall_delete",
-    description: "Delete a person profile and archive all memories/relations about them.",
-    inputSchema: { type: "object", properties: { qq: { type: "string" } }, required: ["qq"] },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_persona_wall_reset",
-    description: "Clear a person's memories and reset their private chat session.",
-    inputSchema: { type: "object", properties: { qq: { type: "string" } }, required: ["qq"] },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_relation_update",
-    description: "Update an existing person-to-person relation tuple.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "integer" },
-        subjName: { type: "string" },
-        pred: { type: "string" },
-        objName: { type: "string" },
-        subjQQ: { type: "string" },
-        objQQ: { type: "string" },
-        quote: { type: "string" },
-      },
-      required: ["id", "subjName", "pred", "objName"],
-    },
-    _meta: APP_CALLABLE_META,
-  },
-  {
-    name: "qq_memory_related",
-    description: "List memories related to a specific memory id.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "integer" },
-        limit: { type: "integer" },
-      },
-      required: ["id"],
-    },
-    _meta: APP_CALLABLE_META,
-  },
+  tool("qq_get_status", "Check Hepcat Bot configuration, active persona, SnowLuma status, and active chat sessions.", {
+    summaryOnly: { type: "boolean", description: "Omit detailed memory and profile lists. Default false." },
+    includeAvatars: booleanField, includeObsoleteMemories: booleanField,
+  }),
+  tool("qq_token_usage", "Query or clear per-group/per-chat LLM token usage analytics (24h trend, silent ratio, cache hit rate, per-chat breakdown).", {
+    action: { type: "string", enum: ["stats", "clear"], description: "stats (default) or clear." },
+    rangeHours: { type: "number", description: "Time window in hours (24, 168, 720, or 0 for all time)." },
+    chatKey: { type: "string", description: "Optional chat key filter (e.g. group:123456 or private:123456)." },
+  }),
+  tool("qq_send_message", "Send a QQ message (private or group) through SnowLuma OneBot v11. Supports '|||' splitting and :表情名: / <sticker:tag>.", {
+    targetType: { type: "string", enum: ["private", "group"] }, targetId: stringField,
+    text: stringField, replyToMessageId: stringField, atUserId: stringField,
+  }, ["targetType", "targetId", "text"]),
+  tool("qq_persona_list", "List all available QQ Bot persona cards (built-in and user custom) and show the active persona."),
+  tool("qq_persona_save", "Create or update a user persona card (.md) and optionally set it as the active persona.", {
+    id: stringField, name: stringField, tags: stringList, body: stringField,
+    activate: booleanField,
+  }, ["id", "body"]),
+  tool("qq_persona_delete", "Delete a user persona card. If it was the active persona, another card (or an empty persona) becomes active.", { id: stringField }, ["id"]),
+  tool("qq_memory_update", "Edit the text of an existing memory by ID and re-embed it for semantic search.", {
+    id: integerField, content: stringField,
+    qq: { type: "string", description: "Person whose Wiki source is being corrected." },
+    expectedRevision: { type: "string", description: "Current Wiki source revision, required with qq." },
+  }, ["id", "content"]),
+  tool("qq_snowluma_status", "Inspect SnowLuma installation, WebUI status, onebot*.json configs, and OneBot login info."),
+  tool("qq_snowluma_autoconfig", "Safely auto-configure SnowLuma onebot.json (or onebot_<qq>.json) with backup.", { botQQ: stringField, httpPort: integerField, wsPort: integerField }),
+  tool("qq_snowluma_start", "Start SnowLuma detached in background (requires existing consent.json)."),
+  tool("qq_snowluma_stop", "Stop the running SnowLuma process."),
+  tool("qq_group_list", "List joined QQ groups from OneBot (get_group_list) along with current groupWhitelist."),
+  tool("qq_memory_save", "Save a durable fact or preference to the QQ Bot SQLite FTS5 memory store.", {
+    scope: stringField, subject: stringField, content: stringField,
+    source: { type: "string", description: "Optional source. The management panel uses panel." },
+    importance: { type: "integer", description: "1 (trivial) to 5 (critical), default 3." },
+  }, ["scope", "content"]),
+  tool("qq_memory_search", "Search QQ Bot SQLite FTS5 memories within allowed scopes (forgetting-curve & importance weighted).", { query: stringField, allowedScopes: stringList, limit: integerField }),
+  tool("qq_memory_list", "List QQ Bot memories directly (newest first) with optional scope filter and pagination.", {
+    scope: { type: "string", description: "Optional scope filter, e.g. global, group:123, private:456" },
+    limit: { type: "integer", description: "Max items to return (default 30, max 100)" },
+    offset: { type: "integer", description: "Pagination offset (default 0)" },
+    includeObsolete: booleanField, excludeDiary: booleanField,
+  }),
+  tool("qq_memory_supersede", "Mark an outdated memory ID as obsolete (soft-delete, preserves history).", {
+    id: integerField,
+    qq: { type: "string", description: "Person whose Wiki source is being corrected." },
+    expectedRevision: { type: "string", description: "Current Wiki source revision, required with qq." },
+  }, ["id"]),
+  tool("qq_memory_promote", "Change a memory's retention tier (0=永久, 3=重要180天, 2=一般90天, 5=小事30天, 1=琐碎14天, 4=短暂3天).", { id: integerField, tier: integerField }, ["id"]),
+  tool("qq_memory_no_memory", "Toggle 'do not remember' privacy flag for a QQ user.", { userId: stringField, enabled: booleanField }, ["userId", "enabled"]),
+  tool("qq_profile_get", "Get a user's mini-dossier profile (nickname, impression, relationship).", { userId: stringField }, ["userId"]),
+  tool("qq_profile_save", "Create or update a user's mini-dossier profile (impression, relationship). Set overwrite=true to also clear fields with empty strings.", {
+    userId: stringField, nickname: stringField, impression: stringField, relationship: stringField,
+    overwrite: booleanField, delete: booleanField,
+  }, ["userId"]),
+  tool("qq_sticker_list", "List collected stickers, optionally filtered by tag or note.", {
+    query: stringField, limit: integerField, offset: integerField, includePreview: booleanField,
+  }),
+  tool("qq_sticker_send", "Send a sticker by tag or explicit URL to a QQ private/group chat.", {
+    targetType: { type: "string", enum: ["private", "group"] }, targetId: stringField,
+    tag: stringField, url: stringField,
+  }, ["targetType", "targetId"]),
+  tool("qq_poke", "Send a QQ poke (戳一戳) to a user in private or group chat.", { userId: stringField, groupId: stringField }, ["userId"], null),
+  tool("qq_group_admin", "Execute a group admin action (ban, card, title, kick). Requires an authenticated management channel and groupAdminEnabled.", {
+    action: { type: "string", enum: ["ban", "card", "title", "kick"] }, groupId: stringField,
+    userId: stringField, durationSec: integerField, value: stringField,
+  }, ["action", "groupId", "userId"], null),
+  tool("qq_chat_history", "Read or clear local QQ chat log messages for a chatKey ('group:<id>' or 'private:<id>'). Set action='clear' (with optional chatKey; omit chatKey to clear all).", {
+    action: { type: "string", enum: ["list", "clear"] }, chatKey: stringField, limit: integerField,
+  }),
+  tool("qq_config_update", "Update QQ Bot runtime settings (paused, dryRun, ownerQQ, botName, activePersona, splitReplies, allowedGroups, stickers, proactive, groupAdminEnabled, etc.).", {
+    paused: { type: "boolean" }, dryRun: { type: "boolean" }, ownerQQ: { type: "string" },
+    botName: { type: "string" },
+    mimicUserQQ: { type: "string", description: "Optional target for reviewed style proposals." },
+    mimicStyleEnabled: { type: "boolean" },
+    mimicYieldSeconds: { type: "integer", minimum: 0, maximum: 600 },
+    modelFamily: { type: "string" },
+    thinkingLevel: { type: "string", enum: ["low", "medium", "high", "xhigh"] },
+    activePersona: { type: "string" }, splitReplies: { type: "boolean" },
+    allowedGroups: { type: "array", items: { type: "string" } },
+    allowAllGroups: { type: "boolean" }, allowPrivateNonOwner: { type: "boolean" },
+    requireMentionInGroup: { type: "boolean" }, groupDebounceMs: { type: "integer" },
+    privateDebounceMs: { type: "integer" }, smartDebounceEnabled: { type: "boolean" },
+    smartDebounceIncompleteMs: { type: "integer" }, smartDebounceMaxWaitMs: { type: "integer" },
+    groupChimeInProbability: { type: "integer" },
+    groupChimeCooldownMin: { type: "integer", description: "Default per-group chime-in cooldown in minutes (0-120, 0=no cooldown)." },
+    groupChimeMaxPerHour: { type: "integer", description: "Default per-group max chime-ins per hour (0-60, 0=unlimited)." },
+    groupChimeOverrides: { type: "object", description: "Per-group chime-in overrides keyed by groupId: { [groupId]: { maxPerHour?, cooldownMin?, probability? } }." },
+    groupFollowUpReplies: { type: "integer", description: "0-10 follow-up replies after wake-up in a group without requiring another @mention." },
+    ignoredBotIds: { type: "array", items: { type: "string" }, description: "QQ IDs of other bots to ignore at 0-token in group chats." },
+    chimeKeywords: { type: "string", description: "Comma-separated interest keywords that boost group chime-in probability (empty string disables keyword boost)." },
+    workingMemoryTurns: { type: "integer", minimum: 0, maximum: 256, description: "ACP compact replay window on session creation, in dialogue turns." },
+    episodicMemoryEnabled: { type: "boolean", description: "Keep incremental local episode summaries across turns." },
+    firstTurnRecentContextLines: { type: "integer", description: "0-40 preceding chat lines injected as [RECENT] on the first turn of a new session." },
+    maxRecentContextLines: { type: "integer", description: "0-20 preceding chat lines injected as [RECENT]." },
+    maxGroupBatchItems: { type: "integer", description: "1-20 max group messages merged per batch." },
+    maxMsgChars: { type: "integer", description: "40-1000 max chars for casual group messages." },
+    maxDirectMsgChars: { type: "integer", description: "80-2000 max chars for private or directly addressed messages." },
+    maxMemoriesPerTurn: { type: "integer", description: "0-10 max pre-fetched memories injected per turn." },
+    groupAdminEnabled: { type: "boolean" },
+    stickerSendProbability: { type: "integer", description: "0-100 probability percentage for sending stickers." },
+    customStickerPriority: { type: "integer", description: "0-100 probability percentage to prefer custom/stolen stickers over built-in stickers when both match." },
+    proactiveEnabled: { type: "boolean" }, proactiveIntervalMin: { type: "integer" },
+    proactiveQuietStart: { type: "integer" }, proactiveQuietEnd: { type: "integer" },
+    chatIdleRotateMin: { type: "integer", description: "1-1440 idle minutes before rotating ordinary private/group sessions." },
+    memoryDistillEnabled: { type: "boolean" }, memoryDistillMinMessages: { type: "integer" },
+    memoryDistillIntervalMin: { type: "integer" }, memoryDistillPresentOnly: { type: "boolean" },
+    memoryDistillDailyBatches: { type: "integer" },
+    memoryGroupImpressionEnabled: { type: "boolean" }, memoryShortTermEnabled: { type: "boolean" },
+    memoryShortTermHours: { type: "number" }, memoryShortTermChars: { type: "integer" },
+    memoryGroupPublicEnabled: { type: "boolean" }, memoryTierGrowEnabled: { type: "boolean" },
+    assocEnabled: { type: "boolean" }, assocExtraSlots: { type: "integer" },
+    assocHops: { type: "integer" }, assocMinSim: { type: "number" },
+    assocPerNode: { type: "integer" }, assocHopDecay: { type: "number" },
+    crossSessionEnabled: { type: "boolean" }, crossSessionMaxChars: { type: "integer" },
+    crossSessionMaxHours: { type: "integer" }, memoryCompressEnabled: { type: "boolean" },
+    memoryCompressAfterDays: { type: "integer" }, affinityEnabled: { type: "boolean" },
+    pokeCooldownSec: { type: "integer" }, groupWelcomeEnabled: { type: "boolean" },
+    welcomeCooldownSec: { type: "integer" }, morningWeatherCity: { type: "string" },
+    autoThinkingRouter: { type: "boolean" }, catWorkspaceMountDismissed: { type: "boolean" },
+    snowlumaConfigDir: { type: "string", description: "Custom SnowLuma root or config directory path (e.g. E:\\SnowLuma or E:\\SnowLuma\\config)." },
+    onebotHttpUrl: { type: "string", description: "Manual OneBot v11 HTTP API URL (e.g. http://127.0.0.1:3000) for NapCat/LLOneBot/Lagrange/remote SnowLuma." },
+    onebotHttpToken: { type: "string", description: "Manual OneBot v11 HTTP access token (pass '__CLEAR__' to clear)." },
+    onebotWsUrl: { type: "string", description: "Manual OneBot v11 WebSocket URL (e.g. ws://127.0.0.1:3001)." },
+    onebotWsToken: { type: "string", description: "Manual OneBot v11 WebSocket access token (pass '__CLEAR__' to clear)." },
+    blockUserId: { type: "string" }, blockReason: { type: "string" },
+    unblockUserId: { type: "string" },
+  }),
+  tool("qq_memory_distill_now", "Run an immediate Aurabot-style background memory distillation pass.", { force: booleanField }),
+  tool("qq_memory_relation_save", "Add or update a person-to-person relation tuple.", {
+    chatKey: stringField, subjName: stringField, subjQQ: stringField, pred: stringField,
+    objName: stringField, objQQ: stringField, speakerQQ: stringField, quote: stringField,
+  }, ["subjName", "pred", "objName"]),
+  tool("qq_memory_relation_delete", "Delete a relation tuple by id.", { id: integerField }, ["id"]),
+  tool("qq_memory_impression_save", "Save or update a group/private chat impression.", {
+    chatKey: stringField, vibe: stringField, topics: stringField, impression: stringField,
+    shortTerm: stringField, overwrite: booleanField,
+  }, ["chatKey"]),
+  tool("qq_memory_impression_delete", "Delete a group/private chat impression.", { chatKey: stringField }, ["chatKey"]),
+  tool("qq_memory_restore", "Restore an obsolete memory back to active state.", { id: integerField }, ["id"]),
+  tool("qq_memory_recalls", "List or clear memory recall debug logs.", {
+    action: { type: "string", enum: ["list", "clear"] }, limit: integerField,
+  }),
+  tool("qq_memory_assoc_preview", "Preview 1-2 hop vector association recall, or rebuild the memory_assoc graph.", {
+    action: { type: "string", enum: ["preview", "rebuild"] }, query: stringField,
+    allowedScopes: stringList, limit: integerField, hops: integerField,
+  }),
+  tool("qq_memory_affinity", "Nudge or set a user's affinity score (-100..+100).", {
+    userId: stringField, delta: numberField, score: numberField, reason: stringField,
+  }, ["userId"]),
+  tool("qq_memory_maintain", "Archive expired memories locally and optionally compress or merge older memories.", { force: booleanField }),
+  tool("qq_memory_compile_wiki", "Synthesize objective fact Wiki cards for active people (or a specific userId) from their fragmented memories.", { userId: stringField, force: booleanField, maxPeople: integerField }),
+  tool("qq_mimic_evolve", "Generate a review-only style or card draft, review a specific draft, or manage approved revisions.", {
+    action: { type: "string", enum: ["evolve", "save", "clear", "card_evolve", "card_rollback", "delta_rollback", "approve", "reject"] },
+    kind: { type: "string", enum: ["delta", "card"] }, candidateId: stringField,
+    force: booleanField, text: stringField,
+  }),
+  tool("qq_persona_wall_overview", "List all known people for the Aurabot-style Persona Wall with affinity, tags, groups, activity, and counts.", { includeAvatars: booleanField, groupNames: objectField }),
+  tool("qq_persona_wall_person", "Get full Persona Wall detail for a specific user QQ.", { qq: stringField, notesLimit: integerField, groupNames: objectField }, ["qq"]),
+  tool("qq_persona_wall_notes", "Load more paginated memories about a person in the Persona Wall.", { qq: stringField, limit: integerField, offset: integerField }, ["qq"]),
+  tool("qq_persona_wall_save", "Save impression fields and tags for a person in the Persona Wall.", {
+    qq: stringField, nickname: stringField, alias: stringField, relationship: stringField,
+    style: stringField, persona: stringField, handle: stringField, birthday: stringField,
+    impression: stringField, text: stringField, isAutomated: booleanField, tags: stringList,
+  }, ["qq"]),
+  tool("qq_persona_wall_delete", "Delete a person profile and archive all memories/relations about them.", { qq: stringField }, ["qq"]),
+  tool("qq_persona_wall_reset", "Clear a person's memories and reset their private chat session.", { qq: stringField }, ["qq"]),
+  tool("qq_memory_relation_update", "Update an existing person-to-person relation tuple.", {
+    id: integerField, subjName: stringField, pred: stringField, objName: stringField,
+    subjQQ: stringField, objQQ: stringField, quote: stringField,
+  }, ["id", "subjName", "pred", "objName"]),
+  tool("qq_memory_related", "List memories related to a specific memory id.", { id: integerField, limit: integerField }, ["id"]),
 ];
 
 function buildSelfContainedPanelHtml() {
@@ -812,14 +360,84 @@ async function sendSegmentsToTarget(conn, targetType, targetId, segments) {
 }
 
 const AVATAR_CACHE_TTL_MS = 7 * 24 * 3600 * 1000;
+const AVATAR_MEM_CACHE_MAX = 256;
+const AVATAR_TOTAL_BUDGET_MS = 6000;
 const avatarMemCache = new Map(); // qq -> { dataUri, at }
 
-async function fetchAvatarDataUri(qq) {
+function setAvatarMemCache(key, entry) {
+  if (avatarMemCache.has(key)) avatarMemCache.delete(key);
+  while (avatarMemCache.size >= AVATAR_MEM_CACHE_MAX) {
+    const oldest = avatarMemCache.keys().next().value;
+    if (oldest === undefined) break;
+    avatarMemCache.delete(oldest);
+  }
+  avatarMemCache.set(key, entry);
+}
+
+function getAvatarMemCache(key, now) {
+  const mem = avatarMemCache.get(key);
+  if (!mem) return null;
+  if (now - mem.at >= AVATAR_CACHE_TTL_MS) {
+    avatarMemCache.delete(key);
+    return null;
+  }
+  avatarMemCache.delete(key);
+  avatarMemCache.set(key, mem);
+  return mem;
+}
+
+function isApprovedStickerUrl(rawUrl) {
+  const raw = String(rawUrl || "").trim();
+  if (!raw || raw.includes("\0")) return false;
+  if (/^https:\/\//i.test(raw)) {
+    try {
+      const u = mediaUrl(raw);
+      return u.protocol === "https:";
+    } catch {
+      return false;
+    }
+  }
+  let localPath = raw;
+  if (/^file:/i.test(raw)) {
+    try {
+      const u = new URL(raw);
+      if (u.hostname || u.search || u.hash) return false;
+      localPath = fileURLToPath(u);
+    } catch {
+      return false;
+    }
+  }
+  if (!path.isAbsolute(localPath) || /^[\\/]{2}/.test(localPath)) return false;
+  const candidate = path.resolve(localPath);
+  const approvedDirs = [
+    path.join(getDataDir(), "stickers"),
+    path.resolve(__dirname, "..", "assets", "stickers"),
+    path.resolve(__dirname, "..", "assets", "special-stickers"),
+  ];
+  const within = (dir, file) => {
+    const rel = path.relative(dir, file);
+    return Boolean(rel && !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep));
+  };
+  for (const dir of approvedDirs) {
+    if (!within(dir, candidate)) continue;
+    try {
+      if (fs.lstatSync(dir).isSymbolicLink() || fs.lstatSync(candidate).isSymbolicLink()) return false;
+      const realDir = fs.realpathSync(dir);
+      const realCand = fs.realpathSync(candidate);
+      if (within(realDir, realCand)) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+async function fetchAvatarDataUri(qq, timeoutMs = 3000) {
   const cleanQQ = String(qq || "").trim();
   if (!/^\d{5,15}$/.test(cleanQQ)) return "";
   const now = Date.now();
-  const mem = avatarMemCache.get(cleanQQ);
-  if (mem && now - mem.at < AVATAR_CACHE_TTL_MS) return mem.dataUri;
+  const mem = getAvatarMemCache(cleanQQ, now);
+  if (mem) return mem.dataUri;
 
   const dir = path.join(getDataDir(), "avatars");
   const filePath = path.join(dir, `${cleanQQ}.jpg`);
@@ -829,17 +447,21 @@ async function fetchAvatarDataUri(qq) {
       if (stat.size > 100 && now - stat.mtimeMs < AVATAR_CACHE_TTL_MS) {
         const b64 = fs.readFileSync(filePath).toString("base64");
         const dataUri = `data:image/jpeg;base64,${b64}`;
-        avatarMemCache.set(cleanQQ, { dataUri, at: now });
+        setAvatarMemCache(cleanQQ, { dataUri, at: now });
         return dataUri;
       }
     }
   } catch {}
 
+  const effectiveTimeout = Math.max(200, Math.min(3000, Number(timeoutMs) || 3000));
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 3000);
+  const timer = setTimeout(() => ctrl.abort(), effectiveTimeout);
   try {
     const res = await fetch(`https://q1.qlogo.cn/g?b=qq&nk=${cleanQQ}&s=100`, { signal: ctrl.signal });
-    if (!res.ok) return "";
+    if (!res.ok) {
+      await res.body?.cancel?.().catch(() => {});
+      return "";
+    }
     const arrBuf = await res.arrayBuffer();
     if (arrBuf.byteLength < 100 || arrBuf.byteLength > 200 * 1024) return "";
     const buf = Buffer.from(arrBuf);
@@ -847,7 +469,7 @@ async function fetchAvatarDataUri(qq) {
     fs.writeFileSync(filePath, buf);
     const ct = (res.headers.get("content-type") || "image/jpeg").split(";")[0].trim();
     const dataUri = `data:${ct};base64,${buf.toString("base64")}`;
-    avatarMemCache.set(cleanQQ, { dataUri, at: now });
+    setAvatarMemCache(cleanQQ, { dataUri, at: now });
     return dataUri;
   } catch {
     return "";
@@ -856,13 +478,16 @@ async function fetchAvatarDataUri(qq) {
   }
 }
 
-async function buildAvatarMap(qqList = []) {
+async function buildAvatarMap(qqList = [], { deadlineAt = Date.now() + AVATAR_TOTAL_BUDGET_MS } = {}) {
   const unique = [...new Set(qqList.map((q) => String(q || "").trim()).filter((q) => /^\d{5,15}$/.test(q)))].slice(0, 60);
   const out = {};
   const batchSize = 6;
   for (let i = 0; i < unique.length; i += batchSize) {
+    const remaining = deadlineAt - Date.now();
+    if (remaining <= 0) break;
     const slice = unique.slice(i, i + batchSize);
-    const results = await Promise.all(slice.map(async (qq) => [qq, await fetchAvatarDataUri(qq)]));
+    const perReqMs = Math.min(3000, remaining);
+    const results = await Promise.all(slice.map(async (qq) => [qq, await fetchAvatarDataUri(qq, perReqMs)]));
     for (const [qq, uri] of results) {
       if (uri) out[qq] = uri;
     }
@@ -870,13 +495,13 @@ async function buildAvatarMap(qqList = []) {
   return out;
 }
 
-async function fetchGroupAvatarDataUri(gid) {
+async function fetchGroupAvatarDataUri(gid, timeoutMs = 3000) {
   const cleanGid = String(gid || "").trim();
   if (!/^\d{5,15}$/.test(cleanGid)) return "";
   const cacheKey = `group:${cleanGid}`;
   const now = Date.now();
-  const mem = avatarMemCache.get(cacheKey);
-  if (mem && now - mem.at < AVATAR_CACHE_TTL_MS) return mem.dataUri;
+  const mem = getAvatarMemCache(cacheKey, now);
+  if (mem) return mem.dataUri;
 
   const dir = path.join(getDataDir(), "avatars");
   const filePath = path.join(dir, `group_${cleanGid}.jpg`);
@@ -886,17 +511,21 @@ async function fetchGroupAvatarDataUri(gid) {
       if (stat.size > 100 && now - stat.mtimeMs < AVATAR_CACHE_TTL_MS) {
         const b64 = fs.readFileSync(filePath).toString("base64");
         const dataUri = `data:image/jpeg;base64,${b64}`;
-        avatarMemCache.set(cacheKey, { dataUri, at: now });
+        setAvatarMemCache(cacheKey, { dataUri, at: now });
         return dataUri;
       }
     }
   } catch {}
 
+  const effectiveTimeout = Math.max(200, Math.min(3000, Number(timeoutMs) || 3000));
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 3000);
+  const timer = setTimeout(() => ctrl.abort(), effectiveTimeout);
   try {
     const res = await fetch(`https://p.qlogo.cn/gh/${cleanGid}/${cleanGid}/100/`, { signal: ctrl.signal });
-    if (!res.ok) return "";
+    if (!res.ok) {
+      await res.body?.cancel?.().catch(() => {});
+      return "";
+    }
     const arrBuf = await res.arrayBuffer();
     if (arrBuf.byteLength < 100 || arrBuf.byteLength > 200 * 1024) return "";
     const buf = Buffer.from(arrBuf);
@@ -904,7 +533,7 @@ async function fetchGroupAvatarDataUri(gid) {
     fs.writeFileSync(filePath, buf);
     const ct = (res.headers.get("content-type") || "image/jpeg").split(";")[0].trim();
     const dataUri = `data:${ct};base64,${buf.toString("base64")}`;
-    avatarMemCache.set(cacheKey, { dataUri, at: now });
+    setAvatarMemCache(cacheKey, { dataUri, at: now });
     return dataUri;
   } catch {
     return "";
@@ -913,7 +542,7 @@ async function fetchGroupAvatarDataUri(gid) {
   }
 }
 
-async function buildGroupMetaMap(conn, groupIds = [], { includeAvatars = true } = {}) {
+async function buildGroupMetaMap(conn, groupIds = [], { includeAvatars = true, deadlineAt = Date.now() + AVATAR_TOTAL_BUDGET_MS } = {}) {
   const nameMap = new Map();
   try {
     const list = await callOneBotApi(conn, "get_group_list", {}, 4000);
@@ -928,16 +557,19 @@ async function buildGroupMetaMap(conn, groupIds = [], { includeAvatars = true } 
 
   const unique = [...new Set(groupIds.map((g) => String(g || "").trim()).filter((g) => /^\d{5,15}$/.test(g)))].slice(0, 40);
   const out = {};
+  for (const gid of unique) {
+    out[gid] = { name: nameMap.get(gid) || "", avatar: "" };
+  }
   if (!includeAvatars) {
-    for (const gid of unique) {
-      out[gid] = { name: nameMap.get(gid) || "", avatar: "" };
-    }
     return out;
   }
   const batchSize = 6;
   for (let i = 0; i < unique.length; i += batchSize) {
+    const remaining = deadlineAt - Date.now();
+    if (remaining <= 0) break;
     const slice = unique.slice(i, i + batchSize);
-    const results = await Promise.all(slice.map(async (gid) => [gid, await fetchGroupAvatarDataUri(gid)]));
+    const perReqMs = Math.min(3000, remaining);
+    const results = await Promise.all(slice.map(async (gid) => [gid, await fetchGroupAvatarDataUri(gid, perReqMs)]));
     for (const [gid, avatar] of results) {
       out[gid] = { name: nameMap.get(gid) || "", avatar: avatar || "" };
     }
@@ -948,14 +580,13 @@ async function buildGroupMetaMap(conn, groupIds = [], { includeAvatars = true } 
 async function collectStatusSnapshot({ includeAvatars = true, includeObsoleteMemories = false, summaryOnly = false } = {}) {
   const cfg = loadConfig();
   const conn = resolveOneBotConnection(cfg);
-  let login = null;
-  let onebotError = null;
-  try {
-    login = await getLoginInfo(conn);
-  } catch (err) {
-    onebotError = err?.message || String(err);
-  }
-  const snowluma = await inspectSnowLuma(cfg);
+  const [loginRes, snowluma, mlHealth] = await Promise.all([
+    getLoginInfo(conn).then((value) => ({ ok: true, value }), (err) => ({ ok: false, error: err?.message || String(err) })),
+    inspectSnowLuma(cfg),
+    process.env.HEPCAT_ML_DAEMON !== "0" ? getSharedMlHealth().catch(() => null) : Promise.resolve(null),
+  ]);
+  let login = loginRes.ok ? loginRes.value : null;
+  const onebotError = loginRes.ok ? null : loginRes.error;
   if (!login && snowluma?.login) {
     login = snowluma.login;
   }
@@ -1016,9 +647,10 @@ async function collectStatusSnapshot({ includeAvatars = true, includeObsoleteMem
     const mg = String(m?.scope || "").match(/^group:(\d{5,15})$/);
     if (mg) groupSet.push(mg[1]);
   }
+  const avatarDeadline = Date.now() + AVATAR_TOTAL_BUDGET_MS;
   const [avatars, groupMeta] = await Promise.all([
-    includeAvatars ? buildAvatarMap(qqSet) : Promise.resolve({}),
-    buildGroupMetaMap(conn, groupSet, { includeAvatars }),
+    includeAvatars ? buildAvatarMap(qqSet, { deadlineAt: avatarDeadline }) : Promise.resolve({}),
+    buildGroupMetaMap(conn, groupSet, { includeAvatars, deadlineAt: avatarDeadline }),
   ]);
 
   const accountMismatch = Boolean(
@@ -1084,13 +716,14 @@ async function collectStatusSnapshot({ includeAvatars = true, includeObsoleteMem
       proactiveIntervalMin: Number(cfg.proactiveIntervalMin) || 60,
       proactiveQuietStart: Number(cfg.proactiveQuietStart ?? 23),
       proactiveQuietEnd: Number(cfg.proactiveQuietEnd ?? 8),
+      chatIdleRotateMin: normalizeChatIdleRotateMin(cfg.chatIdleRotateMin),
       memoryDistillEnabled: cfg.memoryDistillEnabled !== false,
       memoryDistillMinMessages: Math.max(10, Math.min(400, Number(cfg.memoryDistillMinMessages ?? 200))),
       memoryDistillIntervalMin: Number(cfg.memoryDistillIntervalMin ?? 120),
       memoryDistillPresentOnly: Boolean(cfg.memoryDistillPresentOnly),
       memoryDistillDailyBatches: Number(cfg.memoryDistillDailyBatches ?? 30),
-      memoryGroupImpressionEnabled: cfg.memoryGroupImpressionEnabled !== false,
-      memoryShortTermEnabled: cfg.memoryShortTermEnabled !== false,
+      memoryGroupImpressionEnabled: Boolean(cfg.memoryGroupImpressionEnabled),
+      memoryShortTermEnabled: Boolean(cfg.memoryShortTermEnabled),
       memoryShortTermHours: Number(cfg.memoryShortTermHours ?? 2),
       memoryShortTermChars: Number(cfg.memoryShortTermChars ?? 150),
       memoryGroupPublicEnabled: cfg.memoryGroupPublicEnabled !== false,
@@ -1117,7 +750,22 @@ async function collectStatusSnapshot({ includeAvatars = true, includeObsoleteMem
       onebotWsUrl: cfg.onebotWsUrl || "",
       onebotHasHttpToken: Boolean(String(cfg.onebotHttpToken || "").trim()),
       onebotHasWsToken: Boolean(String(cfg.onebotWsToken || "").trim()),
+      ...(Object.hasOwn(cfg, "memoryOnDemandTools") ? { memoryOnDemandTools: cfg.memoryOnDemandTools !== false } : {}),
+      ...(Object.hasOwn(cfg, "memoryAuditMode") ? { memoryAuditMode: String(cfg.memoryAuditMode || "local") } : {}),
+      ...(Object.hasOwn(cfg, "memoryEmbeddingSyncEnabled") ? { memoryEmbeddingSyncEnabled: cfg.memoryEmbeddingSyncEnabled !== false } : {}),
+      ...(Object.hasOwn(cfg, "assocAutoRebuild") ? { assocAutoRebuild: Boolean(cfg.assocAutoRebuild) } : {}),
+      ...(Object.hasOwn(cfg, "weeklyAuditCandidateMode") ? { weeklyAuditCandidateMode: String(cfg.weeklyAuditCandidateMode || "vector") } : {}),
+      ...(Object.hasOwn(cfg, "weeklyAuditVectorlessShadow") ? { weeklyAuditVectorlessShadow: Boolean(cfg.weeklyAuditVectorlessShadow) } : {}),
     },
+    ...(mlHealth ? {
+      mlDaemon: {
+        verifierLoaded: Boolean(mlHealth.verifierLoaded),
+        rerankLoaded: Boolean(mlHealth.rerankLoaded),
+        embedLoaded: Boolean(mlHealth.embedLoaded),
+        rssMB: Number(mlHealth.rssMB) || 0,
+        pid: Number(mlHealth.pid) || 0,
+      },
+    } : {}),
     sessions,
     activeSessionCount,
     stickersCount: listStickers("", 500).length,
@@ -1302,7 +950,9 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "qq_memory_no_memory") {
-    return setNoMemoryUser(args.userId, Boolean(args.enabled));
+    const uid = String(args.userId || "").trim();
+    if (!/^\d{5,15}$/.test(uid)) return { ok: false, error: "Invalid QQ userId" };
+    return setNoMemoryUser(uid, Boolean(args.enabled), { protectOwner: true });
   }
 
   if (name === "qq_sticker_list") {
@@ -1356,7 +1006,7 @@ async function handleToolCall(name, args = {}) {
       count: stickers.length,
       hasMore: nextOffset < all.length,
       stickers,
-      customTagSummary: summarizeCustomStickerTags(),
+      customTagSummary: IS_CHAT_READONLY_MODE ? { total: 0, tags: [] } : summarizeCustomStickerTags(),
     };
   }
 
@@ -1368,6 +1018,9 @@ async function handleToolCall(name, args = {}) {
     if (!gate.ok) return { ok: false, blocked: true, reason: gate.reason };
 
     let url = String(args.url || "").trim();
+    if (url && !isApprovedStickerUrl(url)) {
+      return { ok: false, blocked: true, error: "Sticker URL is not allowed" };
+    }
     if (!url && args.tag) {
       const picked = pickStickerByTag(args.tag);
       if (picked) url = picked.url;
@@ -1466,27 +1119,78 @@ async function handleToolCall(name, args = {}) {
 
   if (name === "qq_config_update") {
     const current = loadConfig();
-    if (typeof args.blockUserId === "string" && /^\d{5,15}$/.test(args.blockUserId.trim())) {
-      const uid = args.blockUserId.trim();
-      if (current.ownerQQ && uid === String(current.ownerQQ)) {
+    let blockUid = "";
+    if (Object.hasOwn(args, "blockUserId") && args.blockUserId !== undefined && args.blockUserId !== null && String(args.blockUserId).trim() !== "") {
+      const rawUid = typeof args.blockUserId === "string" ? args.blockUserId.trim() : "";
+      if (!/^\d{5,15}$/.test(rawUid)) {
+        return { ok: false, error: "拉黑 QQ 号格式不正确" };
+      }
+      if (current.ownerQQ && rawUid === String(current.ownerQQ)) {
         return { ok: false, error: "不能拉黑主人自己" };
       }
-      const rec = blockUser(uid, {
-        category: "manual",
-        reason: String(args.blockReason || "面板手动拉黑").trim(),
-      });
-      return { ok: true, blocked: rec };
+      blockUid = rawUid;
     }
-    if (typeof args.unblockUserId === "string" && args.unblockUserId.trim()) {
-      const ok = unblockUser(args.unblockUserId.trim());
-      return { ok: true, unblocked: ok, userId: args.unblockUserId.trim() };
-    }
+    const unblockUid = typeof args.unblockUserId === "string" ? args.unblockUserId.trim() : "";
+
     const patch = {};
-    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "mimicStyleEnabled", "episodicMemoryEnabled", "memoryDistillEnabled", "memoryDistillPresentOnly", "memoryGroupImpressionEnabled", "memoryShortTermEnabled", "memoryGroupPublicEnabled", "memoryTierGrowEnabled", "assocEnabled", "crossSessionEnabled", "memoryCompressEnabled", "affinityEnabled", "groupWelcomeEnabled", "autoThinkingRouter", "catWorkspaceMountDismissed"]) {
+    for (const k of ["paused", "dryRun", "splitReplies", "allowAllGroups", "allowPrivateNonOwner", "requireMentionInGroup", "groupAdminEnabled", "proactiveEnabled", "mimicStyleEnabled", "episodicMemoryEnabled", "memoryDistillEnabled", "memoryDistillPresentOnly", "memoryGroupImpressionEnabled", "memoryShortTermEnabled", "memoryGroupPublicEnabled", "memoryTierGrowEnabled", "assocEnabled", "crossSessionEnabled", "memoryCompressEnabled", "affinityEnabled", "groupWelcomeEnabled", "autoThinkingRouter", "catWorkspaceMountDismissed", "memoryOnDemandTools", "memoryEmbeddingSyncEnabled", "assocAutoRebuild", "weeklyAuditVectorlessShadow"]) {
       if (typeof args[k] === "boolean") patch[k] = args[k];
     }
-    for (const k of ["botQQ", "ownerQQ", "botName", "modelFamily", "thinkingLevel", "activePersona", "chimeKeywords", "morningWeatherCity", "snowlumaConfigDir", "onebotHttpUrl", "onebotWsUrl"]) {
+    for (const k of ["botName", "activePersona", "chimeKeywords", "morningWeatherCity", "snowlumaConfigDir"]) {
       if (typeof args[k] === "string") patch[k] = args[k].trim();
+    }
+    for (const k of ["botQQ", "ownerQQ"]) {
+      if (typeof args[k] === "string") {
+        const val = args[k].trim();
+        if (val !== "" && !/^\d{5,15}$/.test(val)) throw Error(`${k} 格式不正确`);
+        patch[k] = val;
+      }
+    }
+    if (typeof args.thinkingLevel === "string") {
+      const tl = args.thinkingLevel.trim().toLowerCase();
+      const okTier = typeof isValidThinkingLevel === "function"
+        ? isValidThinkingLevel(tl)
+        : ["low", "medium", "high", "xhigh"].includes(tl);
+      if (!okTier) throw Error("thinkingLevel 无效");
+      patch.thinkingLevel = tl;
+    }
+    if (typeof args.modelFamily === "string") {
+      const mf = args.modelFamily.trim();
+      const okFamily = typeof isKnownModelFamily === "function" ? isKnownModelFamily(mf) : Boolean(mf);
+      if (!okFamily) throw Error("modelFamily 无效");
+      patch.modelFamily = typeof normalizeModelFamily === "function" ? normalizeModelFamily(mf) : mf;
+    }
+    if (typeof args.onebotHttpUrl === "string") {
+      const val = args.onebotHttpUrl.trim();
+      if (val !== "") {
+        let parsed;
+        try { parsed = new URL(val); } catch { throw Error("onebotHttpUrl 格式不正确"); }
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          throw Error("onebotHttpUrl 必须为 http:// 或 https:// 地址");
+        }
+      }
+      patch.onebotHttpUrl = val;
+    }
+    if (typeof args.onebotWsUrl === "string") {
+      const val = args.onebotWsUrl.trim();
+      if (val !== "") {
+        let parsed;
+        try { parsed = new URL(val); } catch { throw Error("onebotWsUrl 格式不正确"); }
+        if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+          throw Error("onebotWsUrl 必须为 ws:// 或 wss:// 地址");
+        }
+      }
+      patch.onebotWsUrl = val;
+    }
+    if (typeof args.memoryAuditMode === "string") {
+      const mode = args.memoryAuditMode.trim().toLowerCase();
+      if (!["local", "shadow_compare", "cloud"].includes(mode)) throw Error("memoryAuditMode 无效");
+      patch.memoryAuditMode = mode;
+    }
+    if (typeof args.weeklyAuditCandidateMode === "string") {
+      const mode = args.weeklyAuditCandidateMode.trim().toLowerCase();
+      if (!["vector", "vectorless"].includes(mode)) throw Error("weeklyAuditCandidateMode 无效");
+      patch.weeklyAuditCandidateMode = mode;
     }
     for (const tk of ["onebotHttpToken", "onebotWsToken"]) {
       if (typeof args[tk] === "string") {
@@ -1503,32 +1207,11 @@ async function handleToolCall(name, args = {}) {
     if (Number.isInteger(args.groupDebounceMs) && args.groupDebounceMs >= 500 && args.groupDebounceMs <= 30000) {
       patch.groupDebounceMs = args.groupDebounceMs;
     }
-    if (Number.isFinite(Number(args.privateDebounceMs))) {
-      patch.privateDebounceMs = Math.max(0, Math.min(30000, Math.round(Number(args.privateDebounceMs))));
-    }
     if (typeof args.smartDebounceEnabled === "boolean") {
       patch.smartDebounceEnabled = args.smartDebounceEnabled;
     }
-    if (Number.isFinite(Number(args.smartDebounceIncompleteMs))) {
-      patch.smartDebounceIncompleteMs = Math.max(3000, Math.min(45000, Math.round(Number(args.smartDebounceIncompleteMs))));
-    }
-    if (Number.isFinite(Number(args.smartDebounceMaxWaitMs))) {
-      patch.smartDebounceMaxWaitMs = Math.max(5000, Math.min(120000, Math.round(Number(args.smartDebounceMaxWaitMs))));
-    }
-    if (Number.isFinite(Number(args.groupChimeInProbability))) {
-      patch.groupChimeInProbability = Math.max(0, Math.min(100, Math.round(Number(args.groupChimeInProbability))));
-    }
-    if (Number.isFinite(Number(args.groupChimeCooldownMin))) {
-      patch.groupChimeCooldownMin = Math.max(0, Math.min(120, Math.round(Number(args.groupChimeCooldownMin))));
-    }
-    if (Number.isFinite(Number(args.groupChimeMaxPerHour))) {
-      patch.groupChimeMaxPerHour = Math.max(0, Math.min(60, Math.round(Number(args.groupChimeMaxPerHour))));
-    }
     if (args.groupChimeOverrides && typeof args.groupChimeOverrides === "object" && !Array.isArray(args.groupChimeOverrides)) {
       patch.groupChimeOverrides = normalizeGroupChimeOverrides(args.groupChimeOverrides);
-    }
-    if (Number.isFinite(Number(args.groupFollowUpReplies))) {
-      patch.groupFollowUpReplies = Math.max(0, Math.min(10, Math.round(Number(args.groupFollowUpReplies))));
     }
     if (Array.isArray(args.ignoredBotIds)) {
       patch.ignoredBotIds = Array.from(new Set(args.ignoredBotIds.map((x) => String(x).trim()).filter((x) => /^\d{5,15}$/.test(x))));
@@ -1537,36 +1220,6 @@ async function handleToolCall(name, args = {}) {
       const uid = args.mimicUserQQ.trim();
       if (uid && !/^\d{5,15}$/.test(uid)) throw Error("模仿目标 QQ 号格式不正确");
       patch.mimicUserQQ = uid;
-    }
-    if (Number.isFinite(Number(args.mimicYieldSeconds))) {
-      patch.mimicYieldSeconds = Math.max(0,Math.min(600,Math.round(Number(args.mimicYieldSeconds))));
-    }
-    if (Number.isFinite(Number(args.workingMemoryTurns))) {
-      patch.workingMemoryTurns = Math.max(0, Math.min(256, Math.round(Number(args.workingMemoryTurns))));
-    }
-    if (Number.isFinite(Number(args.firstTurnRecentContextLines))) {
-      patch.firstTurnRecentContextLines = Math.max(0, Math.min(40, Math.round(Number(args.firstTurnRecentContextLines))));
-    }
-    if (Number.isFinite(Number(args.maxRecentContextLines))) {
-      patch.maxRecentContextLines = Math.max(0, Math.min(20, Math.round(Number(args.maxRecentContextLines))));
-    }
-    if (Number.isFinite(Number(args.maxGroupBatchItems))) {
-      patch.maxGroupBatchItems = Math.max(1, Math.min(20, Math.round(Number(args.maxGroupBatchItems))));
-    }
-    if (Number.isFinite(Number(args.maxMsgChars))) {
-      patch.maxMsgChars = Math.max(40, Math.min(1000, Math.round(Number(args.maxMsgChars))));
-    }
-    if (Number.isFinite(Number(args.maxDirectMsgChars))) {
-      patch.maxDirectMsgChars = Math.max(80, Math.min(2000, Math.round(Number(args.maxDirectMsgChars))));
-    }
-    if (Number.isFinite(Number(args.maxMemoriesPerTurn))) {
-      patch.maxMemoriesPerTurn = Math.max(0, Math.min(10, Math.round(Number(args.maxMemoriesPerTurn))));
-    }
-    if (Number.isFinite(Number(args.stickerSendProbability))) {
-      patch.stickerSendProbability = Math.max(0, Math.min(100, Math.round(Number(args.stickerSendProbability))));
-    }
-    if (Number.isFinite(Number(args.customStickerPriority))) {
-      patch.customStickerPriority = Math.max(0, Math.min(100, Math.round(Number(args.customStickerPriority))));
     }
     if (Number.isInteger(args.proactiveIntervalMin) && args.proactiveIntervalMin >= 10 && args.proactiveIntervalMin <= 1440) {
       patch.proactiveIntervalMin = args.proactiveIntervalMin;
@@ -1577,62 +1230,85 @@ async function handleToolCall(name, args = {}) {
     if (Number.isInteger(args.proactiveQuietEnd) && args.proactiveQuietEnd >= 0 && args.proactiveQuietEnd <= 23) {
       patch.proactiveQuietEnd = args.proactiveQuietEnd;
     }
-    if (Number.isFinite(Number(args.memoryDistillMinMessages))) {
-      patch.memoryDistillMinMessages = Math.max(10, Math.min(400, Math.round(Number(args.memoryDistillMinMessages))));
+    if (args.chatIdleRotateMin !== undefined && args.chatIdleRotateMin !== null && args.chatIdleRotateMin !== ""
+        && Number.isFinite(Number(args.chatIdleRotateMin))) {
+      patch.chatIdleRotateMin = normalizeChatIdleRotateMin(args.chatIdleRotateMin);
     }
-    if (Number.isFinite(Number(args.memoryDistillIntervalMin))) {
-      patch.memoryDistillIntervalMin = Math.max(5, Math.min(1440, Math.round(Number(args.memoryDistillIntervalMin))));
+    // Numbers are rounded before clamping unless the setting accepts fractions.
+    const ranges = {
+      privateDebounceMs: [0, 30000],
+      smartDebounceIncompleteMs: [3000, 45000],
+      smartDebounceMaxWaitMs: [5000, 120000],
+      groupChimeInProbability: [0, 100],
+      groupChimeCooldownMin: [0, 120],
+      groupChimeMaxPerHour: [0, 60],
+      groupFollowUpReplies: [0, 10],
+      mimicYieldSeconds: [0, 600],
+      workingMemoryTurns: [0, 256],
+      firstTurnRecentContextLines: [0, 40],
+      maxRecentContextLines: [0, 20],
+      maxGroupBatchItems: [1, 20],
+      maxMsgChars: [40, 1000],
+      maxDirectMsgChars: [80, 2000],
+      maxMemoriesPerTurn: [0, 10],
+      stickerSendProbability: [0, 100],
+      customStickerPriority: [0, 100],
+      memoryDistillMinMessages: [10, 400],
+      memoryDistillIntervalMin: [5, 1440],
+      memoryDistillDailyBatches: [1, 200],
+      memoryShortTermHours: [0.5, 24, false],
+      memoryShortTermChars: [60, 300],
+      assocExtraSlots: [0, 4],
+      assocHops: [1, 2],
+      assocMinSim: [0.25, 0.95, false],
+      assocPerNode: [1, 8],
+      assocHopDecay: [0.1, 1, false],
+      crossSessionMaxChars: [120, 1200],
+      crossSessionMaxHours: [1, 72],
+      memoryCompressAfterDays: [3, 365],
+      pokeCooldownSec: [0, 600],
+      welcomeCooldownSec: [0, 600],
+    };
+    for (const [key, [min, max, integer = true]] of Object.entries(ranges)) {
+      const value = Number(args[key]);
+      if (Number.isFinite(value)) patch[key] = Math.max(min, Math.min(max, integer ? Math.round(value) : value));
     }
-    if (Number.isFinite(Number(args.memoryDistillDailyBatches))) {
-      patch.memoryDistillDailyBatches = Math.max(1, Math.min(200, Math.round(Number(args.memoryDistillDailyBatches))));
+
+    const blockRec = blockUid
+      ? blockUser(blockUid, {
+          category: "manual",
+          reason: String(args.blockReason || "面板手动拉黑").trim(),
+        })
+      : null;
+    const unblockedOk = unblockUid ? unblockUser(unblockUid) : undefined;
+    if (Object.keys(patch).length === 0 && (blockUid || unblockUid)) {
+      return {
+        ok: true,
+        ...(blockRec ? { blocked: blockRec } : {}),
+        ...(unblockUid ? { unblocked: unblockedOk, userId: unblockUid } : {}),
+      };
     }
-    if (Number.isFinite(Number(args.memoryShortTermHours))) {
-      patch.memoryShortTermHours = Math.max(0.5, Math.min(24, Number(args.memoryShortTermHours)));
-    }
-    if (Number.isFinite(Number(args.memoryShortTermChars))) {
-      patch.memoryShortTermChars = Math.max(60, Math.min(300, Math.round(Number(args.memoryShortTermChars))));
-    }
-    if (Number.isFinite(Number(args.assocExtraSlots))) {
-      patch.assocExtraSlots = Math.max(0, Math.min(4, Math.round(Number(args.assocExtraSlots))));
-    }
-    if (Number.isFinite(Number(args.assocHops))) {
-      patch.assocHops = Math.max(1, Math.min(2, Math.round(Number(args.assocHops))));
-    }
-    if (Number.isFinite(Number(args.assocMinSim))) {
-      patch.assocMinSim = Math.max(0.25, Math.min(0.95, Number(args.assocMinSim)));
-    }
-    if (Number.isFinite(Number(args.assocPerNode))) {
-      patch.assocPerNode = Math.max(1, Math.min(8, Math.round(Number(args.assocPerNode))));
-    }
-    if (Number.isFinite(Number(args.assocHopDecay))) {
-      patch.assocHopDecay = Math.max(0.1, Math.min(1, Number(args.assocHopDecay)));
-    }
-    if (Number.isFinite(Number(args.crossSessionMaxChars))) {
-      patch.crossSessionMaxChars = Math.max(120, Math.min(1200, Math.round(Number(args.crossSessionMaxChars))));
-    }
-    if (Number.isFinite(Number(args.crossSessionMaxHours))) {
-      patch.crossSessionMaxHours = Math.max(1, Math.min(72, Math.round(Number(args.crossSessionMaxHours))));
-    }
-    if (Number.isFinite(Number(args.memoryCompressAfterDays))) {
-      patch.memoryCompressAfterDays = Math.max(3, Math.min(365, Math.round(Number(args.memoryCompressAfterDays))));
-    }
-    if (Number.isFinite(Number(args.pokeCooldownSec))) {
-      patch.pokeCooldownSec = Math.max(0, Math.min(600, Math.round(Number(args.pokeCooldownSec))));
-    }
-    if (Number.isFinite(Number(args.welcomeCooldownSec))) {
-      patch.welcomeCooldownSec = Math.max(0, Math.min(600, Math.round(Number(args.welcomeCooldownSec))));
-    }
+
     const updated = saveConfig({ ...current, ...patch });
     // Turning off background scoring also cancels feedback awaiting a later batch.
     if (patch.affinityEnabled === false || patch.memoryDistillEnabled === false) discardPendingAffinity();
-    if (patch.activePersona) {
-      try { syncCatWorkspace(); } catch {}
+    let workspaceSyncError = "";
+    if (Object.hasOwn(patch, "activePersona")) {
+      try { syncCatWorkspace(); } catch (err) {
+        workspaceSyncError = err?.message || String(err);
+      }
     }
     // Never serialize the saved configuration or its nested account profiles.
-    return { ok: true, updated: {
-      paused: Boolean(updated.paused), dryRun: Boolean(updated.dryRun),
-      proactiveEnabled: Boolean(updated.proactiveEnabled),
-    } };
+    return {
+      ok: true,
+      ...(blockRec ? { blocked: blockRec } : {}),
+      ...(unblockUid ? { unblocked: unblockedOk, userId: unblockUid } : {}),
+      ...(workspaceSyncError ? { workspaceSyncError } : {}),
+      updated: {
+        paused: Boolean(updated.paused), dryRun: Boolean(updated.dryRun),
+        proactiveEnabled: Boolean(updated.proactiveEnabled),
+      },
+    };
   }
 
   if (name === "qq_token_usage") {
@@ -1750,15 +1426,33 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "qq_memory_maintain") {
+    const locks = handleToolCall._locks || (handleToolCall._locks = { maintain: false, compileWiki: false });
+    if (locks.maintain) {
+      return { ok: false, busy: true, reason: "maintenance_in_progress", message: "记忆维护正在进行中，请稍后再试。" };
+    }
+    locks.maintain = true;
     try {
-      return await callGatewayIpc("/maintain", { force: Boolean(args.force) }, 150000);
-    } catch {
-      const cfg = loadConfig();
-      return await runMemoryMaintenanceCycle(cfg, { force: Boolean(args.force) });
+      try {
+        return await callGatewayIpc("/maintain", { force: Boolean(args.force) }, 150000);
+      } catch (err) {
+        const msg = String(err?.message || err || "");
+        if (err?.code === "ETIMEDOUT" || /timeout|超时/i.test(msg)) {
+          return { ok: false, timedOut: true, reason: "gateway_ipc_timeout", message: msg || "网关记忆维护超时，请勿重复触发。" };
+        }
+        const cfg = loadConfig();
+        return await runMemoryMaintenanceCycle(cfg, { force: Boolean(args.force) });
+      }
+    } finally {
+      locks.maintain = false;
     }
   }
 
   if (name === "qq_memory_compile_wiki") {
+    const locks = handleToolCall._locks || (handleToolCall._locks = { maintain: false, compileWiki: false });
+    if (locks.compileWiki) {
+      return { ok: false, busy: true, reason: "wiki_compile_in_progress", message: "人物 Wiki 编译正在进行中，请稍后再试。", compiled: 0, results: [] };
+    }
+    locks.compileWiki = true;
     try {
       return await callGatewayIpc(
         "/compile-wiki",
@@ -1771,6 +1465,8 @@ async function handleToolCall(name, args = {}) {
       );
     } catch (err) {
       return { ok: false, reason: err?.message || "gateway_ipc_unavailable", compiled: 0, results: [] };
+    } finally {
+      locks.compileWiki = false;
     }
   }
 
@@ -1828,7 +1524,7 @@ async function handleToolCall(name, args = {}) {
 // use the same installation socket unless explicitly overridden.
 function callGatewayIpc(endpointPath, body = {}, timeoutMs = 150000) {
   return new Promise((resolve, reject) => {
-    const sockPath = process.env.HEPCAT_IPC_SOCK || path.join(process.platform === "linux" ? "/tmp" : os.tmpdir(), "hepcat-gateway-ipc.sock");
+    const sockPath = getGatewayIpcSock();
     const payload = JSON.stringify(body || {});
     const req = http.request(
       {
@@ -1855,7 +1551,7 @@ function callGatewayIpc(endpointPath, body = {}, timeoutMs = 150000) {
       },
     );
     req.on("timeout", () => {
-      req.destroy(new Error("主模型整理超时，请稍后再试"));
+      req.destroy(Object.assign(new Error("主模型整理超时，请稍后再试"), { code: "ETIMEDOUT" }));
     });
     req.on("error", reject);
     req.write(payload);
@@ -1900,6 +1596,7 @@ rl.on("line", async (line) => {
   try {
     req = JSON.parse(trimmed);
   } catch {
+    sendError(null, -32700, "Parse error");
     return;
   }
 

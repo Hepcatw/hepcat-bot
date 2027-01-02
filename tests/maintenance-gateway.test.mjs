@@ -18,7 +18,7 @@ if (process.argv[2]==="--maintenance-gateway") {
 
 test("maintenance and delivery state in the actual gateway",async t=>{
   const {env}=fixture(t,{ownerQQ:owner,dryRun:false,paused:false,allowPrivateNonOwner:true,
-    memoryDistillEnabled:true,affinityEnabled:false,proactiveEnabled:false,maxMemoriesPerTurn:4});
+    memoryDistillEnabled:true,memoryOnDemandTools:false,affinityEnabled:false,proactiveEnabled:false,maxMemoriesPerTurn:4});
   const child=spawnSync(process.execPath,["tests/maintenance-gateway.test.mjs","--maintenance-gateway"],{
     cwd:root,env,windowsHide:true,timeout:30000,encoding:"utf8",maxBuffer:2*1024*1024});
   assert.equal(child.status,0,child.stderr || child.error?.message);

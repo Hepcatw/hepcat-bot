@@ -320,7 +320,7 @@ test("memory lifetime on the phone", async t=>{
     syncRecallIndex(db,10);
     assert.deepEqual(mem.searchMemories(opts).map(r=>r.id),[id]);
     assert.equal(one("SELECT COUNT(*) n FROM memory_index_pending WHERE memory_id=?",id).n,0);
-    assert.equal(one("PRAGMA user_version").user_version,1);
+    assert.equal(one("PRAGMA user_version").user_version,2);
     assert.deepEqual(await mem.searchMemoriesHybrid({...opts,whereKey:""}),[]);
     assert.deepEqual(await mem.searchMemoriesHybrid({...opts,whereKey:room}),[]);
     assert.deepEqual((await mem.searchMemoriesHybrid({...opts,whereKey:"",allowUnscoped:true})).map(r=>r.id),[id]);

@@ -1,7 +1,8 @@
+import { readStatement } from "./sqlite-helpers.mjs";
 // Reversible restrictions. Authoritative rows remain in main.* for the
 // operator, explicit deletion and restoration. Conversational reads use views
 // local to this connection, so they cannot alter the archive on a policy change.
-import { loadConfig } from "./config.mjs";
+import { memorySettings } from "./config.mjs";
 import { listBlockedUsers } from "./safety-guard.mjs";
 import { hasSensitiveSecret } from "./memory-v2-helpers.mjs";
 
@@ -9,19 +10,22 @@ let policy = null;
 let epoch = 0;
 
 export function refreshMemoryAccess(db) {
-  const cfg = loadConfig();
+  const cfg = memorySettings();
   let unavailable = false, ids;
   try { ids = listBlockedUsers().map(r=>String(r.userId)); }
   catch { unavailable = true; ids = []; }
-  const opted = db.prepare("SELECT user_id FROM no_memory_users").all().map(r=>r.user_id);
-  const groups = new Set((cfg.allowedGroups || []).map(String));
-  const left = new Set((Array.isArray(cfg.memoryLeftGroups) ? cfg.memoryLeftGroups : []).map(String));
+  // Reuse the statement, never the rows. A rollback, manual edit or another
+  // connection can change the opt-out list between two synchronous reads.
+  const opted = readStatement(db, "SELECT user_id FROM no_memory_users")
+    .all().map(r=>r.user_id);
+  const groups = new Set(cfg.allowedGroups);
+  const left = new Set(cfg.memoryLeftGroups);
   const denied = new Set([...ids, ...opted]);
   const fingerprint = JSON.stringify([cfg.botQQ, !!cfg.allowAllGroups, [...groups].sort(),
     [...left].sort(), ids.sort(), opted.sort(), unavailable]);
   if (policy?.fingerprint === fingerprint) return policy;
   if (policy) epoch++;
-  policy = {unavailable, fingerprint, denied, groups, left, all:!!cfg.allowAllGroups, bot:String(cfg.botQQ || "")};
+  policy = {unavailable, fingerprint, denied, groups, left, all:!!cfg.allowAllGroups, bot:String(cfg.botQQ || "").trim()};
   // Bind policy data as values. Never interpolate identifiers supplied by a group.
   policy.deniedJson = JSON.stringify([...denied].map(String));
   policy.roomsJson = JSON.stringify([...(policy.all ? left : groups)].filter(g=>policy.all || !left.has(g)).map(g=>"group:"+g));
@@ -29,6 +33,19 @@ export function refreshMemoryAccess(db) {
 }
 
 export function accessEpoch() { return epoch; }
+export function activeAccountId(db = null) {
+  if (db) refreshMemoryAccess(db);
+  if (!policy || policy.unavailable) return "";
+  return policy.bot;
+}
+export function memoryAccountAllowed(rowBotId, expectedBotId = null) {
+  if (!policy || policy.unavailable) return false;
+  const active = policy.bot;
+  const row = String(rowBotId || "").trim();
+  if (!active || !row) return false;
+  if (expectedBotId !== null && expectedBotId !== undefined && String(expectedBotId).trim() !== active) return false;
+  return row === active;
+}
 export function memoryUserAllowed(uid) {
   if (!policy) return true;
   return !policy.unavailable && (!uid || !policy.denied.has(String(uid)));
@@ -61,7 +78,9 @@ const VISIBLE_CHAT = `(SELECT memory_policy_ready()) AND
 const EXCLUDED_PARTY = `(l.sender_id IN ${DENIED} OR l.bot_reply_to IN ${DENIED})`;
 
 export function installMemoryAccess(db) {
+  installIndexLifecycle(db);
   refreshMemoryAccess(db);
+  db.function("memory_account_allowed", (rowBot) => Number(memoryAccountAllowed(rowBot)));
   db.function("memory_allowed", (scope, user, speaker) =>
     Number(memoryScopeAllowed(scope) && memoryUserAllowed(user) && memoryUserAllowed(speaker)));
   db.function("memory_denied_any", () => Number(policy.unavailable || policy.denied.size > 0));
@@ -76,7 +95,7 @@ export function installMemoryAccess(db) {
     !hasSensitiveSecret(quote) && !hasSensitiveSecret(name)));
   db.exec(`
     CREATE TEMP VIEW memory_chat_log AS
-      SELECT l.* FROM main.memory_chat_log l WHERE ${VISIBLE_CHAT}
+      SELECT l.* FROM main.memory_chat_log l WHERE memory_account_allowed(l.bot_id) AND ${VISIBLE_CHAT}
         AND CASE WHEN (SELECT memory_denied_any())=0 THEN 1 ELSE
           NOT ${EXCLUDED_PARTY} AND
           (l.reply_to_id='' OR NOT EXISTS (
@@ -87,15 +106,21 @@ export function installMemoryAccess(db) {
             WHERE p.chat_key=l.chat_key AND p.bot_id=l.bot_id AND p.id<l.id AND p.is_bot=0
             ORDER BY p.id DESC LIMIT 1),1)) END;
     CREATE TEMP VIEW accessible_facts AS
-      SELECT * FROM main.memories WHERE memory_allowed(scope,about_qq,speaker_qq)
+      SELECT * FROM main.memories WHERE memory_account_allowed(bot_id)
+        AND memory_allowed(scope,about_qq,speaker_qq)
         AND memory_safe(subject,content,quote,about_name);
     CREATE TEMP VIEW accessible_relations AS
-      SELECT * FROM main.memory_relations r WHERE memory_allowed(chat_key,subj_qq,obj_qq)
+      SELECT * FROM main.memory_relations r WHERE memory_account_allowed(r.bot_id)
+        AND memory_allowed(chat_key,subj_qq,obj_qq)
         AND memory_allowed('',speaker_qq,'')
         AND (NOT memory_denied_any() OR NOT EXISTS (
-          SELECT 1 FROM main.user_profiles u WHERE NOT memory_allowed('',u.user_id,'')
+          SELECT 1 FROM main.user_profiles u WHERE memory_account_allowed(u.bot_id)
+            AND NOT memory_allowed('',u.user_id,'')
             AND ((r.subj_qq='' AND r.subj_name<>'' AND r.subj_name IN (u.nickname,u.alias,u.handle))
               OR (r.obj_qq='' AND r.obj_name<>'' AND r.obj_name IN (u.nickname,u.alias,u.handle)))));
+    CREATE TEMP VIEW accessible_profiles AS
+      SELECT * FROM main.user_profiles WHERE memory_account_allowed(bot_id)
+        AND memory_allowed('',user_id,'');
   `);
 }
 
@@ -103,21 +128,27 @@ export function installMemoryAccess(db) {
 // Suppress it in place while excluded contributors can still be represented.
 export function mixedRoomEvidence(db, key, before = Number.MAX_SAFE_INTEGER) {
   return !memoryScopeAllowed(key) || Boolean(policy.denied.size && db.prepare(`SELECT 1 FROM main.chat_log l
-    WHERE l.chat_key=? AND l.created_at<=? AND l.memory_visible!=0
+    WHERE l.chat_key=? AND memory_account_allowed(l.bot_id) AND l.created_at<=? AND l.memory_visible!=0
       AND ${EXCLUDED_PARTY} LIMIT 1`).get(key,before));
 }
 export function roomRestrictionSince(db, key) {
   if (!memoryScopeAllowed(key)) return 0;
   if (!policy.denied.size) return Infinity;
   return db.prepare(`SELECT MIN(l.created_at) AS first FROM main.chat_log l
-    WHERE l.chat_key=? AND l.memory_visible!=0 AND ${EXCLUDED_PARTY}`).get(key)?.first ?? Infinity;
+    WHERE l.chat_key=? AND memory_account_allowed(l.bot_id) AND l.memory_visible!=0 AND ${EXCLUDED_PARTY}`).get(key)?.first ?? Infinity;
 }
 export function mixedProfileEvidence(db, uid) {
   return !memoryUserAllowed(uid) || Boolean(db.prepare(`SELECT 1 FROM main.memories
-    WHERE about_qq=? AND obsolete=0 AND NOT memory_allowed(scope,about_qq,speaker_qq) LIMIT 1`).get(uid)
-    || db.prepare(`SELECT 1 FROM main.chat_log l WHERE l.sender_id=? AND l.memory_visible!=0
+    WHERE memory_account_allowed(bot_id) AND about_qq=? AND obsolete=0 AND NOT memory_allowed(scope,about_qq,speaker_qq) LIMIT 1`).get(uid)
+    || db.prepare(`SELECT 1 FROM main.chat_log l WHERE memory_account_allowed(l.bot_id) AND l.sender_id=? AND l.memory_visible!=0
       AND l.is_bot=0 AND (NOT (${VISIBLE_CHAT}) OR (l.reply_to_id<>'' AND EXISTS (
         SELECT 1 FROM main.chat_log q WHERE q.chat_key=l.chat_key AND q.bot_id=l.bot_id
           AND q.id<l.id AND q.message_id=l.reply_to_id
           AND (q.sender_id IN ${DENIED} OR q.bot_reply_to IN ${DENIED})))) LIMIT 1`).get(uid));
+}
+
+// Only lifecycle metadata for the posting queue. This lets a temporarily
+// restricted ID survive reindexing without reading its protected payload.
+export function installIndexLifecycle(db) {
+  db.exec("CREATE TEMP VIEW IF NOT EXISTS pending_fact_ids AS SELECT id FROM main.memories WHERE obsolete=0");
 }

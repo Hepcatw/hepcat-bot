@@ -3,7 +3,7 @@
 // Also maintains a local auto-blacklist for offending non-owner QQ accounts.
 
 import path from "node:path";
-import { getDataDir, withSettingsLock, readSettings, writeSettings } from "./config.mjs";
+import { dataDirPath, withSettingsLock, readSettings, writeSettings } from "./config.mjs";
 
 const ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 const SEP_NOISE_RE = /[\s·•\-_=*~`'".,，。、/|\\()（）【】\[\]<>《》]+/g;
@@ -65,7 +65,7 @@ export function checkInboundSafety(text) {
 }
 
 function getBlacklistPath() {
-  return path.join(getDataDir(), "blocked-users.json");
+  return path.join(dataDirPath(), "blocked-users.json");
 }
 
 const blacklistCache = {};
@@ -86,15 +86,15 @@ function writeBlacklistMap(map) {
   Object.assign(blacklistCache, { file, stamp: null, value: map });
 }
 
-export function getBlockedUserEntry(userId) {
+export function getBlockedUserEntry(userId, { fresh = false } = {}) {
   const uid = String(userId || "").trim();
   if (!uid) return null;
-  const map = readBlacklistMap();
+  const map = readBlacklistMap(fresh);
   return Object.hasOwn(map,uid) ? { ...map[uid], userId: uid } : null;
 }
 
-export function isBlockedUser(userId) {
-  try { return Boolean(getBlockedUserEntry(userId)); }
+export function isBlockedUser(userId, { fresh = false } = {}) {
+  try { return Boolean(getBlockedUserEntry(userId, { fresh })); }
   catch { return true; } // No valid snapshot. Never silently allow everyone.
 }
 

@@ -128,8 +128,10 @@ function choosePermissionOption(params) {
   if (options.length === 0) return { outcome: { outcome: "cancelled" } };
   const allowOpt = options.find((o) => o?.kind === "allow_once")
     || options.find((o) => o?.kind === "allow_always")
-    || options.find((o) => String(o?.optionId || "").includes("allow"))
-    || options[0];
+    || options.find((o) => String(o?.optionId || "").toLowerCase().includes("allow"));
+  if (!allowOpt || allowOpt.optionId === undefined || allowOpt.optionId === null) {
+    return { outcome: { outcome: "cancelled" } };
+  }
   return {
     outcome: {
       outcome: "selected",
@@ -140,20 +142,52 @@ function choosePermissionOption(params) {
 
 function normalizeAcpUsage(raw) {
   if (!raw || typeof raw !== "object") return null;
-  const pick = (...keys) => {
+  const src = raw.usageMetadata && typeof raw.usageMetadata === "object"
+    ? raw.usageMetadata
+    : (raw.usage && typeof raw.usage === "object" ? raw.usage : raw);
+  if (!src || typeof src !== "object") return null;
+  const pickFrom = (obj, ...keys) => {
+    if (!obj || typeof obj !== "object") return null;
     for (const k of keys) {
-      if (raw[k] !== undefined && raw[k] !== null && Number.isFinite(Number(raw[k]))) {
-        return Math.max(0, Math.round(Number(raw[k])));
+      if (obj[k] !== undefined && obj[k] !== null && obj[k] !== "" && Number.isFinite(Number(obj[k]))) {
+        return Math.max(0, Math.round(Number(obj[k])));
       }
     }
-    return 0;
+    return null;
   };
-  const inputTokens = pick("inputTokens", "input_tokens", "promptTokens", "prompt_tokens");
-  const cachedReadTokens = pick("cachedReadTokens", "cached_read_tokens", "cacheReadInputTokens", "cache_read_input_tokens");
-  const cachedWriteTokens = pick("cachedWriteTokens", "cached_write_tokens", "cacheCreationInputTokens", "cache_creation_input_tokens");
-  const outputTokens = pick("outputTokens", "output_tokens", "completionTokens", "completion_tokens");
-  const thoughtTokens = pick("thoughtTokens", "thought_tokens", "reasoningTokens", "reasoning_tokens");
-  const totalTokens = pick("totalTokens", "total_tokens") || (inputTokens + cachedReadTokens + cachedWriteTokens + outputTokens + thoughtTokens);
+  const rawInput = pickFrom(src, "inputTokens", "input_tokens", "promptTokens", "prompt_tokens", "promptTokenCount");
+  const fromGeminiPrompt = rawInput !== null
+    && src.inputTokens === undefined && src.input_tokens === undefined
+    && src.promptTokens === undefined && src.prompt_tokens === undefined
+    && src.promptTokenCount !== undefined;
+  const cachedDirect = pickFrom(src, "cachedReadTokens", "cached_read_tokens", "cacheReadInputTokens", "cache_read_input_tokens", "cachedContentTokenCount");
+  const cachedFromDetails = pickFrom(src.prompt_tokens_details, "cached_tokens")
+    ?? pickFrom(src.input_tokens_details, "cached_tokens")
+    ?? pickFrom(src.promptTokensDetails, "cachedTokens")
+    ?? pickFrom(src.inputTokensDetails, "cachedTokens");
+  const cachedReadTokens = cachedDirect ?? cachedFromDetails ?? 0;
+  const cachedWriteTokens = pickFrom(src, "cachedWriteTokens", "cached_write_tokens", "cacheCreationInputTokens", "cache_creation_input_tokens") ?? 0;
+  const rawOutput = pickFrom(src, "outputTokens", "output_tokens", "completionTokens", "completion_tokens", "candidatesTokenCount") ?? 0;
+  const thoughtDirect = pickFrom(src, "thoughtTokens", "thought_tokens", "reasoningTokens", "reasoning_tokens", "thoughtsTokenCount");
+  const thoughtFromDetails = pickFrom(src.completion_tokens_details, "reasoning_tokens")
+    ?? pickFrom(src.output_tokens_details, "reasoning_tokens")
+    ?? pickFrom(src.completionTokensDetails, "reasoningTokens")
+    ?? pickFrom(src.outputTokensDetails, "reasoningTokens");
+  const thoughtTokens = thoughtDirect ?? thoughtFromDetails ?? 0;
+  const rawTotal = pickFrom(src, "totalTokens", "total_tokens", "totalTokenCount") ?? 0;
+
+  let inputTokens = rawInput ?? 0;
+  let outputTokens = rawOutput;
+  // Gemini promptTokenCount and OpenAI *_tokens_details report inclusive prompt/completion totals.
+  // Normalize to uncached inputTokens + cachedReadTokens so callers summing both never double-count.
+  if (cachedReadTokens > 0 && inputTokens >= cachedReadTokens && (fromGeminiPrompt || cachedFromDetails !== null)) {
+    inputTokens = Math.max(0, inputTokens - cachedReadTokens);
+  }
+  if (thoughtFromDetails !== null && thoughtTokens > 0 && outputTokens >= thoughtTokens
+      && (!rawTotal || inputTokens + cachedReadTokens + cachedWriteTokens + outputTokens === rawTotal)) {
+    outputTokens = Math.max(0, outputTokens - thoughtTokens);
+  }
+  const totalTokens = rawTotal || (inputTokens + cachedReadTokens + cachedWriteTokens + outputTokens + thoughtTokens);
   if (totalTokens <= 0) return null;
   return { inputTokens, cachedReadTokens, cachedWriteTokens, outputTokens, thoughtTokens, totalTokens };
 }
@@ -191,6 +225,8 @@ export class AcpClient {
     this.nextModelRecoveryAt = 0;
     this.initPromise = null;
     this.initialized = false;
+    this.agentInfo = null;
+    this.serverCapabilities = null;
   }
 
   _buildArgs() {
@@ -261,6 +297,8 @@ export class AcpClient {
       }, 20000);
       if (this.proc !== proc || this.closed) throw new Error("ACP worker changed during initialization");
       this.initialized = true;
+      this.agentInfo = res?.agentInfo || null;
+      this.serverCapabilities = res?.agentCapabilities || res?.capabilities || null;
       this.log(`ACP initialized: ${res?.agentInfo?.name || "unknown"} ${res?.agentInfo?.version || ""}`);
     })();
     this.initPromise = init;
@@ -272,6 +310,14 @@ export class AcpClient {
     } finally {
       if (this.initPromise === init) this.initPromise = null;
     }
+  }
+
+  getCapabilities() {
+    return {
+      initialized: this.initialized,
+      agentInfo: this.agentInfo,
+      serverCapabilities: this.serverCapabilities,
+    };
   }
 
   releaseIdleWorker() {
@@ -297,19 +343,57 @@ export class AcpClient {
       p.reject(err);
     }
     this.pending.clear();
+    for (const [, t] of this.activeTurns) {
+      if (t?.cancelGraceTimer) {
+        clearTimeout(t.cancelGraceTimer);
+        t.cancelGraceTimer = null;
+      }
+    }
     this.activeTurns.clear();
     try { this.rl?.close(); } catch {}
     this.rl = null;
+    try { proc?.stdin?.end?.(); } catch {}
+    try { proc?.stdin?.destroy?.(); } catch {}
+    try { proc?.stdout?.destroy?.(); } catch {}
+    try { proc?.stderr?.destroy?.(); } catch {}
     if (proc && !proc.killed && proc.exitCode === null && !proc.signalCode) {
-      try { proc.kill(); } catch {}
+      if (process.platform === "win32" && Number.isInteger(proc.pid) && proc.pid > 0) {
+        try {
+          const killer = spawn("taskkill", ["/PID", String(proc.pid), "/T", "/F"], {
+            stdio: "ignore",
+            windowsHide: true,
+          });
+          killer.on("error", () => {
+            try { proc.kill("SIGKILL"); } catch {}
+          });
+          killer.unref?.();
+        } catch {
+          try { proc.kill("SIGKILL"); } catch {}
+        }
+      } else {
+        try { proc.kill("SIGTERM"); } catch {}
+      }
+      const killTimer = setTimeout(() => {
+        if (proc.exitCode === null && !proc.signalCode) {
+          try { proc.kill("SIGKILL"); } catch {}
+        }
+      }, 3000);
+      killTimer.unref?.();
+      proc.once?.("exit", () => clearTimeout(killTimer));
     }
   }
 
   _writeJson(obj) {
     if (!this.proc?.stdin?.writable) {
-      throw new Error("ACP stdin is not writable");
+      throw Object.assign(new Error("ACP stdin is not writable"), { requestSent: false });
     }
-    this.proc.stdin.write(`${JSON.stringify(obj)}\n`);
+    let payload;
+    try {
+      payload = `${JSON.stringify(obj)}\n`;
+    } catch (err) {
+      throw Object.assign(new Error(err?.message || "ACP JSON serialization failed", { cause: err }), { requestSent: false });
+    }
+    this.proc.stdin.write(payload);
   }
 
   _sendRequest(method, params, timeoutMs = DEFAULT_TIMEOUT_MS, { idleTimeoutMs = 0, onTouchReady = null } = {}) {
@@ -317,7 +401,14 @@ export class AcpClient {
     this.onActivity?.();
     return new Promise((resolve, reject) => {
       const id = this.nextId++;
-      const entry = { resolve, reject, timer: null, idleTimer: null };
+      const entry = {
+        resolve,
+        reject,
+        timer: null,
+        idleTimer: null,
+        method,
+        sessionId: params?.sessionId || params?.session_id || "",
+      };
       const cleanup = () => {
         if (entry.timer) clearTimeout(entry.timer);
         if (entry.idleTimer) clearTimeout(entry.idleTimer);
@@ -370,7 +461,9 @@ export class AcpClient {
       clearTimeout(entry.timer);
       if (entry.idleTimer) clearTimeout(entry.idleTimer);
       if (msg.error) {
-        entry.reject(new Error(`ACP error ${msg.error.code ?? ""}: ${msg.error.message || JSON.stringify(msg.error)}`));
+        const rpcErr = new Error(`ACP error ${msg.error.code ?? ""}: ${msg.error.message || JSON.stringify(msg.error)}`);
+        if (msg.error.code !== undefined) rpcErr.acpCode = msg.error.code;
+        entry.reject(rpcErr);
       } else {
         entry.resolve(msg.result);
       }
@@ -379,11 +472,20 @@ export class AcpClient {
 
     if (msg.id !== undefined && msg.method) {
       if (msg.method === "session/request_permission") {
+        const permSid = msg.params?.sessionId || msg.params?.session_id;
+        const permTurn = permSid ? this.activeTurns.get(permSid) : (this.activeTurns.size === 1 ? [...this.activeTurns.values()][0] : null);
+        let result;
+        if (!permTurn || permTurn.cancelled) {
+          result = { outcome: { outcome: "cancelled" } };
+        } else {
+          permTurn.observedToolActivity = true;
+          result = choosePermissionOption(msg.params);
+        }
         try {
           this._writeJson({
             jsonrpc: "2.0",
             id: msg.id,
-            result: choosePermissionOption(msg.params),
+            result,
           });
         } catch {}
       } else {
@@ -402,8 +504,11 @@ export class AcpClient {
       const sid = msg.params?.sessionId || msg.params?.session_id;
       const turn = sid ? this.activeTurns.get(sid) : null;
       if (!turn) return;
-      turn.touch?.();
       const upd = msg.params?.update || msg.params;
+      const streamUsage = normalizeAcpUsage(upd?.usage || upd?.usageMetadata || msg.params?.usage || msg.params?.usageMetadata);
+      if (streamUsage) turn.usage = streamUsage;
+      if (turn.cancelled) return;
+      turn.touch?.();
       const kind = upd?.sessionUpdate || upd?.type || "";
       if (kind === "tool_call") {
         const callId = upd?.toolCallId || upd?.id || "";
@@ -414,7 +519,10 @@ export class AcpClient {
         } else {
           turn.anonToolCalls += 1;
         }
+        turn.observedToolActivity = true;
         turn.sawToolSinceStep = true;
+      } else if (kind === "tool_call_update" || kind === "tool_result" || String(kind).includes("tool")) {
+        turn.observedToolActivity = true;
       } else if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
         if (turn.sawToolSinceStep) {
           turn.llmSteps += 1;
@@ -422,9 +530,15 @@ export class AcpClient {
         }
       }
       const text = extractChunkText(msg.params);
-      if (text && turn.bytes < MAX_TURN_CHUNK_BYTES) {
-        turn.chunks.push(text);
-        turn.bytes += Buffer.byteLength(text, "utf8");
+      if (text) {
+        const len = Buffer.byteLength(text, "utf8");
+        if (turn.bytes < MAX_TURN_CHUNK_BYTES && turn.bytes + len <= MAX_TURN_CHUNK_BYTES) {
+          turn.chunks.push(text);
+          turn.bytes += len;
+        } else {
+          turn.bytes = MAX_TURN_CHUNK_BYTES;
+          turn.truncated = true;
+        }
       }
     }
   }
@@ -434,14 +548,44 @@ export class AcpClient {
     const turn = this.activeTurns.get(sessionId);
     if (!turn) return false;
     turn.cancelled = true;
+    const attachCancelGrace = () => {
+      if (turn.cancelGraceTimer) return;
+      const procRef = this.proc;
+      let hasPendingPrompt = false;
+      for (const [, p] of this.pending) {
+        if (p.method === "session/prompt" && p.sessionId === sessionId) {
+          hasPendingPrompt = true;
+          break;
+        }
+      }
+      if (!hasPendingPrompt) return;
+      turn.cancelGraceTimer = setTimeout(() => {
+        turn.cancelGraceTimer = null;
+        if (this.proc !== procRef || this.closed) return;
+        let stillPending = false;
+        for (const [, p] of this.pending) {
+          if (p.method === "session/prompt" && p.sessionId === sessionId) {
+            stillPending = true;
+            break;
+          }
+        }
+        if (stillPending) {
+          this.log(`ACP cancelTurn grace timeout (4000ms) for session ${sessionId}; cleaning up wedged worker`);
+          this._cleanupProc(`ACP cancel grace timeout (${sessionId})`);
+        }
+      }, 4000);
+      turn.cancelGraceTimer.unref?.();
+    };
     try {
       this._writeJson({
         jsonrpc: "2.0",
         method: "session/cancel",
         params: { sessionId },
       });
+      attachCancelGrace();
       return true;
     } catch {
+      attachCancelGrace();
       return false;
     }
   }
@@ -466,8 +610,9 @@ export class AcpClient {
     } catch (err) {
       if (this.proc !== proc || this.closed) throw err;
       const msg = err?.message || String(err);
-      if (/-32002|Session not found/i.test(msg)) {
+      if (/-32002|Session not found/i.test(msg) || err?.acpCode === -32002) {
         this.sessionModels.delete(sessionId);
+        this.sessionOptions.delete(sessionId);
         throw err;
       }
       this.log(`ACP session/set_model(${cleanModel}) failed: ${msg}`);
@@ -536,9 +681,14 @@ export class AcpClient {
   }
 
   async prompt(sessionId, text, { timeoutMs = DEFAULT_TIMEOUT_MS, isAborted = null, isBackground = false, model = "", images = [], videos = [], audios = [] } = {}) {
-    const aborted = () => ({ text: "", aborted: true, timedOut: false, alreadySentViaTool: false, usage: null });
-    if (isAborted?.()) return aborted();
-    const beforeSubmitError = err => Object.assign(new Error(err?.message || String(err), { cause: err }), { requestSent: false });
+    // P1-5: Explicitly distinguish pre-submit aborts (requestSent: false) from post-submit aborts!
+    const aborted = (sent = false) => ({ text: "", aborted: true, timedOut: false, alreadySentViaTool: false, requestSent: sent, usage: null });
+    if (isAborted?.()) return aborted(false);
+    const beforeSubmitError = err => Object.assign(new Error(err?.message || String(err), { cause: err }), {
+      requestSent: false,
+      ...(err?.acpCode !== undefined ? { acpCode: err.acpCode } : {}),
+      ...(err?.acpCode === -32002 ? { sessionMissing: true } : {}),
+    });
     let proc, effectiveModel, modelSwitchFailed = false;
     // A worker may reject several calls with the same Error on disconnect.
     // Only wrap this specific prompt when it demonstrably never left us.
@@ -564,8 +714,12 @@ export class AcpClient {
     const turn = {
       chunks: [],
       bytes: 0,
+      truncated: false,
+      usage: null,
+      cancelGraceTimer: null,
       toolCallIds: new Set(),
       anonToolCalls: 0,
+      observedToolActivity: false,
       llmSteps: 1,
       sawToolSinceStep: false,
       cancelled: false,
@@ -604,8 +758,9 @@ export class AcpClient {
       const toolCallCount = turn.toolCallIds.size + turn.anonToolCalls;
       const llmSteps = Math.max(turn.llmSteps, toolCallCount > 0 ? 2 : 1);
       const stopReason = String(res?.stopReason || res?.stop_reason || "").toLowerCase();
+      const resolvedUsage = normalizeAcpUsage(res?.usage || res?.usageMetadata || res) || turn.usage || null;
       if (turn.cancelled || (isAborted && isAborted()) || stopReason === "cancelled" || stopReason === "canceled") {
-        return { text: "", aborted: true, timedOut: false, alreadySentViaTool: false, usage: normalizeAcpUsage(res?.usage), toolCallCount, llmSteps, durationMs, effectiveModel, modelSwitchFailed };
+        return { text: "", aborted: true, timedOut: false, truncated: Boolean(turn.truncated), alreadySentViaTool: false, requestSent: true, usage: resolvedUsage, toolCallCount, llmSteps, durationMs, effectiveModel, modelSwitchFailed };
       }
       const streamed = turn.chunks.join("").trim();
       const fallback = typeof res?.text === "string" ? res.text.trim() : "";
@@ -614,8 +769,9 @@ export class AcpClient {
         stopReason,
         aborted: false,
         timedOut: false,
+        truncated: Boolean(turn.truncated),
         alreadySentViaTool: false,
-        usage: normalizeAcpUsage(res?.usage),
+        usage: resolvedUsage,
         toolCallCount,
         llmSteps,
         durationMs,
@@ -625,9 +781,9 @@ export class AcpClient {
     } catch (err) {
       const durationMs = Date.now() - startedAt;
       if (turn.cancelled || (isAborted && isAborted())) {
-        return { text: "", aborted: true, timedOut: false, truncated: false, alreadySentViaTool: false, usage: null, durationMs, effectiveModel, modelSwitchFailed };
+        return { text: "", aborted: true, timedOut: false, truncated: Boolean(turn.truncated), alreadySentViaTool: false, requestSent: Boolean(submitted), usage: turn.usage || null, durationMs, effectiveModel, modelSwitchFailed };
       }
-      if (!submitted) throw beforeSubmitError(err);
+      if (!submitted || err?.requestSent === false) throw beforeSubmitError(err);
       if (String(err?.message || "").includes("timeout")) {
         const partial = turn.chunks.join("").trim();
         if (this.activeTurns.get(sessionId) === turn) this.cancelTurn(sessionId);
@@ -639,16 +795,33 @@ export class AcpClient {
             timedOut: false,
             truncated: true,
             alreadySentViaTool: false,
-            usage: null,
+            usage: turn.usage || null,
             durationMs,
             effectiveModel,
             modelSwitchFailed,
           };
         }
-        return { text: "", aborted: false, timedOut: true, truncated: false, alreadySentViaTool: false, usage: null, durationMs, effectiveModel, modelSwitchFailed };
+        return { text: "", aborted: false, timedOut: true, truncated: Boolean(turn.truncated), alreadySentViaTool: false, usage: turn.usage || null, durationMs, effectiveModel, modelSwitchFailed };
       }
-      throw err;
+      // Wrap post-submit transport errors in a fresh Error without mutating shared error instances.
+      const hadToolCalls = Boolean(turn.observedToolActivity || turn.toolCallIds.size > 0 || turn.anonToolCalls > 0);
+      const hasPartialOutput = turn.bytes > 0;
+      if (err?.acpCode === -32002) {
+        this.sessionModels.delete(sessionId);
+        this.sessionOptions.delete(sessionId);
+      }
+      throw Object.assign(new Error(err?.message || String(err), { cause: err }), {
+        requestSent: true,
+        hadToolCalls,
+        hasPartialOutput,
+        ...(err?.acpCode !== undefined ? { acpCode: err.acpCode } : {}),
+        ...(err?.acpCode === -32002 ? { sessionMissing: true } : {}),
+      });
     } finally {
+      if (turn.cancelGraceTimer) {
+        clearTimeout(turn.cancelGraceTimer);
+        turn.cancelGraceTimer = null;
+      }
       if (this.activeTurns.get(sessionId) === turn) this.activeTurns.delete(sessionId);
     }
   }

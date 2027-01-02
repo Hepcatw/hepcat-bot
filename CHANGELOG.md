@@ -1,5 +1,20 @@
 # 更新日志
 
+## v2.2.0 · 记忆架构 v5：按需查库、无向量周审与云端统一审核
+
+### 记忆系统升级
+
+- 新增 4 个只读按需查库工具（`memory_query_person`、`memory_query_by_date`、`memory_query_event`、`memory_query_evidence`），配合 SQLite FTS5 v2 中文单双字分词索引、6 KB 硬预算与复合游标分页，精准支持人物总结、按日期查事与事件日期反查。
+- 引入 Layer 2 群聊轻量主题提示（不写入共享历史），以及完整记忆生命周期（`valid_until` / `follow_up_done` 过期清理、`revocation_fence` 撤回栅栏与原始对话 `source_log_id` 溯源）。
+- 新增无向量结构化周审（`weeklyAuditCandidateMode: "vectorless"`）：基于 7 字段身份/事件隔离、全句与子句结构化聚类及无损区间续审编码，彻底摆脱本地向量/重排依赖。
+- 引入统一事实审核器（`memoryAuditMode: "local" | "shadow_compare" | "cloud"`），支持写入、Wiki、修订与内联记忆全链路云端审核；启用 `cloud` + `memoryEmbeddingSyncEnabled: false` 时硬锁禁用本地 4B / BGE 模型，仅按需保留轻量防抖（`debouncer-small`）。
+
+### 隐私、多账号与稳定性加固
+
+- 强化多账号与房间边界隔离：群 `/记忆`、`/档案`、`/好感 榜`、非主人私聊、跨群 Wiki 来源及空账号/旧上下文 Token 统计与清理均严格按账号与房间隔离；主对话、后台、媒体旁路与轮转记忆均在请求前冻结 `botId` 记账。
+- 修复群公共 `<mem:...|群公共|...>` 在本地/影子/云端模式下的审核与落库边界，强化 15 字段待审内联记忆原子校验。
+- IPC Socket 改按数据目录哈希隔离，避免多实例冲突；加固 ACP 取消宽限期、异常进程回收、Web 面板防覆盖与头像校验、以及偷图/语音/生图可靠性。
+
 ## v2.1.0 · ACP 工作模式与群聊记忆隔离
 
 ### 会话与工具

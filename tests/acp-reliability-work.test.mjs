@@ -4,7 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import crypto from "node:crypto";
 import {stripAffinityTags, parseMemoryCommand} from "../shared/memory-v2-helpers.mjs";
-import {evaluateSessionRotation} from "../sidecars/gateway/lib/session-rotation.mjs";
+import {evaluateSessionRotation, resolveChatIdleMs, chatIdleReason} from "../sidecars/gateway/lib/session-rotation.mjs";
 
 const read = file => fs.readFileSync(new URL("../" + file, import.meta.url), "utf8").replace(/\r\n/g,"\n");
 const src = read("sidecars/gateway/gateway.mjs");
@@ -63,7 +63,7 @@ test("work starts clean once, then keeps the active task and never commits socia
     async prompt(id,text){prompts.push([id,text]);return {text:reply};}
   };
   const env = {
-    crypto,stripAffinityTags,evaluateSessionRotation,selfId:"bot",pauseGeneration:0,
+    crypto,stripAffinityTags,evaluateSessionRotation,resolveChatIdleMs,chatIdleReason,selfId:"bot",pauseGeneration:0,
     enqueueChat:(_,fn)=>fn(),activeChatRuns:new Map([[key,{}]]),getChatGen:()=>0,
     extractTriggerMessageIds:()=>new Set(),loadConfig:()=>cfg,getPersona:()=>persona,
     OWNER_TURN_TIMEOUT_MS:1000,getTierRank:()=>0,extractTierFromModel:()=>"",

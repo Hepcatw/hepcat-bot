@@ -36,8 +36,8 @@ test("group routing shares the existing local vector request and rechecks revoca
   const ask=q=>bridge(room,q,owner,{items:[{senderId:owner,senderName:"群主",text:q}],convId:null,includePersona:true});
   mem.appendChatLog({senderId:peer,senderName:"青梨",chatKey:room,botId:bot,text:"嗨"});
   mem.savePersonaPerson(peer,{nickname:"青梨",alias:"阿梨",relationship:"同学"});
-  const insert = db.prepare("INSERT INTO memories(scope,subject,about_qq,content,status,source,created_at,embedding,embedding_model,embedding_dim) VALUES (?,?,?,?,?,?,?,?,?,2)");
-  const add=(body,id,v,scope=room)=>Number(insert.run(scope,"青梨",peer,body,"fact","panel",id,Buffer.from(new Float32Array(v).buffer),modelKey).lastInsertRowid);
+  const insert = db.prepare("INSERT INTO memories(bot_id,scope,subject,about_qq,content,status,source,created_at,embedding,embedding_model,embedding_dim) VALUES (?,?,?,?,?,?,?,?,?,?,2)");
+  const add=(body,id,v,scope=room)=>Number(insert.run(bot,scope,"青梨",peer,body,"fact","panel",id,Buffer.from(new Float32Array(v).buffer),modelKey).lastInsertRowid);
   const target=add("曾在阳台培育紫藤花",1,[1,0]);
   for(let i=0;i<42;i++) add("周边散步记录"+i,i+2,[0,1]);
   add("私人花圃",80,[1,0],"private:"+peer);
@@ -51,10 +51,16 @@ test("group routing shares the existing local vector request and rechecks revoca
   });
   await t.test("one semantic query reaches an older source without a second embedding",async()=>{
     calls=0;
-    const p=await ask("阿梨还在照料蔓生绿植吗？");
+    // Unverified offline raw vector match stays gated for group personal facts; lexical grounding still reaches the older source in one request.
+    const blocked=await ask("阿梨还在照料蔓生绿植吗？");
     assert.equal(calls,1);
-    assert.equal((p.text.match(/紫藤花/g)||[]).length,1,p.text);
-    assert.match(p.text,/\[GROUP_WIKI\][^\[]*紫藤花/);
+    assert.doesNotMatch(blocked.text,/紫藤花|周边散步|私人花圃|别群花圃/);
+    calls=0;
+    const p=await ask("阿梨阳台上的紫藤花怎么样了？");
+    assert.equal(calls,1);
+    const wikiPart=(p.text.split(/\n(?=\[[A-Z_]+\])/u).find(s=>s.startsWith("[GROUP_WIKI]"))||"");
+    assert.equal((wikiPart.match(/紫藤花/g)||[]).length,1,p.text);
+    assert.doesNotMatch(p.text,/\[MEMORIES\][\s\S]*紫藤花/);
     assert.doesNotMatch(p.text,/周边散步|私人花圃|别群花圃/);
     assert.deepEqual(p.seenMemIds,[target]);
     assert.deepEqual(p.touchMeta.ids,[target]);

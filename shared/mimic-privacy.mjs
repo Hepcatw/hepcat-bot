@@ -15,19 +15,18 @@ function asJson(text, fallback = null) {
 
 // Older approved notes have no source IDs. Limit the fallback to group rooms
 // where this target actually spoke on this account. Never read the dialogue.
-function legacyRooms(db, bot, uid, cfg) {
-  const shared = Object.keys(cfg.accounts || {}).every(id => id === bot);
+function legacyRooms(db, bot, uid) {
+  if (!bot) return [];
   return db.prepare(`SELECT DISTINCT chat_key FROM main.chat_log
-    WHERE sender_id=? AND chat_key GLOB 'group:*' AND (bot_id=? OR (bot_id='' AND ?))`)
-    .all(uid,bot,Number(shared)).map(r=>r.chat_key);
+    WHERE sender_id=? AND chat_key GLOB 'group:*' AND bot_id=?`)
+    .all(uid, bot).map(r=>r.chat_key);
 }
 
-function participated(db, rooms, bot, users, cfg) {
-  if (!rooms.length || !users.length) return false;
-  const shared = Object.keys(cfg.accounts || {}).every(id => id === bot);
+function participated(db, rooms, bot, users) {
+  if (!bot || !rooms.length || !users.length) return false;
   return Boolean(db.prepare(`SELECT 1 FROM main.chat_log WHERE sender_id IN (SELECT value FROM json_each(?))
-    AND chat_key IN (SELECT value FROM json_each(?)) AND (bot_id=? OR (bot_id='' AND ?)) LIMIT 1`)
-    .get(JSON.stringify(users),JSON.stringify(rooms),bot,Number(shared)));
+    AND chat_key IN (SELECT value FROM json_each(?)) AND bot_id=? LIMIT 1`)
+    .get(JSON.stringify(users),JSON.stringify(rooms),bot));
 }
 
 export function mimicSourcesAllowed(db, cfg, refs) {

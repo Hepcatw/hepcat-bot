@@ -102,7 +102,7 @@ test("background work serializes the whole ephemeral session per client",async t
   });
 
   await t.test("only real changes or newly completed vectors trigger the association rebuild",async()=>{
-    const cfg={...config,dryRun:false,mimicStyleEnabled:false,memoryCompressEnabled:false,assocEnabled:true};
+    const cfg={...config,dryRun:false,mimicStyleEnabled:false,memoryCompressEnabled:false,memoryOnDemandTools:false,assocEnabled:true};
     for(const change of [null,"saved","updated","superseded","synced"]){
       const sequence=[];
       let syncCount=0;

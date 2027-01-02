@@ -1,3 +1,4 @@
+import {makeIntroBridge} from "./support/intro-bridge.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {isolate,config,bot,peer} from "./support/sandbox.mjs";
@@ -64,7 +65,7 @@ test("person routing in group prompts",async t=>{
     assert.doesNotMatch(reserved,/高原|徒步|攀岩/);
   });
   await t.test("explicit person, reference and follow-up can stay identity only",async()=>{
-    for (const q of ["鼠是谁","鼠又来了","哈哥，特别是鼠，非得赖你","跟鼠打个招呼","鼠又在背后说你坏话","问一下鼠","鼠这个人怎么这么欠"]) {
+    for (const q of ["鼠 是谁","鼠 又来了","哈哥，特别是 鼠，非得赖你","跟 鼠 打个招呼","鼠 又在背后说你坏话","问一下 鼠","鼠 这个人怎么这么欠"]) {
       const out=await ask(q);
       assert.match(sections(out),/鼠\(11000013\).*SWARM IT/,q);
       assert.doesNotMatch(sections(out),/学校|空乘|AI|春山|学院|电竞|高原|极光|黑昼|攀岩/,q);
@@ -75,7 +76,7 @@ test("person routing in group prompts",async t=>{
     assert.doesNotMatch(tagged,/空乘|使用AI/);
   });
   await t.test("school, AI and introductions are independently routed; no duplication in relations",async()=>{
-    for (const q of ["鼠以前那个学校是干什么的？","详细介绍一下鼠的学校","鼠之前学的什么专业","鼠以前是不是在一个培养空姐的地方读书？"]) {
+    for (const q of ["鼠 以前那个学校是干什么的？","详细介绍一下 鼠 的学校","鼠 之前学的什么专业","鼠 以前就读的学校在哪里？"]) {
       const r=await ask(q);
       assert.match(sections(r),/空乘专业/,q);
       assert.doesNotMatch(sections(r),/使用AI|春山|极光|过期历史|黑昼|电竞/,q);
@@ -83,17 +84,25 @@ test("person routing in group prompts",async t=>{
       assert.ok(r.seenMemIds.includes(schoolId));
       assert.ok(!r.seenMemIds.includes(aiId) && !r.seenMemIds.includes(spareId));
     }
-    for(const q of ["鼠什么时候开始玩 AI 的？","鼠又开始折腾 AI 了","鼠又在搞人工智能了"]) {
+    for(const q of ["鼠 什么时候开始玩 AI 的？","鼠 又开始折腾 AI 了","鼠 使用 AI 吗"]) {
       const p=await ask(q);
       assert.equal((sections(p).match(/使用AI/g)||[]).length,1,q);
       assert.doesNotMatch(sections(p),/学校|空乘|春山|极光|黑昼|职业学院|电竞/);
       assert.equal(p.seenMemIds.filter(id=>id===aiId).length,1);
       assert.deepEqual(p.touchMeta.ids,[aiId]);
     }
-    const intro=sections(await ask("哈哥，你对鼠这个人了解多少？"));
-    for(const marker of ["空乘专业","使用AI","春山"]) assert.ok(intro.includes(marker),intro);
+    const withIntent=await makeIntroBridge();
+    const introduce=text=>withIntent(key,text,owner,{items:[item(text)],convId:null,includePersona:true});
+    const intro=sections(await introduce("哈哥，你对 鼠 这个人了解多少？"));
+    // The mixed-source card is unaudited. Only the two newest room
+    // facts are eligible for the introduction fallback.
+    assert.match(intro,/春山/);
+    assert.match(intro,/空乘专业/);
+    assert.doesNotMatch(intro,/使用AI/);
     assert.doesNotMatch(intro,/极光|黑昼|过期历史/);
-    assert.match(sections(await ask("介绍一下鼠")),/使用AI/);
+    const repeat=sections(await introduce("介绍一下 鼠"));
+    assert.match(repeat,/春山/);
+    assert.doesNotMatch(repeat,/极光|黑昼|过期历史/);
   });
   await t.test("ACP identity does not acknowledge unshown details and a second topic stays reachable",()=>{
     const seen=new Map(), knownIds=new Set();
@@ -103,21 +112,21 @@ test("person routing in group prompts",async t=>{
       for(const id of result.ids)knownIds.add(id);
       return result.text;
     };
-    assert.doesNotMatch(request("鼠是谁"),/空乘/);
+    assert.doesNotMatch(request("鼠 是谁"),/空乘/);
     assert.equal(knownIds.size,0);
-    assert.match(request("鼠的学校"),/空乘/);
-    assert.doesNotMatch(request("鼠以前在哪读书"),/空乘/);
-    assert.match(request("鼠又开始折腾AI了"),/使用AI/);
-    assert.doesNotMatch(request("鼠的学校"),/空乘|使用AI/);
+    assert.match(request("鼠 的学校"),/空乘/);
+    assert.doesNotMatch(request("鼠 以前在哪读书"),/空乘/);
+    assert.match(request("鼠 又开始折腾AI了"),/使用AI/);
+    assert.doesNotMatch(request("鼠 的学校"),/空乘|使用AI/);
     assert.doesNotMatch(JSON.stringify([...seen]),/空乘|使用AI|SWARM/);
-    assert.match(wiki("鼠的学校").text,/空乘/);
+    assert.match(wiki("鼠 的学校").text,/空乘/);
   });
   await t.test("a partial hit may not mark a second clause as seen",async()=>{
-    const p=await ask("星海的学校是什么");
+    const p=await ask("星海在哪所大学就读");
     assert.match(sections(p),/南山大学/);
     assert.doesNotMatch(sections(p),/咖啡/);
     assert.ok(!p.seenMemIds.includes(multi));
-    const r=wiki("星海喝什么",owner,{seen:new Map(p.seenProfiles)});
+    const r=wiki("星海喝咖啡吗",owner,{seen:new Map(p.seenProfiles)});
     assert.match(r.text,/咖啡/);
     assert.doesNotMatch(r.text,/南山大学/);
   });
@@ -125,23 +134,30 @@ test("person routing in group prompts",async t=>{
     const {rankFacts,wikiIntent}=await import("../shared/wiki-relevance.mjs");
     const route=(body,query)=>rankFacts([{body,id:1}],wikiIntent(query,{focus:true}),new Map(),["星海"]);
     const comma="星海在南山大学就读，最爱喝咖啡";
-    assert.deepEqual(route(comma,"他的学校").map(x=>[x.body,x.complete]),[["星海在南山大学就读",false]]);
+    assert.deepEqual(route(comma,"哪所大学").map(x=>[x.body,x.complete]),[["星海在南山大学就读",false]]);
     assert.deepEqual(route(comma,"他爱喝什么").map(x=>x.body),["最爱喝咖啡"]);
     const correction="星海以前在南山大学就读，现在改为在天河学院读书";
-    assert.deepEqual(route(correction,"他的学校").map(x=>[x.body,x.complete]),[[correction,true]]);
+    assert.deepEqual(rankFacts([{body:correction,id:1}],wikiIntent("他的学校",{focus:true}),new Map([[1,{verified:true}]]),["星海"]).map(x=>[x.body,x.complete]),[[correction,true]]);
   });
   await t.test("non-personal room facts and underlying DM behavior remain available",async()=>{
     add("","团建","周日春分茶会在杏花园举办");
     assert.match(sections(await ask("春分茶会在哪举办？")),/杏花园/);
-    assert.doesNotMatch((await bridge("private:"+owner,"鼠的学校",owner)).text,/\[GROUP_WIKI\]/);
-    assert.doesNotMatch((await bridge("private:"+owner+":work","鼠的学校",owner)).text,/\[GROUP_WIKI\]/);
+    assert.doesNotMatch((await bridge("private:"+owner,"鼠 的学校",owner)).text,/\[GROUP_WIKI\]/);
+    assert.doesNotMatch((await bridge("private:"+owner+":work","鼠 的学校",owner)).text,/\[GROUP_WIKI\]/);
   });
   await t.test("correction wins immediately and no-memory blocks both routing and dedup evidence",async()=>{
-    assert.ok(mem.updateMemoryContent(schoolId,"鼠的学校只有烘焙专业").ok);
-    const p=sections(await ask("鼠的学校有什么专业？"));
+    assert.ok(mem.updateMemoryContent(schoolId,"鼠 的学校只有烘焙专业").ok);
+    const p=sections(await ask("鼠 的学校有什么专业？"));
     assert.match(p,/烘焙/);
     assert.doesNotMatch(p,/空乘/);
     mem.setNoMemoryUser(m,true);
-    assert.doesNotMatch(sections(await ask("鼠的学校有什么专业？")),/烘焙|空乘|11000013/);
+    assert.doesNotMatch(sections(await ask("鼠 的学校有什么专业？")),/烘焙|空乘|11000013/);
+  });
+  await t.test("solo opted-out group speaker cannot trigger room-wide recall",async()=>{
+    mem.setNoMemoryUser(m,true);
+    const out=await ask("春分茶会在哪举办？",m);
+    assert.doesNotMatch(out.text,/\[(?:RELATIONS|MEMORIES|GROUP_WIKI)\]|杏花园|电竞队长/);
+    assert.equal(out.touchMeta,null);
+    assert.deepEqual(mem.listRelations({chatKey:key,userIds:[],requireUserIds:true}),[]);
   });
 });

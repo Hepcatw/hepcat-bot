@@ -177,9 +177,9 @@ test("distillation preserves evidence and isolates unrelated contexts",async t=>
 
   await t.test("RRF does not turn the recent fallback into keyword evidence",async()=>{
     const whereKey="group:396619",at=Date.now();
-    const add=db.prepare("INSERT INTO memories (scope,subject,about_qq,content,created_at,last_accessed_at,tier,embedding,embedding_model,embedding_dim) VALUES (?,'测试',?,?,?,?,0,?,?,2)");
-    const id=Number(add.run(whereKey,peer,"珍藏的某种植物",at-10,at-10,Buffer.from(new Float32Array([1,0]).buffer),modelKey).lastInsertRowid);
-    add.run(whereKey,peer,"无关的合成记录",at,at,Buffer.from(new Float32Array([0,1]).buffer),modelKey);
+    const add=db.prepare("INSERT INTO memories (bot_id,scope,subject,about_qq,content,created_at,last_accessed_at,tier,embedding,embedding_model,embedding_dim) VALUES (?,?,'测试',?,?,?,?,0,?,?,2)");
+    const id=Number(add.run(bot,whereKey,peer,"珍藏的某种植物",at-10,at-10,Buffer.from(new Float32Array([1,0]).buffer),modelKey).lastInsertRowid);
+    add.run(bot,whereKey,peer,"无关的合成记录",at,at,Buffer.from(new Float32Array([0,1]).buffer),modelKey);
     const opts={query:"藤蔓",allowedScopes:[whereKey],whereKey,strictMatch:false,touch:false,limit:4};
     assert.deepEqual(mem.searchMemories({...opts,strictMatch:true}),[]);
     assert.ok(mem.searchMemories(opts).every(r=>r._why.includes("recent")));

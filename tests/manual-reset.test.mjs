@@ -9,7 +9,7 @@ const cases=["basic","group","group-owner","noise","inline","work","work-busy","
   "rotate-skip","rotate-new","rotate-race",...gpt?[]:["idle-skip","idle-race","idle-done"]];
 for (const job of cases) test("owner /reset: "+job,t=>{
   const {env}=fixture(t,{ownerQQ:(job==="group" || job.startsWith("rotate-"))?"99999999":peer,dryRun:false,openaiWebSearchEnabled:true,
-    memoryDistillEnabled:job!=="disabled",episodicMemoryEnabled:true,workingMemoryTurns:10,
+    memoryDistillEnabled:job!=="disabled",memoryOnDemandTools:false,episodicMemoryEnabled:true,workingMemoryTurns:10,
     memoryDistillDailyBatches:30,memoryGroupImpressionEnabled:false});
   const proc=spawnSync(process.execPath,["tests/support/gateway-fixture.mjs","manual-"+job],
     {cwd:root,env,encoding:"utf8",windowsHide:true,maxBuffer:4*1024*1024,timeout:16500});
@@ -52,7 +52,7 @@ for (const job of cases) test("owner /reset: "+job,t=>{
     assert.ok(!next.extracting && next.session!==memory[0].session);
     assert.doesNotMatch(JSON.stringify(next),/ROTATION_MEMORY|"facts"|旧会话标记七二一|\/reset/);
     if (job!=="fail") {
-      assert.match(next.text,/\[MEMORIES\].*小林吃火锅从来不放香菜/);
+      assert.match(next.text,/\[MEMORIES\] 小林\(10000009\)：TA吃火锅从来不放香菜/);
       assert.equal(d.cursor.lastLogId,0);
       assert.ok(d.completed.length===1 && d.completed[0]<d.resetId);
     } else {

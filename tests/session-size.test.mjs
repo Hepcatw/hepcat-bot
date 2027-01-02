@@ -32,9 +32,13 @@ test("context size belongs to a committed session, independently of the billing 
   assert.equal(size(),75000);
 
   // Upgrade path. Pre-existing rows lack a session-scoped measurement.
-  db.prepare("UPDATE chat_sessions SET context_tokens=NULL,context_bot_id='' WHERE chat_key=?").run(key);
+  db.prepare("UPDATE chat_sessions SET context_tokens=NULL WHERE context_bot_id=? AND chat_key=?").run(bot,key);
   assert.equal(size(),75000);
   assert.equal(rotation(),"group_idle_10m");
+  // Unattributed context_bot_id='' rows are isolated from active accounts.
+  db.prepare("UPDATE chat_sessions SET context_bot_id='' WHERE context_bot_id=? AND chat_key=?").run(bot,key);
+  assert.equal(size(),0);
+  db.prepare("UPDATE chat_sessions SET context_bot_id=? WHERE context_bot_id='' AND chat_key=?").run(bot,key);
   mem.upsertChatSession(key,"next","active",0);
   assert.equal(size(),0);
   assert.equal(mem.saveChatContextTokens(key,"primary",100000),false);
